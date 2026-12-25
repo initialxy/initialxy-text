@@ -1,6 +1,6 @@
 # UI design proposal
 
-Rough frontend proposal for `text` (see `../REQUIREMENTS.md` for the
+Rough frontend proposal for `initialxy-text` (see `../REQUIREMENTS.md` for the
 functional spec). Static HTML/CSS mockups — open them in any browser:
 
 ```sh

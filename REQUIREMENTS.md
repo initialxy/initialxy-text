@@ -1,4 +1,4 @@
-# text — requirements & design
+# initialxy-text — requirements & design
 
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
@@ -32,7 +32,7 @@ Non-goals (explicitly out of scope):
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Ships language definitions for *every* required language (§5). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§5). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
-| Config | **TOML** (`toml` + `serde`) at `~/.config/text/text.toml` | One file, hand-edited. See §3. |
+| Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited. See §3. |
 | Misc | `walkdir` (quick-open), `dirs` | File walking for Ctrl+P; config paths. |
 
 Rejected alternatives:
@@ -63,13 +63,13 @@ keymap.rs          hotkey table (§7), single place to change bindings
 
 ## 3. Theming (feature 1)
 
-- One TOML file: `~/.config/text/text.toml`. No UI. Reloaded on startup
+- One TOML file: `~/.config/initialxy-text/initialxy-text.toml`. No UI. Reloaded on startup
   (and automatically when the config file itself is saved from an
   editor tab); `Ctrl+K` `Ctrl+T` toggles light/dark at runtime (and
   follows the system dark-mode preference at startup via GTK4
   `Settings`).
 - **Open the config file**: command palette → "Preferences: Open
-  Config File" opens `~/.config/text/text.toml` in a new editor tab
+  Config File" opens `~/.config/initialxy-text/initialxy-text.toml` in a new editor tab
   (creating it from the bundled defaults if it doesn't exist yet).
   No dedicated hotkey — the palette is the entry point, as in VS Code.
 - Editor settings live in an `[editor]` table (see right-margin ruler

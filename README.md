@@ -1,4 +1,4 @@
-# text
+# initialxy-text
 
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP.
@@ -15,4 +15,4 @@ All dependencies are already installed on this machine
 cargo run --release
 ```
 
-Config: `~/.config/text/text.toml` (light/dark themes; see REQUIREMENTS.md §3).
+Config: `~/.config/initialxy-text/initialxy-text.toml` (light/dark themes; see REQUIREMENTS.md §3).

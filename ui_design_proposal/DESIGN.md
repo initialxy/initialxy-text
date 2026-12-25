@@ -1,4 +1,4 @@
-# UI design proposal — `text`
+# UI design proposal — `initialxy-text`
 
 Rough, opinionated, deliberately minimal. Mockups in `screens/` are
 static HTML/CSS (shared tokens in `assets/editor.css`) — they show
@@ -14,7 +14,7 @@ GtkSourceView 5; these screens map 1:1 onto those widgets.
    reachable from §7 of `REQUIREMENTS.md`; mouse support is a courtesy
    (click tabs, drag splitters, click links), never required.
 3. **One palette, two modes.** Light and dark come from the same
-   `~/.config/text/text.toml` keys (§3 of REQUIREMENTS.md). Preview
+   `~/.config/initialxy-text/initialxy-text.toml` keys (§3 of REQUIREMENTS.md). Preview
    and editor share tokens so a split source/preview view never clashes.
 4. **No chrome motion.** No animations. Fast and quiet beats pretty.
 5. **Density over whitespace.** 13 px editor font, 36 px tab bar,
