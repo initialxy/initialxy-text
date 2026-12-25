@@ -190,9 +190,12 @@ pub struct App {
     pub palette_selected: usize,
     // state
     pub pending_k: bool,
-    pub pending_k_source: Option<glib::SourceId>,
-    pub autofill_source: Option<glib::SourceId>,
-    pub preview_source: Option<glib::SourceId>,
+    /// Generation counters for one-shot debounce timers. Each schedule
+    /// bumps the counter and the timer only acts if its captured value is
+    /// still current — no SourceId is ever stored or removed.
+    pub pending_k_gen: u64,
+    pub autofill_gen: u64,
+    pub preview_gen: u64,
     pub pending_after_save_as: Option<PendingKind>,
     pub quit_queue: Vec<TabEntry>,
     pub close_all_queue: Vec<TabEntry>,
@@ -270,7 +273,7 @@ impl App {
             find_matches: Vec::new(), find_current: 0, find_last_valid: String::new(),
             palette_blocker, palette_box, palette_entry, palette_rows,
             palette_mode: PaletteMode::Commands, palette_items: Vec::new(), palette_selected: 0,
-            pending_k: false, pending_k_source: None, autofill_source: None, preview_source: None,
+            pending_k: false, pending_k_gen: 0, autofill_gen: 0, preview_gen: 0,
             pending_after_save_as: None, quit_queue: Vec::new(), close_all_queue: Vec::new(),
             external_prompted: HashSet::new(),
         }));
@@ -535,15 +538,13 @@ window {{ background: {bg}; color: {fg}; }}
             }
             drop(ed);
             if let Some(lid) = leaf_id { app.borrow().refresh_leaf_by_id(lid); }
-            // Preview sync (debounced).
+            // Preview sync (debounced via generation counter).
             let app2 = app.clone();
             let ed2 = ed_for_debounce.clone();
-            { let mut a = app2.borrow_mut(); if let Some(src) = a.preview_source.take() { src.remove(); } }
-            let src = glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
-                app2.borrow().render_previews_for(&ed2);
-                glib::ControlFlow::Break
+            let gen = { let mut a = app2.borrow_mut(); a.preview_gen += 1; a.preview_gen };
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                if app2.borrow().preview_gen == gen { app2.borrow().render_previews_for(&ed2); }
             });
-            app.borrow_mut().preview_source = Some(src);
         });
         let app2 = self_rc();
         let ed2 = editor.clone();
@@ -1530,17 +1531,19 @@ window {{ background: {bg}; color: {fg}; }}
     // ---------- key handling ----------
 
     fn schedule_autofill(&mut self) {
-        if let Some(src) = self.autofill_source.take() { src.remove(); }
+        self.autofill_gen += 1;
+        let gen = self.autofill_gen;
         let app = self_rc();
-        let src = glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
-            let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            let Some(app) = app.upgrade() else { return };
+            if app.borrow().autofill_gen != gen { return; }
             // Read editor + config, then drop the App borrow before touching
             // the editor (maybe_suggest fires `changed`, which re-enters App).
             // Only suggest while the editor view itself has focus — otherwise
             // a ghost inserted behind the find bar/palette would swallow Esc.
             let editor_has_focus = <gtk::Window as gtk::prelude::RootExt>::focus(&app.borrow().window)
                 .is_some_and(|w| w.is::<sourceview5::View>());
-            if !editor_has_focus { return glib::ControlFlow::Break; }
+            if !editor_has_focus { return; }
             let (ed, min_len) = {
                 let a = app.borrow();
                 (a.focused_editor(), a.config.editor.completion_min_length)
@@ -1548,9 +1551,7 @@ window {{ background: {bg}; color: {fg}; }}
             if let Some(ed) = ed {
                 ed.borrow_mut().maybe_suggest(min_len);
             }
-            glib::ControlFlow::Break
         });
-        self.autofill_source = Some(src);
     }
 
     fn handle_key(&mut self, keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
@@ -1574,12 +1575,14 @@ window {{ background: {bg}; color: {fg}; }}
         }
         if ctrl && matches!(unicode, Some('k' | 'K')) {
             self.pending_k = true;
+            self.pending_k_gen += 1;
+            let gen = self.pending_k_gen;
             let app = self_rc();
-            let src = glib::timeout_add_local(std::time::Duration::from_secs(1), move || {
-                if let Some(app) = app.upgrade() { app.borrow_mut().pending_k = false; }
-                glib::ControlFlow::Break
+            glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
+                if let Some(app) = app.upgrade() {
+                    if app.borrow().pending_k_gen == gen { app.borrow_mut().pending_k = false; }
+                }
             });
-            self.pending_k_source = Some(src);
             return true;
         }
 
@@ -1681,9 +1684,10 @@ window {{ background: {bg}; color: {fg}; }}
 
     fn clear_pending_k(&mut self) {
         self.pending_k = false;
-        if let Some(src) = self.pending_k_source.take() { src.remove(); }
+        self.pending_k_gen += 1; // invalidate any pending expiry timer
     }
 }
+
 
 fn overlap_1d(a: f64, alen: f64, b: f64, blen: f64) -> f64 {
     (a + alen).min(b + blen) - a.max(b)
