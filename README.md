@@ -9,7 +9,7 @@ rationale, hotkey table, and open questions.
 ## Build (once deps are installed)
 
 ```sh
-sudo pacman -S gtksourceview5 webkitgtk-6.0
+sudo pacman -S gtksourceview5
 cargo run --release
 ```
 

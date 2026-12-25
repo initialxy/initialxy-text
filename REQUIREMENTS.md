@@ -30,20 +30,23 @@ Non-goals (explicitly out of scope):
 | Language | **Rust** (stable, already installed: 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11, already installed. No Electron/CEF. |
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, indent, regex search, and word completion for free. Ships language definitions for *every* required language (§5). |
-| Markdown preview | **WebKitGTK 6.0** via `webkit6` + `pulldown-cmark` | Render MD → HTML (GFM: tables, strikethrough, task lists, autolinks), load into a WebView. JS disabled; preview only, loaded lazily. |
+| Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`fancy-regex`** crate | Supports lookaround + backreferences (VS Code-like power, unlike the linear `regex` crate). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/text/text.toml` | One file, hand-edited. See §3. |
 | Misc | `walkdir` (quick-open), `dirs` | File walking for Ctrl+P; config paths. |
 
 Rejected alternatives:
 - **Electron / Tauri+web UI**: heavier, slower startup, wrong direction.
+- **WebKitGTK for preview**: a full browser engine (~138 MB installed on
+  this box, separate web process, 80–150 MB RAM even for static HTML).
+  Defeats the lightness goal; preview is native instead (§6).
 - **egui / Iced (immediate-mode)**: we'd have to hand-roll undo, tabs,
   splits, highlighting, and a Markdown renderer. GtkSourceView already has all of it.
 - **Qt6 / C++**: `QPlainTextEdit` is good, but Qt is heavier and Rust/GTK
   bindings are already present on this machine.
 - **Python + PySide**: interpreter startup + memory cost; not "extremely light".
 - **tree-sitter**: unnecessary — GtkSourceView's built-in language specs
-  cover all 14 languages; no incremental parsing needed for a plain editor.
+  cover all 15 grammars; no incremental parsing needed for a plain editor.
 
 Architecture sketch (single crate, modules, no workspace until needed):
 ```
@@ -54,7 +57,7 @@ pane.rs            split tree (GtkPaned nodes) + tab stacks (leaves)
 tabs.rs            Tab enum: Editor(path) | MarkdownPreview(path)
 find.rs            find/replace bar, fancy-regex scanning, $n expansion
 palette.rs         Ctrl+Shift+P command palette, Ctrl+P quick open
-preview.rs         pulldown-cmark → HTML, WebView tab, re-render on save
+preview.rs         pulldown-cmark events → GtkTextBuffer tags (native preview tab)
 keymap.rs          hotkey table (§7), single place to change bindings
 ```
 
@@ -69,8 +72,8 @@ keymap.rs          hotkey table (§7), single place to change bindings
   `function`, `operator`, `preprocessor`, `error`, `tag`, `attribute`,
   `markup_heading`, `markup_bold`, `markup_italic`.
 - Implementation: generate a `GtkSourceStyleScheme` (XML) from the TOML
-  at startup and apply it to every buffer; generate the preview-page CSS
-  from the same values so preview matches the editor. Fallback: bundled
+  at startup and apply it to every buffer; preview text tags use the same
+  values so preview matches the editor. Fallback: bundled
   defaults if the file is missing/invalid (warn, don't crash).
 
 Example:
@@ -96,7 +99,7 @@ comment = "#8b949e"
 - A pane is a leaf of a binary split tree built on `GtkPaned`
   (horizontal / vertical). Each leaf holds a tab stack.
 - Tab bar is shown **only when the leaf has > 1 tab** (feature 5).
-- `Ctrl+\` splits right, `Ctrl+Shift+\` splits down: new leaf with a new
+- `Ctrl+\` splits right, `Ctrl+K` `Ctrl+\` splits down: new leaf with a new
   empty tab, focused. Splitting keeps the original tab where it is.
 - A tab can be a Markdown preview (§6); previews are ordinary tabs and
   can be split / moved like any other tab.
@@ -109,7 +112,9 @@ comment = "#8b949e"
 ## 5. Syntax highlighting & completion (feature 4)
 
 Languages — top 10 from cross-referencing TIOBE (Dec 2026), GitHub
-Octoverse 2025, and Stack Overflow Developer Survey 2026:
+Octoverse 2025, and Stack Overflow Developer Survey 2026, adjusted per
+owner decision: PHP dropped, Bash and Kotlin added (11 programming
+languages):
 
 | # | Language | # | Language |
 |---|---|---|---|
@@ -117,17 +122,19 @@ Octoverse 2025, and Stack Overflow Developer Survey 2026:
 | 2 | JavaScript | 7 | C# |
 | 3 | TypeScript | 8 | Go |
 | 4 | Java | 9 | Rust |
-| 5 | C | 10 | PHP |
+| 5 | C | 10 | Bash |
+| 11 | Kotlin | | |
 
 Plus the requested extras: **HTML, SQL, XML**, and **Markdown** itself
 (headings, bold/italic, code spans/blocks, links highlighted in the
-source view). All 14 have GtkSourceView language specs installed
+source view). All 15 have GtkSourceView language specs installed
 (verified: `python.lang`, `javascript.lang`, `typescript.lang`,
 `java.lang`, `c.lang`, `cpp.lang`, `csharp.lang`, `go.lang`,
-`rust.lang`, `php.lang`, `html.lang`, `sql.lang`, `xml.lang`,
-`markdown.lang`). Detection by file extension, shebang fallback, else
-plain text. (Bash/Shell and Kotlin/R were runners-up in the surveys;
-easy to add later — one line in the extension map. See open question Q1.)
+`rust.lang`, `sh.lang` (Bash), `kotlin.lang`, `html.lang`, `sql.lang`,
+`xml.lang`, `markdown.lang`). Detection by file extension, shebang
+fallback, else plain text. (Kotlin and Bash were runners-up in the
+surveys; owner chose them over PHP. R was the other runner-up and can
+be added later — one line in the extension map.)
 
 Completion — word-based only, no language knowledge:
 - `Ctrl+N` / `Ctrl+P` cycle through candidates (vim-style), `Ctrl+Space`
@@ -142,11 +149,17 @@ Completion — word-based only, no language knowledge:
   tab for the current `.md` file, linked to its source buffer. Re-opening
   for the same file focuses the existing preview tab instead of duplicating.
 - Preview tab is a normal tab: can be kept on top or moved to a split
-  pane with the split hotkeys. Source and preview stay in sync: re-render
-  on save (and debounce 300 ms while typing — see Q3).
-- Rendering: `pulldown-cmark` with GFM options → HTML + theme CSS (§3).
-  JavaScript disabled in the WebView; external links open in the default
-  browser. Images: relative paths resolved against the file's directory.
+  pane with the split hotkeys. Source and preview stay in sync: live
+  re-render, debounced 300 ms while typing (also on save).
+- Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
+  emits events that we translate into a `GtkTextBuffer` with text tags:
+  scaled headings, bold/italic/strikethrough, monospace code spans and
+  blocks, indented/bulleted/numbered/task lists, blockquote indent,
+  horizontal rules, and clickable links (open in the default browser).
+  Tables render as aligned monospace columns; images render as a
+  placeholder (`[image: alt text]`) in v1. Selection and copy work in
+  the preview; it is read-only otherwise. Cost: one more `GtkTextView`
+  in the same process — no browser engine, no extra process.
 - Preview is not editable; `Ctrl+W` closes it, source buffer untouched.
 
 ## 7. Minimal UI & hotkeys (feature 5)
@@ -155,28 +168,36 @@ UI: window + (tab bar, only when > 1 tab in a pane) + editor/preview.
 No menu bar, sidebar, or status bar. Everything is a hotkey or a palette
 command. A slim find/replace bar appears only while searching.
 
+Hotkeys follow VS Code's Linux defaults as closely as possible (the
+owner uses both editors). `Ctrl+K` is a chord prefix, as in VS Code:
+press `Ctrl+K`, release, then the second key within 1 s. `Ctrl+Shift+P`
+toggles the command palette (opens, or closes if already open).
+
 | Action | Hotkey |
 |---|---|
 | New tab | `Ctrl+N` |
 | Open file | `Ctrl+O` |
-| Save / Save As | `Ctrl+S` / `Ctrl+Shift+S` |
+| Save / Save As / Save all | `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+K` `Ctrl+S` |
 | Close tab | `Ctrl+W` |
 | Quit | `Ctrl+Q` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` (also `Ctrl+PgDn` / `Ctrl+PgUp`) |
 | Jump to tab 1–9 | `Ctrl+1` … `Ctrl+9` |
-| Split right / down | `Ctrl+\` / `Ctrl+Shift+\` |
-| Focus pane left/right/up/down | `Ctrl+Alt+←/→/↑/↓` |
-| Close split (merge) | `Ctrl+Shift+W` |
+| Split right / down | `Ctrl+\` / `Ctrl+K` `Ctrl+\` |
+| Focus pane left/right/up/down | `Ctrl+K` `Ctrl+←/→/↑/↓` |
+| Close all tabs in pane | `Ctrl+K` `Ctrl+W` (closing the last tab auto-merges the split) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (also `Ctrl+Shift+Z`) |
 | Cut / Copy / Paste / Select all | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` |
 | Find / Replace | `Ctrl+F` / `Ctrl+H` |
 | Find next / previous | `Enter` / `Shift+Enter` (in find bar) |
-| Replace one / Replace all | `Ctrl+Enter` / `Ctrl+Shift+Enter` (in replace bar) |
+| Replace one / Replace all | `Ctrl+Alt+Enter` / `Ctrl+Shift+Enter` (in replace bar) |
 | Go to line | `Ctrl+G` |
 | Delete line | `Ctrl+Shift+K` |
+| Move line up / down | `Alt+↑` / `Alt+↓` |
+| Toggle comment | `Ctrl+/` |
+| Select next occurrence | `Ctrl+D` |
 | Completion next / prev / trigger | `Ctrl+N` / `Ctrl+P` / `Ctrl+Space` |
 | Markdown preview | `Ctrl+Shift+V` |
-| Toggle light/dark | `Ctrl+Shift+L` |
+| Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
 | Quick open file | `Ctrl+P` (when not in a completion popup) |
 | Zoom font in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
@@ -186,6 +207,16 @@ Find bar toggles (also clickable small switches, keyboard-first):
 regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.
 
 ## 8. Find & replace (feature 6)
+
+Why `fancy-regex` and not the `regex` crate: both support capturing
+groups (`(...)`), named groups (`(?P<name>...)`), alternation, and
+ character classes — grouping is identical, and `$1` expansion is our
+ own code either way. The `regex` crate additionally guarantees linear
+ time (no backtracking), but cannot express **lookaround** (`(?=...)`,
+ `(?!...)`, `(?<=...)`) or **backreferences** (`\1`) — both common in
+ VS Code find/replace. `fancy-regex` adds those (at the cost of
+ backtracking, so pathological patterns can be slow). Chosen for
+ VS Code parity; patterns run against local files only.
 
 - Regex **on by default** in both find and replace, toggleable (above).
   Plain-text mode when toggled off. Invalid regex: bar shows the error,
@@ -201,17 +232,18 @@ regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.
   modes. Find/replace operates on the focused editor tab only (no
   multi-file search — non-goal).
 
-## 9. Open questions for owner
+## 9. Decisions (resolved 2026-12-24)
 
-1. **Top-10 list**: PHP in, Kotlin/Bash out (per §5 table). OK, or swap?
-2. **Regex engine**: `fancy-regex` (lookaround/backrefs, slower) vs
-   linear `regex` crate (no lookaround/backrefs). Proposed: fancy-regex.
-3. **Preview refresh**: on save only, or live (debounced 300 ms)?
-   Proposed: live, debounced.
-4. **Session restore**: remember open tabs on quit? Proposed: no in v1.
-5. **Comment toggle** (`Ctrl+/`) and **select-next-occurrence**
-   (`Ctrl+D`): cheap to add per-language / via search. In v1 or later?
-   Proposed: later, after core milestones.
+1. **Languages**: PHP dropped; Bash and Kotlin added (§5). 11
+   programming languages + HTML, SQL, XML, Markdown.
+2. **Regex engine**: `fancy-regex` — grouping is the same as `regex`,
+   but lookaround and backreferences are the deciding factor (§8).
+3. **Preview refresh**: live, debounced 300 ms (§6).
+4. **Session restore**: none. Fresh start on each launch.
+5. **Hotkeys**: VS Code Linux defaults wherever they exist, including
+   `Ctrl+K` chords (§7). `Ctrl+/` comment toggle and `Ctrl+D`
+   select-next-occurrence are in v1 (they are VS Code defaults).
+   `Ctrl+Shift+P` toggles the palette open/closed.
 
 ## 10. Packages to install (owner action)
 
@@ -219,23 +251,24 @@ Already present: `gtk4`, `rust`/`cargo`, `gcc`, `base-devel` assumed.
 No AUR packages needed. Please run:
 
 ```sh
-sudo pacman -S gtksourceview5 webkitgtk-6.0
+sudo pacman -S gtksourceview5
 ```
 
-(`gtksourceview5` = GtkSourceView 5 for GTK4; `webkitgtk-6.0` = WebKitGTK
-6.0 for the Markdown preview. The already-installed `gtksourceview4` /
-`webkit2gtk-4.1` are the GTK3-era versions and are not used.)
+(`gtksourceview5` = GtkSourceView 5 for GTK4. No WebKit package is
+needed — the preview is native. The already-installed `gtksourceview4`
+/ `webkit2gtk-4.1` are the GTK3-era versions and are not used. No AUR
+packages are needed.)
 
 Then I can scaffold the crate and verify `pkg-config --modversion
-gtksourceview-5 webkitgtk-6.0` before writing code.
+gtksourceview-5` before writing code.
 
 ## 11. Milestones
 
 1. **M1 — core editor**: window, one GtkSourceView, open/save/new,
-   highlighting for the 14 languages, theme TOML + light/dark.
+   highlighting for the 15 grammars, theme TOML + light/dark.
 2. **M2 — tabs & splits**: pane tree, tab stacks, hotkeys, dirty prompt.
 3. **M3 — find/replace + completion**: regex bar, `$n` expansion,
    word completion, command palette + quick open.
-4. **M4 — Markdown preview**: WebView tab, live render, theme CSS.
+4. **M4 — Markdown preview**: native GtkTextView tab, live render.
 5. **M5 — polish**: zoom, fullscreen, go-to-line, config validation,
    README with install/usage. Manual smoke test on this machine.
