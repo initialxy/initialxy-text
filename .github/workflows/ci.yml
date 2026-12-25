@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    # Arch container: matches the target platform and the locally
+    # installed toolchain/GTK versions (gtksourceview5 5.22, gtk4 4.24).
+    container: archlinux:latest
+    steps:
+      - name: Install dependencies
+        run: |
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Syu --noconfirm --needed base-devel rust gtk4 gtksourceview5 xorg-server-xvfb git
+
+      - uses: actions/checkout@v4
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        run: xvfb-run -a cargo test --release

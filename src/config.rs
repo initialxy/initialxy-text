@@ -9,36 +9,50 @@ pub struct EditorSettings {
     pub wrap: bool,
 }
 impl Default for EditorSettings {
-    fn default() -> Self { Self { ruler: 120, completion_min_length: 3, wrap: true } }
+    fn default() -> Self {
+        Self {
+            ruler: 120,
+            completion_min_length: 3,
+            wrap: true,
+        }
+    }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Config {
     pub editor: EditorSettings,
 }
-impl Default for Config {
-    fn default() -> Self { Self { editor: EditorSettings::default() } }
-}
 
 pub fn config_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from("~/.config"))
-        .join("initialxy-text").join("initialxy-text.toml")
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .join("initialxy-text")
+        .join("initialxy-text.toml")
 }
 
 pub fn load() -> Config {
     let path = config_path();
-    let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Config::default();
+    };
     let Ok(val) = toml::from_str::<toml::Value>(&text) else {
-        eprintln!("initialxy-text: invalid config {}, using defaults", path.display());
+        eprintln!(
+            "initialxy-text: invalid config {}, using defaults",
+            path.display()
+        );
         return Config::default();
     };
     let mut cfg = Config::default();
     if let Some(ed) = val.get("editor") {
-        if let Some(r) = ed.get("ruler").and_then(|x| x.as_integer()) { cfg.editor.ruler = r.max(0) as u32; }
+        if let Some(r) = ed.get("ruler").and_then(|x| x.as_integer()) {
+            cfg.editor.ruler = r.max(0) as u32;
+        }
         if let Some(m) = ed.get("completion_min_length").and_then(|x| x.as_integer()) {
             cfg.editor.completion_min_length = m.max(0) as usize;
         }
-        if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) { cfg.editor.wrap = w; }
+        if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) {
+            cfg.editor.wrap = w;
+        }
     }
     cfg
 }
@@ -52,7 +66,8 @@ pub fn default_config_text() -> String {
 ruler = 120
 completion_min_length = 3
 wrap = true
-"##.to_string()
+"##
+    .to_string()
 }
 
 #[cfg(test)]
@@ -67,14 +82,22 @@ mod tests {
     }
     #[test]
     fn default_config_text_is_valid_toml() {
-        let val: toml::Value = toml::from_str(&default_config_text()).expect("bundled config must parse");
+        let val: toml::Value =
+            toml::from_str(&default_config_text()).expect("bundled config must parse");
         assert!(val.get("editor").is_some());
-        assert!(val.get("theme").is_none(), "no theme keys in the bundled config");
+        assert!(
+            val.get("theme").is_none(),
+            "no theme keys in the bundled config"
+        );
     }
     #[test]
     fn load_never_panics() {
         // Reads the real config path if present, else defaults. Either way: sane Config.
         let cfg = load();
-        let _ = (cfg.editor.ruler, cfg.editor.completion_min_length, cfg.editor.wrap);
+        let _ = (
+            cfg.editor.ruler,
+            cfg.editor.completion_min_length,
+            cfg.editor.wrap,
+        );
     }
 }

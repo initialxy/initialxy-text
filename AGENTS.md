@@ -11,8 +11,9 @@ to worker threads without adding weight (see `TODO.md`).
 
 M1–M5 implemented; 49 tests passing, zero compiler warnings. The
 system-theme migration and editor features (`TODO.md` items 1–6,
-8, 9) are implemented; worker offloading and the commit hook are
-specified in `TODO.md` and not yet implemented. Recent fix history (palette
+8, 9) are implemented, as is the pre-commit hook (`TODO.md` item 7)
+and GitHub Actions CI (`.github/workflows/ci.yml`); worker offloading
+is specified in `TODO.md` and not yet implemented. Recent fix history (palette
 crash, ghost cursor jump, find-bar rebuild, native dialogs, bundled
 language specs) is in `git log`.
 
@@ -106,9 +107,12 @@ language ids; `src/lang_specs.rs` is generated from
 - `cargo build --release` must stay warning-free.
 - Interactive changes should be verified with `wtype` + screenshots
   (crop using the window rect from `swaymsg -t get_tree`).
-- A versioned pre-commit hook (rustfmt `--check`, Clippy
-  `-D warnings`, tests) is planned — see `TODO.md` item 7; not yet
-  installed.
+- Pre-commit hook (`.githooks/pre-commit`): `cargo fmt --all --
+  --check`, `cargo clippy --all-targets -- -D warnings`, then
+  `xvfb-run -a cargo test` (debug). One-time setup per clone:
+  `git config core.hooksPath .githooks`. The hook never auto-fixes.
+  GitHub Actions CI (`.github/workflows/ci.yml`) runs the same
+  checks in an Arch container, with `--release` tests.
 
 ## Documentation map
 

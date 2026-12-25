@@ -6,14 +6,13 @@ mod lang_specs;
 mod language;
 mod preview;
 
-
-use gtk4 as gtk;
 use gtk::prelude::*;
+use gtk4 as gtk;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 thread_local! {
-    static EDITOR_APP: RefCell<Option<Rc<RefCell<app::App>>>> = RefCell::new(None);
+    static EDITOR_APP: RefCell<Option<Rc<RefCell<app::App>>>> = const { RefCell::new(None) };
 }
 
 /// Extract bundled GtkSourceView language specs to the cache dir and
@@ -21,20 +20,30 @@ thread_local! {
 /// package ships no .lang files, so without this syntax highlighting
 /// never engages. Runs once per process, before any language lookup.
 fn install_language_specs() {
-    let Some(cache) = dirs::cache_dir() else { return };
+    let Some(cache) = dirs::cache_dir() else {
+        return;
+    };
     let dir = cache.join("initialxy-text").join("language-specs");
-    if std::fs::create_dir_all(&dir).is_err() { return; }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
     for (name, contents) in lang_specs::SPECS {
         let path = dir.join(name);
-        let needs_write = std::fs::read_to_string(&path).map(|c| c != *contents).unwrap_or(true);
-        if needs_write { let _ = std::fs::write(&path, contents); }
+        let needs_write = std::fs::read_to_string(&path)
+            .map(|c| c != *contents)
+            .unwrap_or(true);
+        if needs_write {
+            let _ = std::fs::write(&path, contents);
+        }
     }
     let dir_str = dir.to_string_lossy().into_owned();
     let mgr = sourceview5::LanguageManager::default();
     mgr.set_search_path(&[&dir_str]);
     // Eagerly load every language so cross-language context refs
     // (e.g. python3 -> python:, markdown -> html:) resolve.
-    for id in mgr.language_ids() { let _ = mgr.language(&id); }
+    for id in mgr.language_ids() {
+        let _ = mgr.language(&id);
+    }
 }
 
 fn ensure_window(app: &gtk::Application) -> Rc<RefCell<app::App>> {
@@ -85,7 +94,10 @@ mod tests {
     fn language_specs_load() {
         super::install_language_specs();
         let m = sourceview5::LanguageManager::default();
-        for id in ["markdown", "rust", "python3", "js", "sh", "html", "cpp", "c", "java", "go", "kotlin", "sql", "xml", "c-sharp"] {
+        for id in [
+            "markdown", "rust", "python3", "js", "sh", "html", "cpp", "c", "java", "go", "kotlin",
+            "sql", "xml", "c-sharp",
+        ] {
             eprintln!("lang {id}: {}", m.language(id).is_some());
         }
         assert!(m.language("markdown").is_some());

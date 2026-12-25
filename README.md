@@ -1,5 +1,7 @@
 # initialxy-text
 
+[![CI](https://github.com/initialxy/initialxy-text/actions/workflows/ci.yml/badge.svg)](https://github.com/initialxy/initialxy-text/actions/workflows/ci.yml)
+
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP, no
 status bar. Follows the system GTK theme (no built-in themes, no
@@ -57,7 +59,7 @@ accepts, `Esc` dismisses. Long lines wrap by default (configurable,
 JSON formatting, join lines, and sort lines.
 
 Planned (see [TODO.md](TODO.md)): worker-thread offloading of
-search/indexing/preview work and a pre-commit hook.
+search/indexing/preview work.
 
 ## License
 

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pre-commit checks: format, lint, tests — in that order.
+# Fails the commit on any failure. Never auto-fixes: fix locally
+# (e.g. `cargo fmt --all`), then re-stage and commit again.
+# One-time setup: git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+echo "pre-commit: cargo fmt --all -- --check"
+cargo fmt --all -- --check
+
+echo "pre-commit: cargo clippy --all-targets -- -D warnings"
+cargo clippy --all-targets -- -D warnings
+
+echo "pre-commit: xvfb-run -a cargo test (debug)"
+xvfb-run -a cargo test
+
+echo "pre-commit: all checks passed"

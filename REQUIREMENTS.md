@@ -388,9 +388,10 @@ packages that happen to be installed; they are not used.)
 6. **Design pass** (superseded): look-and-feel implemented against
    the since-deleted `ui_design_proposal/`; replaced by the
    system-theme requirement in `DESIGN_SPEC.md`.
-7. **Planned**: system-theme migration, worker offloading (W0–P3),
-   and the new features + commit hook in `TODO.md`.
+7. **Planned**: worker offloading (W0–P3) in `TODO.md`. The
+   system-theme migration, editor features, and commit hook are
+   implemented.
 
-Tests: 38 headless tests (`xvfb-run -a cargo test`), plus interactive
+Tests: 49 headless tests (`xvfb-run -a cargo test`), plus interactive
 Wayland verification with `wtype` + `grimshot`. See `AGENTS.md`.
 

@@ -137,17 +137,18 @@ Two separate commands, VS Code-like:
 
 Rust has both: **rustfmt** (auto-formatter, `cargo fmt`) and
 **Clippy** (linter, `cargo clippy`) — both installed here
-(rustfmt 1.11.0, clippy 0.1.100). No hook exists yet
-(`.git/hooks` has only samples, no `core.hooksPath`).
+(rustfmt 1.11.0, clippy 0.1.100). Implemented: `.githooks/pre-commit`
+plus a GitHub Actions workflow (`.github/workflows/ci.yml`, Arch
+container) running the same checks with `--release` tests.
 
-- [ ] Versioned `.githooks/pre-commit` running, in order:
+- [x] Versioned `.githooks/pre-commit` running, in order:
       `cargo fmt --all -- --check`,
       `cargo clippy --all-targets -- -D warnings` (matches the
       warning-free invariant), `xvfb-run -a cargo test` (debug for
       hook speed; `--release` run stays manual per AGENTS.md).
-- [ ] `chmod +x .githooks/pre-commit`; document one-time setup
+- [x] `chmod +x .githooks/pre-commit`; document one-time setup
       `git config core.hooksPath .githooks` in `AGENTS.md`.
-- [ ] Hook fails the commit on any check failure; no auto-fix
+- [x] Hook fails the commit on any check failure; no auto-fix
       inside the hook (use `--check`, fix locally).
 
 ### 8. Line wrap by default, configurable, toggleable

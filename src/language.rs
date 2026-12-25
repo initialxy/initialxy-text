@@ -57,8 +57,12 @@ pub fn language_for_shebang(text: &str) -> Option<&'static str> {
 
 pub fn detect_language(path: Option<&Path>, text: &str) -> Option<&'static str> {
     if let Some(p) = path {
-        if let Some(l) = language_for_path(p) { return Some(l); }
-        if let Some(l) = language_for_filename(&p.file_name()?.to_string_lossy()) { return Some(l); }
+        if let Some(l) = language_for_path(p) {
+            return Some(l);
+        }
+        if let Some(l) = language_for_filename(&p.file_name()?.to_string_lossy()) {
+            return Some(l);
+        }
     }
     language_for_shebang(text)
 }
@@ -97,24 +101,31 @@ pub fn is_markdown(path: Option<&Path>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn exts() {
+    #[test]
+    fn exts() {
         assert_eq!(language_for_path(Path::new("a.py")), Some("python3"));
         assert_eq!(language_for_path(Path::new("a.kt")), Some("kotlin"));
         assert_eq!(language_for_path(Path::new("a.rs")), Some("rust"));
         assert_eq!(language_for_path(Path::new("a.txt")), None);
     }
-    #[test] fn language_names_covers_new_languages() {
+    #[test]
+    fn language_names_covers_new_languages() {
         let names = language_names();
         assert!(names.contains(&("JSON", "json")));
         assert!(names.contains(&("YAML", "yaml")));
         assert!(names.contains(&("TOML", "toml")));
         assert_eq!(names[0], ("Plain Text", ""));
     }
-    #[test] fn shebang() {
-        assert_eq!(language_for_shebang("#!/usr/bin/env python3\n"), Some("python3"));
+    #[test]
+    fn shebang() {
+        assert_eq!(
+            language_for_shebang("#!/usr/bin/env python3\n"),
+            Some("python3")
+        );
         assert_eq!(language_for_shebang("#!/bin/bash\n"), Some("sh"));
     }
-    #[test] fn ext_edge_cases() {
+    #[test]
+    fn ext_edge_cases() {
         // Case-insensitive extensions.
         assert_eq!(language_for_path(Path::new("A.PY")), Some("python3"));
         assert_eq!(language_for_path(Path::new("Main.JAVA")), Some("java"));
@@ -134,23 +145,34 @@ mod tests {
         assert_eq!(language_for_path(Path::new("a.toml")), Some("toml"));
         assert_eq!(language_for_path(Path::new("A.JSONL")), Some("json"));
     }
-    #[test] fn filename_and_shebang_edge_cases() {
+    #[test]
+    fn filename_and_shebang_edge_cases() {
         assert_eq!(language_for_filename("Makefile"), Some("sh"));
         assert_eq!(language_for_filename("Dockerfile"), Some("sh"));
         assert_eq!(language_for_shebang("#!/usr/bin/env node\n"), Some("js"));
         assert_eq!(language_for_shebang("#!/usr/bin/java\n"), Some("java"));
-        assert_eq!(language_for_shebang("#!/usr/bin/env kotlin\n"), Some("kotlin"));
+        assert_eq!(
+            language_for_shebang("#!/usr/bin/env kotlin\n"),
+            Some("kotlin")
+        );
         // Unsupported / missing shebang.
         assert_eq!(language_for_shebang("#!/usr/bin/env ruby\n"), None);
         assert_eq!(language_for_shebang("no shebang here\n"), None);
         assert_eq!(language_for_shebang(""), None);
         assert_eq!(language_for_shebang("#!\n"), None);
     }
-    #[test] fn detect_priority_and_markdown() {
+    #[test]
+    fn detect_priority_and_markdown() {
         // Extension wins over shebang.
-        assert_eq!(detect_language(Some(Path::new("a.py")), "#!/bin/bash\n"), Some("python3"));
+        assert_eq!(
+            detect_language(Some(Path::new("a.py")), "#!/bin/bash\n"),
+            Some("python3")
+        );
         // Shebang fallback when extension unknown.
-        assert_eq!(detect_language(Some(Path::new("script")), "#!/usr/bin/env python3\n"), Some("python3"));
+        assert_eq!(
+            detect_language(Some(Path::new("script")), "#!/usr/bin/env python3\n"),
+            Some("python3")
+        );
         assert_eq!(detect_language(None, "#!/bin/sh\n"), Some("sh"));
         assert_eq!(detect_language(None, "plain text"), None);
         assert!(is_markdown(Some(Path::new("x.md"))));

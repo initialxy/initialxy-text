@@ -37,15 +37,23 @@ impl EditorTab {
         let buffer = sourceview5::Buffer::new(None);
         // Ghost suggestion: italic only — colors come from the system
         // GTK theme (DESIGN_SPEC.md).
-        let ghost_tag = buffer.create_tag(Some("ghost"), &[("style", &pango::Style::Italic)]).unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
+        let ghost_tag = buffer
+            .create_tag(Some("ghost"), &[("style", &pango::Style::Italic)])
+            .unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
         // Find highlights: named CSS colors (functional, not theme).
-        let find_tag = buffer.create_tag(Some("find-match"), &[("background", &"dodgerblue")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
-        let current_tag = buffer.create_tag(Some("find-current"), &[("background", &"orange")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
+        let find_tag = buffer
+            .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
+            .unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
+        let current_tag = buffer
+            .create_tag(Some("find-current"), &[("background", &"orange")])
+            .unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
         // Built-in GtkSourceView scheme matching the system dark
         // preference (Adwaita / Adwaita-dark); see App::system_scheme().
-        if let Some(s) = scheme { buffer.set_style_scheme(Some(s)); }
+        if let Some(s) = scheme {
+            buffer.set_style_scheme(Some(s));
+        }
 
         let view = sourceview5::View::with_buffer(&buffer);
         view.add_css_class("editor-view");
@@ -67,14 +75,30 @@ impl EditorTab {
         view.set_pixels_above_lines(2);
         view.set_pixels_below_lines(2);
         let scrolled = gtk::ScrolledWindow::builder()
-            .child(&view).vexpand(true).hexpand(true)
-            .hscrollbar_policy(if cfg.editor.wrap { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic })
+            .child(&view)
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(if cfg.editor.wrap {
+                gtk::PolicyType::Never
+            } else {
+                gtk::PolicyType::Automatic
+            })
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .build();
         let mut tab = Self {
-            buffer, view, scrolled, path: None, dirty: false, ghost: None,
-            last_mtime: None, ghost_tag, find_tag, current_tag,
-            suppress_dirty: false, internal_cursor_move: false, language_override: None,
+            buffer,
+            view,
+            scrolled,
+            path: None,
+            dirty: false,
+            ghost: None,
+            last_mtime: None,
+            ghost_tag,
+            find_tag,
+            current_tag,
+            suppress_dirty: false,
+            internal_cursor_move: false,
+            language_override: None,
         };
         tab.apply_settings(cfg);
         tab
@@ -82,7 +106,9 @@ impl EditorTab {
 
     pub fn title(&self) -> String {
         match &self.path {
-            Some(p) => p.file_name().map(|n| n.to_string_lossy().into_owned())
+            Some(p) => p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "untitled".into()),
             None => "Untitled".into(),
         }
@@ -104,7 +130,9 @@ impl EditorTab {
     }
 
     pub fn detect_language(&self) {
-        let id = self.language_override.as_deref()
+        let id = self
+            .language_override
+            .as_deref()
             .or_else(|| language::detect_language(self.path.as_deref(), &self.text()));
         match id.and_then(|id| sourceview5::LanguageManager::default().language(id)) {
             Some(lang) => self.buffer.set_language(Some(&lang)),
@@ -135,8 +163,16 @@ impl EditorTab {
 
     /// Wrap long lines (WordChar) or scroll horizontally.
     pub fn set_wrap(&self, wrap: bool) {
-        self.view.set_wrap_mode(if wrap { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
-        self.scrolled.set_hscrollbar_policy(if wrap { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic });
+        self.view.set_wrap_mode(if wrap {
+            gtk::WrapMode::WordChar
+        } else {
+            gtk::WrapMode::None
+        });
+        self.scrolled.set_hscrollbar_policy(if wrap {
+            gtk::PolicyType::Never
+        } else {
+            gtk::PolicyType::Automatic
+        });
     }
 
     pub fn apply_font(&self, size: f64) {
@@ -148,7 +184,10 @@ impl EditorTab {
     }
 
     pub fn cursor_offset(&self) -> usize {
-        self.buffer.iter_at_mark(&self.buffer.get_insert()).offset().max(0) as usize
+        self.buffer
+            .iter_at_mark(&self.buffer.get_insert())
+            .offset()
+            .max(0) as usize
     }
 
     pub fn place_cursor(&self, offset: usize) {
@@ -168,19 +207,28 @@ impl EditorTab {
             };
             (start.line().max(0) as usize, end_line.max(0) as usize)
         } else {
-            let line = self.buffer.iter_at_mark(&self.buffer.get_insert()).line().max(0) as usize;
+            let line = self
+                .buffer
+                .iter_at_mark(&self.buffer.get_insert())
+                .line()
+                .max(0) as usize;
             (line, line)
         }
     }
 
     /// Read the text of lines `start..=end` (no line terminators).
     fn read_lines(&self, start: usize, end: usize) -> Vec<String> {
-        (start..=end).filter_map(|line| {
-            let iter = self.buffer.iter_at_line(line as i32)?;
-            let next = self.buffer.iter_at_line(line as i32 + 1).unwrap_or_else(|| self.buffer.end_iter());
-            let text = self.buffer.text(&iter, &next, true).to_string();
-            Some(text.strip_suffix('\n').unwrap_or(&text).to_string())
-        }).collect()
+        (start..=end)
+            .filter_map(|line| {
+                let iter = self.buffer.iter_at_line(line as i32)?;
+                let next = self
+                    .buffer
+                    .iter_at_line(line as i32 + 1)
+                    .unwrap_or_else(|| self.buffer.end_iter());
+                let text = self.buffer.text(&iter, &next, true).to_string();
+                Some(text.strip_suffix('\n').unwrap_or(&text).to_string())
+            })
+            .collect()
     }
 
     /// Replace lines `start..=end` with `replacement` (no trailing newline
@@ -189,17 +237,31 @@ impl EditorTab {
     fn replace_lines(&mut self, start: usize, end: usize, replacement: &str) {
         let last = (self.buffer.line_count() - 1).max(0) as usize;
         let mut del_start = self.buffer.iter_at_line(start as i32).unwrap();
-        let mut del_end = self.buffer.iter_at_line(end as i32 + 1).unwrap_or_else(|| self.buffer.end_iter());
+        let mut del_end = self
+            .buffer
+            .iter_at_line(end as i32 + 1)
+            .unwrap_or_else(|| self.buffer.end_iter());
         let keep_newline = end < last;
         self.suppress_dirty = true;
         self.buffer.begin_user_action();
         self.buffer.delete(&mut del_start, &mut del_end);
         let mut at = self.buffer.iter_at_line(start as i32).unwrap();
-        if keep_newline { self.buffer.insert(&mut at, &format!("{replacement}\n")); } else { self.buffer.insert(&mut at, replacement); }
+        if keep_newline {
+            self.buffer.insert(&mut at, &format!("{replacement}\n"));
+        } else {
+            self.buffer.insert(&mut at, replacement);
+        }
         self.buffer.end_user_action();
         self.suppress_dirty = false;
         self.internal_cursor_move = true;
-        self.place_cursor(self.buffer.iter_at_line(start as i32).unwrap().offset().max(0) as usize + replacement.chars().count());
+        self.place_cursor(
+            self.buffer
+                .iter_at_line(start as i32)
+                .unwrap()
+                .offset()
+                .max(0) as usize
+                + replacement.chars().count(),
+        );
         self.internal_cursor_move = false;
         self.mark_dirty(true);
     }
@@ -209,13 +271,26 @@ impl EditorTab {
     /// first line's indent preserved.
     pub fn join_lines(&mut self) {
         let (start, mut end) = self.line_range();
-        if end == start && end + 1 < self.buffer.line_count().max(0) as usize { end += 1; }
-        if end == start { return; }
+        if end == start && end + 1 < self.buffer.line_count().max(0) as usize {
+            end += 1;
+        }
+        if end == start {
+            return;
+        }
         let lines = self.read_lines(start, end);
-        let indent_len = lines.first().map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
-        let indent = &lines.first().map(|l| &l[..indent_len]).unwrap_or(&"");
-        let joined: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-        if joined.is_empty() { return; }
+        let indent_len = lines
+            .first()
+            .map(|l| l.len() - l.trim_start().len())
+            .unwrap_or(0);
+        let indent = &lines.first().map(|l| &l[..indent_len]).unwrap_or("");
+        let joined: Vec<&str> = lines
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty())
+            .collect();
+        if joined.is_empty() {
+            return;
+        }
         self.replace_lines(start, end, &format!("{indent}{}", joined.join(" ")));
     }
 
@@ -223,9 +298,15 @@ impl EditorTab {
     /// alone when there is no selection, i.e. a no-op).
     pub fn sort_lines(&mut self, ascending: bool) {
         let (start, end) = self.line_range();
-        if end == start { return; }
+        if end == start {
+            return;
+        }
         let mut lines = self.read_lines(start, end);
-        if ascending { lines.sort(); } else { lines.sort_by(|a, b| b.cmp(a)); }
+        if ascending {
+            lines.sort();
+        } else {
+            lines.sort_by(|a, b| b.cmp(a));
+        }
         self.replace_lines(start, end, &lines.join("\n"));
     }
 
@@ -234,31 +315,42 @@ impl EditorTab {
     /// Returns true when formatting was applied (or already formatted).
     pub fn format_json(&mut self) -> bool {
         let text = self.text();
-        let is_jsonl = self.path.as_deref().and_then(|p| p.extension())
+        let is_jsonl = self
+            .path
+            .as_deref()
+            .and_then(|p| p.extension())
             .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
         let formatted = if is_jsonl {
             let mut out = Vec::new();
             for line in text.lines() {
-                if line.trim().is_empty() { continue; }
+                if line.trim().is_empty() {
+                    continue;
+                }
                 match serde_json::from_str::<serde_json::Value>(line) {
                     Ok(v) => out.push(serde_json::to_string_pretty(&v).unwrap_or_default()),
                     Err(_) => return false,
                 }
             }
             let mut joined = out.join("\n");
-            if text.ends_with('\n') { joined.push('\n'); }
+            if text.ends_with('\n') {
+                joined.push('\n');
+            }
             joined
         } else {
             match serde_json::from_str::<serde_json::Value>(&text) {
                 Ok(v) => {
                     let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
-                    if text.ends_with('\n') { s.push('\n'); }
+                    if text.ends_with('\n') {
+                        s.push('\n');
+                    }
                     s
                 }
                 Err(_) => return false,
             }
         };
-        if formatted == text { return true; }
+        if formatted == text {
+            return true;
+        }
         self.suppress_dirty = true;
         self.buffer.begin_user_action();
         let mut start = self.buffer.start_iter();
@@ -306,29 +398,43 @@ impl EditorTab {
     /// Compute + show a suggestion. Returns true if one was shown.
     /// Called from the 300 ms debounce timer in app.rs.
     pub fn maybe_suggest(&mut self, min_length: usize) -> bool {
-        if self.ghost.is_some() { return false; }
+        if self.ghost.is_some() {
+            return false;
+        }
         let text = self.text();
         // Char offset for buffer operations (iter_at_offset/place_cursor
         // take character offsets); byte offset only for string slicing.
         // Mixing them up made the ghost land lines away in files with
         // any non-ASCII text before the cursor.
         let cursor = self.cursor_offset();
-        let cursor_byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
+        let cursor_byte = text
+            .char_indices()
+            .nth(cursor)
+            .map(|(b, _)| b)
+            .unwrap_or(text.len());
         // Prefix: word chars immediately before cursor.
         let before = &text[..cursor_byte];
-        let prefix_start = before.rfind(|c: char| !is_word_char(c)).map(|i| i + 1).unwrap_or(0);
+        let prefix_start = before
+            .rfind(|c: char| !is_word_char(c))
+            .map(|i| i + 1)
+            .unwrap_or(0);
         let prefix = &before[prefix_start..];
-        if prefix.len() < min_length || prefix.is_empty() { return false; }
+        if prefix.len() < min_length || prefix.is_empty() {
+            return false;
+        }
         // Cursor must sit at end of a word.
         if let Some(next) = text[cursor_byte..].chars().next() {
-            if is_word_char(next) { return false; }
+            if is_word_char(next) {
+                return false;
+            }
         }
         let mut counts: HashMap<&str, (usize, usize)> = HashMap::new(); // word -> (count, first byte idx)
         for (w, idx) in word_spans(&text) {
             let e = counts.entry(w).or_insert((0, idx));
             e.0 += 1;
         }
-        let best = counts.iter()
+        let best = counts
+            .iter()
             .filter(|(w, _)| w.len() > prefix.len() && w.starts_with(prefix))
             .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(b.1 .1.cmp(&a.1 .1))) // highest count, earliest first
             .map(|(w, _)| w.to_string());
@@ -336,21 +442,29 @@ impl EditorTab {
         let suffix = word[prefix.len()..].to_string();
         self.suppress_dirty = true;
         self.buffer.begin_user_action();
-        self.buffer.insert(&mut self.buffer.iter_at_offset(cursor as i32), &suffix);
+        self.buffer
+            .insert(&mut self.buffer.iter_at_offset(cursor as i32), &suffix);
         self.buffer.end_user_action();
         let s = self.buffer.iter_at_offset(cursor as i32);
-        let e = self.buffer.iter_at_offset(cursor as i32 + suffix.chars().count() as i32);
+        let e = self
+            .buffer
+            .iter_at_offset(cursor as i32 + suffix.chars().count() as i32);
         self.buffer.apply_tag(&self.ghost_tag, &s, &e);
         self.suppress_dirty = false;
         self.internal_cursor_move = true;
         self.place_cursor(cursor);
         self.internal_cursor_move = false;
-        self.ghost = Some(Ghost { start: cursor, end: cursor + suffix.chars().count() });
+        self.ghost = Some(Ghost {
+            start: cursor,
+            end: cursor + suffix.chars().count(),
+        });
         true
     }
 }
 
-fn is_word_char(c: char) -> bool { c.is_alphanumeric() || c == '_' }
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
 
 /// (word, byte offset) for every word in text.
 fn word_spans(text: &str) -> Vec<(&str, usize)> {
@@ -358,12 +472,16 @@ fn word_spans(text: &str) -> Vec<(&str, usize)> {
     let mut start: Option<usize> = None;
     for (i, c) in text.char_indices() {
         if is_word_char(c) {
-            if start.is_none() { start = Some(i); }
+            if start.is_none() {
+                start = Some(i);
+            }
         } else if let Some(s) = start.take() {
             out.push((&text[s..i], s));
         }
     }
-    if let Some(s) = start { out.push((&text[s..], s)); }
+    if let Some(s) = start {
+        out.push((&text[s..], s));
+    }
     out
 }
 
@@ -376,13 +494,14 @@ pub fn load_file(tab: &mut EditorTab, path: &std::path::Path) -> std::io::Result
 }
 
 pub fn save_file(tab: &mut EditorTab) -> std::io::Result<()> {
-    let Some(path) = tab.path.clone() else { return Err(std::io::Error::new(std::io::ErrorKind::Other, "no path")); };
+    let Some(path) = tab.path.clone() else {
+        return Err(std::io::Error::other("no path"));
+    };
     std::fs::write(&path, tab.text())?;
     tab.last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     tab.mark_dirty(false);
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -399,7 +518,11 @@ mod tests {
         let mut tab = tab_with("function function format fun");
         tab.place_cursor(tab.text().len());
         assert!(tab.maybe_suggest(3), "expected a suggestion");
-        assert!(tab.text().ends_with("function"), "ghost should complete to function: {}", tab.text());
+        assert!(
+            tab.text().ends_with("function"),
+            "ghost should complete to function: {}",
+            tab.text()
+        );
         assert!(tab.ghost.is_some());
     }
     #[gtk::test]
@@ -422,7 +545,11 @@ mod tests {
         tab.place_cursor(tab.text().len());
         assert!(tab.maybe_suggest(3));
         tab.dismiss_ghost();
-        assert_eq!(tab.text(), "variable variable var", "dismiss must remove the ghost suffix");
+        assert_eq!(
+            tab.text(),
+            "variable variable var",
+            "dismiss must remove the ghost suffix"
+        );
         assert!(tab.ghost.is_none());
         assert!(tab.maybe_suggest(3));
         tab.accept_ghost();
@@ -452,7 +579,9 @@ mod tests {
     fn join_lines_selection_trims_and_preserves_indent() {
         let mut tab = tab_with("  one  \n  two\n\tthree\nfour\n");
         let s = tab.buffer.iter_at_offset(0);
-        let e = tab.buffer.iter_at_offset("  one  \n  two\n\tthree\n".chars().count() as i32);
+        let e = tab
+            .buffer
+            .iter_at_offset("  one  \n  two\n\tthree\n".chars().count() as i32);
         tab.buffer.select_range(&s, &e);
         tab.join_lines();
         assert_eq!(tab.text(), "  one two three\nfour\n");
@@ -484,7 +613,10 @@ mod tests {
         let mut tab = tab_with("{\"b\":1,\"a\":[1,2]}");
         assert!(tab.format_json());
         // Keys are sorted (serde_json::Value uses a BTreeMap).
-        assert_eq!(tab.text(), "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}");
+        assert_eq!(
+            tab.text(),
+            "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}"
+        );
         assert!(tab.dirty);
     }
     #[gtk::test]
@@ -511,7 +643,11 @@ mod tests {
         tab.set_language(Some("rust"));
         assert_eq!(tab.language_override.as_deref(), Some("rust"));
         tab.set_text("changed");
-        assert_eq!(tab.language_override.as_deref(), Some("rust"), "override survives set_text");
+        assert_eq!(
+            tab.language_override.as_deref(),
+            Some("rust"),
+            "override survives set_text"
+        );
         tab.set_language(None);
         assert_eq!(tab.language_override, None);
     }
@@ -520,6 +656,10 @@ mod tests {
         let mut tab = tab_with("apple apply ap");
         tab.place_cursor(tab.text().len());
         assert!(tab.maybe_suggest(2));
-        assert!(tab.text().ends_with("apple"), "earliest of equal-frequency candidates wins: {}", tab.text());
+        assert!(
+            tab.text().ends_with("apple"),
+            "earliest of equal-frequency candidates wins: {}",
+            tab.text()
+        );
     }
 }
