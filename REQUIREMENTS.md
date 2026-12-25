@@ -149,10 +149,14 @@ source view). 14 of 15 have GtkSourceView 5 language specs installed
 (verified in `libgedit-gtksourceview-300/language-specs/`:
 `python.lang`, `javascript.lang`, `java.lang`, `c.lang`, `cpp.lang`,
 `csharp.lang`, `go.lang`, `rust.lang`, `sh.lang` (Bash), `kotlin.lang`,
-`html.lang`, `sql.lang`, `xml.lang`, `markdown.lang`). **Exception:
-no `typescript.lang` in the v5 set** (the v4 set had one). TypeScript
-files fall back to the JavaScript spec — close enough for highlighting;
-revisit if it looks bad. Detection by file extension, shebang
+`html.lang`, `sql.lang`, `xml.lang`, `markdown.lang`). **Exception: no `typescript.lang` in
+the v5 set** (the v4 set had one). Solution: bundle the upstream
+TypeScript suite ourselves — all 10 inter-referencing files
+(`typescript.lang`, `typescript-js-*`, `typescript-type-*`,
+`typescript-jsx`), taken verbatim from GtkSourceView 4.8.4 (LGPL-2.1+,
+headers preserved, see `data/language-specs/NOTICE.md`), embedded in
+the binary and registered with the `GtkSourceLanguageManager` search
+path at startup. Detection by file extension, shebang
 fallback, else plain text. (Kotlin and Bash were runners-up in the
 surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
