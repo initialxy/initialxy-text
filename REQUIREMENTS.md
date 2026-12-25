@@ -121,13 +121,24 @@ opacity.
 - `Ctrl+\` splits right, `Ctrl+K` `Ctrl+\` splits down: new leaf with a new
   empty tab, focused. Splitting keeps the original tab where it is.
 - A tab can be a Markdown preview (§6); previews are ordinary tabs and
-  can be split / moved like any other tab.
+  can be split / moved like any other tab. Moving a tab:
+  `Ctrl+Shift+←` / `Ctrl+Shift+→` moves the current tab into the
+  left / right pane, creating a split in that direction if none
+  exists; palette commands "Move Tab to Left Split" /
+  "Move Tab to Right Split" do the same. Dragging tabs between panes
+  is deferred (GTK4 drag on a custom tab bar + pane-tree reparenting
+  is non-trivial); hotkeys + palette are the v1 mechanism.
 - Closing the last tab of a leaf closes the leaf (merge the split).
   Closing a dirty tab prompts (Save / Don't Save / Cancel) — via a small
   dialog, not a modal menu bar. `Ctrl+Q` / closing the window prompts
   for each dirty tab in turn; Cancel aborts the quit.
 - No drag-and-drop tab reordering in v1 (hotkeys only, per feature 5);
   add later only if wanted.
+- **External changes**: if a file changes on disk while open, prompt
+  and confirm — "Reload" (discards unsaved changes if the buffer is
+  dirty, stated in the prompt) or "Keep Editing" (keep the buffer).
+  Applies to editor tabs; preview tabs re-render from the source
+  buffer, not the disk.
 
 ## 5. Syntax highlighting & completion (feature 4)
 
@@ -227,6 +238,7 @@ toggles the command palette (opens, or closes if already open).
 | Jump to tab 1–9 | `Ctrl+1` … `Ctrl+9` |
 | Split right / down | `Ctrl+\` / `Ctrl+K` `Ctrl+\` |
 | Focus pane left/right/up/down | `Ctrl+K` `Ctrl+←/→/↑/↓` |
+| Move tab to left / right pane | `Ctrl+Shift+←` / `Ctrl+Shift+→` |
 | Close all tabs in pane | `Ctrl+K` `Ctrl+W` (closing the last tab auto-merges the split) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (also `Ctrl+Shift+Z`) |
 | Cut / Copy / Paste / Select all | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` |
@@ -292,6 +304,13 @@ accepted limitation: find/replace here is intentionally not advanced.
    accepts). Never auto-triggered, no popup (§5).
 7. **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
    config, `0` disables (§3). Palette command opens the config file.
+8. **Tab moving**: `Ctrl+Shift+←/→` + palette commands; drag-and-drop
+   deferred (§4).
+9. **Cargo.lock**: committed (binary app, reproducible builds).
+10. **External file changes**: prompt and confirm (Reload / Keep
+    Editing) (§4).
+11. **Design defaults**: tab overflow scrolls horizontally; preview
+    H2 weight 700; no "find in selection" scope (§7, DESIGN.md).
 
 ## 10. Packages to install (owner action)
 
@@ -306,9 +325,19 @@ packages that happen to be installed; they are not used.)
 
 1. **M1 — core editor**: window, one GtkSourceView, open/save/new,
    highlighting for the 15 grammars, theme TOML + light/dark.
-2. **M2 — tabs & splits**: pane tree, tab stacks, hotkeys, dirty prompt.
+2. **M2 — tabs & splits**: pane tree, tab stacks, hotkeys, dirty prompt,
+   tab moving, external-change prompt.
 3. **M3 — find/replace + completion**: regex bar, `$n` expansion,
    word completion, command palette + quick open.
 4. **M4 — Markdown preview**: native GtkTextView tab, live render.
 5. **M5 — polish**: zoom, fullscreen, go-to-line, config validation,
    README with install/usage. Manual smoke test on this machine.
+
+## 12. Pending — to revisit
+
+Completion key precedence (§5, §7), deferred by owner: `Ctrl+N` is
+listed both as New Tab and completion-next, `Ctrl+P` both as
+quick-open and completion-previous. Candidates: (a) state-based —
+`Ctrl+N` completes when a word prefix is present, else new tab;
+`Ctrl+P` steps back while cycling, else quick-open; (b) completion
+wins always, new tab via palette only. Revisit before M3.

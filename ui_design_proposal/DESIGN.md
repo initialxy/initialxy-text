@@ -86,6 +86,8 @@ REQUIREMENTS.md §3.
 
 - **Tab**: filename only (no icons, no folder paths). Active tab gets
   an accent underline; dirty tabs get an amber dot instead of the ×.
+  Tabs move between panes with `Ctrl+Shift+←/→` (or palette); drag
+  between panes is deferred in v1.
 - **Gutter**: right-aligned line numbers, current line bold. No
   fold markers, no breakpoint column — not an IDE.
 - **Right-margin ruler**: one subtle vertical guide line at the
@@ -119,10 +121,8 @@ REQUIREMENTS.md §3.
 - Preview for a file with no local images (all placeholders).
 - Zoomed editor (font 16–18 px) — tab bar and gutter must not wrap.
 
-## Open design questions
+## Resolved design defaults
 
-1. Tab overflow: when tabs exceed window width, scroll horizontally
-   (proposed) vs. shrink text (no).
-2. Preview heading font weight: 700 everywhere, or 600 for H2+?
-3. Should the find bar also show "in selection" scope? Proposed: no
-   in v1.
+1. Tab overflow: scroll horizontally (never shrink text).
+2. Preview heading weight: 700 everywhere, H1 and H2 alike.
+3. Find bar: no "in selection" scope in v1.
