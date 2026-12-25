@@ -39,8 +39,9 @@ Splits are a binary tree of `GtkPaned` leaves (screen 03). Each leaf
 is an independent tab stack; a leaf with one tab shows no tab bar.
 Closing the last tab of a leaf merges the split. The find/replace bar
 is a floating card docked top-right (screen 06); the palette is a
-centered overlay (screen 05); the completion popup floats at the
-cursor (screen 07). The only dialog is the dirty-tab prompt (09).
+centered overlay (screen 05); completion has no UI widget at all —
+the candidate is written inline (screen 07). The only dialog is the
+dirty-tab prompt (09).
 
 ## Typography
 
