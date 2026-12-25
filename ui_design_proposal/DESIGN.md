@@ -85,6 +85,10 @@ implementation of the token names.
   an accent underline; dirty tabs get an amber dot instead of the ×.
 - **Gutter**: right-aligned line numbers, current line bold. No
   fold markers, no breakpoint column — not an IDE.
+- **Right-margin ruler**: one subtle vertical guide line at the
+  configured column (default 120, `[editor] ruler` in the TOML),
+  drawn in the `muted` color at low opacity. Visual only — no
+  wrapping, no error highlighting.
 - **Split divider**: 4 px, `border` color, accent on hover.
 - **Find bar**: two inputs (find / replace), match count `3 / 42`,
   prev/next arrows, toggle chips (`.*` regex on, `Aa` case, `ab`

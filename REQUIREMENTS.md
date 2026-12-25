@@ -63,9 +63,17 @@ keymap.rs          hotkey table (§7), single place to change bindings
 
 ## 3. Theming (feature 1)
 
-- One TOML file: `~/.config/text/text.toml`. No UI. Reloaded on startup;
-  `Ctrl+Shift+L` toggles light/dark at runtime (and follows the system
-  dark-mode preference at startup via GTK4 `Settings`).
+- One TOML file: `~/.config/text/text.toml`. No UI. Reloaded on startup
+  (and automatically when the config file itself is saved from an
+  editor tab); `Ctrl+K` `Ctrl+T` toggles light/dark at runtime (and
+  follows the system dark-mode preference at startup via GTK4
+  `Settings`).
+- **Open the config file**: command palette → "Preferences: Open
+  Config File" opens `~/.config/text/text.toml` in a new editor tab
+  (creating it from the bundled defaults if it doesn't exist yet).
+  No dedicated hotkey — the palette is the entry point, as in VS Code.
+- Editor settings live in an `[editor]` table (see right-margin ruler
+  below); theme settings in `[theme.light]` / `[theme.dark]`.
 - Per-theme keys: `background`, `foreground`, `caret`, `selection`,
   `current_line`, `gutter_background`, `gutter_foreground`, `tab_bar`,
   plus syntax roles: `keyword`, `string`, `comment`, `number`, `type`,
@@ -92,7 +100,17 @@ foreground = "#e6edf3"
 keyword = "#ff7b72"
 string = "#a5d6ff"
 comment = "#8b949e"
+
+[editor]
+ruler = 120          # right-margin guide column; 0 disables it
 ```
+
+**Right-margin ruler**: a subtle vertical guide line at the configured
+column (default **120**), drawn by GtkSourceView's right margin —
+visual only: no wrapping, no error highlighting, no enforcement.
+Changing `ruler` and saving the config file applies immediately to
+all open editors. The guide uses the theme's `muted` color at low
+opacity.
 
 ## 4. Tabs & split panes (feature 2)
 
@@ -221,6 +239,7 @@ toggles the command palette (opens, or closes if already open).
 | Markdown preview | `Ctrl+Shift+V` |
 | Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
+| Open config file | palette → "Preferences: Open Config File" (no hotkey) |
 | Quick open file | `Ctrl+P` (when not in a completion popup) |
 | Zoom font in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Fullscreen | `F11` |
@@ -267,6 +286,8 @@ accepted limitation: find/replace here is intentionally not advanced.
 6. **Completion**: manual, vim-style inline cycling (`Ctrl+N`/`Ctrl+P`
    insert candidates into the text; `Ctrl+E`/`Esc` cancel; `Enter`
    accepts). Never auto-triggered, no popup (§5).
+7. **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
+   config, `0` disables (§3). Palette command opens the config file.
 
 ## 10. Packages to install (owner action)
 
