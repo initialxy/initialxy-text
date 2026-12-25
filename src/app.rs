@@ -10,6 +10,8 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 // ---------- Tabs & panes ----------
 
@@ -250,6 +252,12 @@ pub struct App {
     pub find_matches: Vec<(usize, usize)>,
     pub find_current: usize,
     pub find_last_valid: String,
+    /// Single background worker (see `worker.rs`); find scans run
+    /// off-thread over an `Arc<str>` snapshot of the buffer.
+    pub worker: crate::worker::Worker,
+    /// Generation counter for find jobs; shared with the worker so
+    /// stale jobs are discarded before computing and on apply.
+    pub find_gen: Arc<AtomicU64>,
     // palette
     pub palette_blocker: gtk::Box,
     pub palette_box: gtk::Box,
@@ -410,6 +418,8 @@ impl App {
             find_matches: Vec::new(),
             find_current: 0,
             find_last_valid: String::new(),
+            worker: crate::worker::Worker::spawn(),
+            find_gen: Arc::new(AtomicU64::new(0)),
             palette_blocker,
             palette_box,
             palette_entry,
@@ -1591,12 +1601,16 @@ paned:hover {{ background: @accent_color; }}
         self.focus_active_view(self.focused_leaf);
     }
 
+    /// Dispatch a find scan to the worker thread over an `Arc<str>`
+    /// snapshot; results are applied in `apply_worker_result` if the
+    /// generation is still current. Empty pattern clears immediately.
     fn refresh_find(&mut self) {
         let Some(ed) = self.focused_editor() else {
             return;
         };
         let pattern = self.find_entry.text().to_string();
         if pattern.is_empty() {
+            self.find_gen.fetch_add(1, Ordering::SeqCst);
             self.find_matches.clear();
             self.find_current = 0;
             self.count_label.set_text("No results");
@@ -1608,24 +1622,40 @@ paned:hover {{ background: @accent_color; }}
             ed.buffer.remove_tag(&ed.current_tag, &s, &e);
             return;
         }
-        match find::build_regex(
-            &pattern,
-            self.find_use_regex,
-            self.find_case,
-            self.find_word,
-        ) {
-            Ok(re) => {
-                self.find_last_valid = pattern.clone();
-                let text = ed.borrow().text();
-                self.find_matches = re
-                    .find_iter(&text)
-                    .map(|m| {
-                        (
-                            char_from_byte(&text, m.start()),
-                            char_from_byte(&text, m.end()),
-                        )
-                    })
-                    .collect();
+        self.find_last_valid = pattern.clone();
+        let generation = self.find_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.worker.submit(crate::worker::Job::Find {
+            generation,
+            counter: self.find_gen.clone(),
+            tab_uid: self.focused_tab().map(|t| t.uid).unwrap_or(0),
+            text: Arc::from(ed.borrow().text()),
+            pattern,
+            use_regex: self.find_use_regex,
+            case: self.find_case,
+            word: self.find_word,
+        });
+    }
+
+    /// Apply a worker result on the main thread. Stale generations
+    /// (or a result for a tab that is no longer focused) are dropped.
+    fn apply_worker_result(&mut self, result: crate::worker::WorkerResult) {
+        let crate::worker::WorkerResult::Find {
+            generation,
+            tab_uid,
+            outcome,
+        } = result;
+        if generation != self.find_gen.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(ed) = self.focused_editor() else {
+            return;
+        };
+        if self.focused_tab().map(|t| t.uid) != Some(tab_uid) {
+            return;
+        }
+        match outcome {
+            Ok(matches) => {
+                self.find_matches = matches;
                 if self.find_current >= self.find_matches.len() {
                     self.find_current = 0;
                 }
@@ -2945,6 +2975,17 @@ pub fn set_self(app: &Rc<RefCell<App>>) {
 }
 fn self_rc() -> std::rc::Weak<RefCell<App>> {
     SELF_WEAK.with(|w| w.borrow().clone().unwrap_or_default())
+}
+
+/// Entry point for worker results, invoked on the main thread via
+/// `MainContext::invoke` (see `worker.rs`).
+pub(crate) fn deliver_worker_result(result: crate::worker::WorkerResult) {
+    let Some(app) = self_rc().upgrade() else {
+        return;
+    };
+    if let Ok(mut borrowed) = app.try_borrow_mut() {
+        borrowed.apply_worker_result(result);
+    };
 }
 
 #[cfg(test)]

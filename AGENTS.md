@@ -16,7 +16,7 @@ it away — do not chunk or prioritize it.
 Implemented and working: tabs/splits, find & replace, auto-fill,
 Markdown preview, palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, pre-commit hook, and
-GitHub Actions CI. 50 tests passing, zero compiler warnings. The
+GitHub Actions CI. 54 tests passing, zero compiler warnings. The
 only remaining planned work is worker-thread offloading (`TODO.md`);
 everything else runs synchronously on the main thread today. Fix
 history is in `git log`.
@@ -25,7 +25,7 @@ history is in `git log`.
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 50 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 54 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -103,8 +103,9 @@ language ids; `src/lang_specs.rs` is generated from
   one document snapshot, or one selection; if a path scans more
   than that, redesign it (one level, selection-only, incremental)
   rather than offloading a long job. Secondary work goes to the
-  single worker thread as owned, `Send` snapshots; stale results
-  are discarded by generation counter, never applied.
+  single worker thread (Mutex queue, coalesced by job kind) as
+  immutable `Arc<str>` snapshots; stale results are discarded by
+  generation counter, never applied.
 - **Ghost suggestions** insert real text with a tag and move the
   cursor back; `dismiss_ghost` deletes the range. Keep the
   `internal_cursor_move` guard so cursor moves don't re-trigger

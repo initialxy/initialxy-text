@@ -5,6 +5,7 @@ mod find;
 mod lang_specs;
 mod language;
 mod preview;
+mod worker;
 
 use gtk::prelude::*;
 use gtk4 as gtk;

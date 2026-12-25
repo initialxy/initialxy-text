@@ -18,7 +18,8 @@ replacement for the first:
    palette only: no menus, sidebar, status bar, LSP, extensions, or
    background services. Low memory, fast startup, no heavy
    dependencies. Worker offloading must not change this: use
-   `std::thread` + channels (and `gio` async where it already fits),
+   `std::thread` worker with a Mutex queue (and `gio` async where it
+   already fits),
    not `rayon`/`tokio`/async runtimes, no persistent index or daemon,
    and no new heavyweight crates. A solution that makes the editor
    heavier to make it snappier is not acceptable.
@@ -82,31 +83,29 @@ thread.
 
 ## Work items
 
-### W0 — Worker plumbing foundation
+### W0 — Worker plumbing foundation (done)
 
-- [ ] `src/worker.rs`: one spawned thread + `Mutex<VecDeque<Job>>` /
+- [x] `src/worker.rs`: one spawned thread + `Mutex<VecDeque<Job>>` /
       `Condvar` queue, coalescing by job kind; results posted back
       via `MainContext::invoke` through the existing `self_rc()`
       weak-reference pattern.
-- [ ] Helper for "run `Fn(Snapshot) -> Result` off-thread, apply on
-      main thread only if the generation is still current".
-- Acceptance: a trivial job round-trips through the worker and the
-  main loop without touching GTK objects off-thread; stale generations
-  are dropped.
+- [x] Generation-checked apply: stale jobs are discarded before
+      computing and again on apply; `Arc<str>` snapshots.
+- Acceptance met: find scans round-trip through the worker and the
+  main loop without touching GTK objects off-thread.
 
-### P0 — Find / replace
+### P0 — Find / replace (scan off-thread, done; two items left)
 
-Currently `refresh_find()` runs per keystroke in both find and
-replace entries: regex compile + full-document copy + whole-buffer
-scan, plus an O(n) `char_from_byte()` scan per match.
-
-- [ ] Debounce find input; scan on a worker thread over a snapshot.
-- [ ] Return char-offset matches computed in a single pass (no
-      per-match `char_from_byte` rescans).
+- [x] Scan on a worker thread over an `Arc<str>` snapshot
+      (`refresh_find` submits a `Job::Find`; coalescing replaces
+      pending scans, generation discard drops stale results).
+- [x] Char-offset matches computed in a single pass (no per-match
+      `char_from_byte` rescans).
 - [ ] Highlight only what changed instead of re-applying all tags on
       every `find_next`/`find_prev`.
 - [ ] `replace_all` should not delete + re-insert the entire document
-      (chunk it, or apply edits without a full-buffer rewrite).
+      on the main thread (compute the new text off-thread, swap it
+      in once).
 - Acceptance: find in a large file (e.g. 1 MB+) does not freeze
   typing; a pathological regex cannot hang the UI thread.
 
@@ -167,5 +166,5 @@ optimized).
 
 All P0/P1 worker items: no `std::fs` blocking reads/writes or
 full-document scans on the main thread in interactive paths (except
-small config loads), and the 50 tests still passing. P2/P3 are
+small config loads), and the 54 tests still passing. P2/P3 are
 still open work but not part of the strict done criteria.

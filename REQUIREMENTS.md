@@ -5,7 +5,7 @@ fast, minimal UI. No release targets beyond "works on this box".
 
 Status: **implemented and working** — tabs/splits, find & replace,
 auto-fill, Markdown preview, command palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme. 50 tests
+join/sort lines, set-language, line wrap, system GTK theme. 54 tests
 passing; pre-commit hook and GitHub Actions CI in place. The only
 remaining planned work is worker-thread offloading of secondary
 work (`TODO.md`); everything else runs synchronously on the main
@@ -21,9 +21,9 @@ Goals:
 - Regex find & replace (default on), VS Code-style `$1` replacement.
 - **Snappy: the GTK main thread must never block user interaction.**
   Secondary work (search, parsing, file I/O) is offloaded to a
-  single worker thread on owned snapshots — with `std::thread` +
-  channels only, no async runtimes or persistent indexes
-  (`TODO.md`).
+  single worker thread on owned snapshots — with a `std::thread`
+  worker and a Mutex queue only, no async runtimes or persistent
+  indexes (`TODO.md`).
 - **No long-running jobs, by design.** Every job in this app is
   short and bounded: one directory listing, one document snapshot,
   one selection. There is no recursive directory walking, no
