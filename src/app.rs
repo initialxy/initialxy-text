@@ -1874,9 +1874,10 @@ paned:hover {{ background: @accent_color; }}
         if self.find_matches.is_empty() {
             return;
         }
-        self.find_current = (self.find_current + 1) % self.find_matches.len();
+        let from = self.find_current;
+        self.find_current = (from + 1) % self.find_matches.len();
         if let Some(ed) = self.focused_editor() {
-            self.apply_find_highlights(&ed);
+            self.shift_current_highlight(&ed, from, self.find_current);
         }
         self.update_find_count();
         self.scroll_to_current();
@@ -1885,16 +1886,38 @@ paned:hover {{ background: @accent_color; }}
         if self.find_matches.is_empty() {
             return;
         }
-        self.find_current = if self.find_current == 0 {
+        let from = self.find_current;
+        self.find_current = if from == 0 {
             self.find_matches.len() - 1
         } else {
-            self.find_current - 1
+            from - 1
         };
         if let Some(ed) = self.focused_editor() {
-            self.apply_find_highlights(&ed);
+            self.shift_current_highlight(&ed, from, self.find_current);
         }
         self.update_find_count();
         self.scroll_to_current();
+    }
+
+    /// Move only the current-match tag from `from` to `to`; all other
+    /// matches keep their `find-match` tag untouched (no full
+    /// re-apply on every navigation step).
+    fn shift_current_highlight(&self, ed: &Rc<RefCell<EditorTab>>, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        let ed = ed.borrow_mut();
+        if let Some((a, b)) = self.find_matches.get(from).copied() {
+            let start = ed.buffer.iter_at_offset(a as i32);
+            let end = ed.buffer.iter_at_offset(b as i32);
+            ed.buffer.remove_tag(&ed.current_tag, &start, &end);
+            ed.buffer.apply_tag(&ed.find_tag, &start, &end);
+        }
+        if let Some((a, b)) = self.find_matches.get(to).copied() {
+            let start = ed.buffer.iter_at_offset(a as i32);
+            let end = ed.buffer.iter_at_offset(b as i32);
+            ed.buffer.apply_tag(&ed.current_tag, &start, &end);
+        }
     }
     fn replace_one(&mut self) {
         let Some(ed) = self.focused_editor() else {
@@ -3481,6 +3504,36 @@ mod tests {
             Vec::<PathBuf>::new()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn tag_names_at(ed: &EditorTab, offset: i32) -> Vec<String> {
+        ed.buffer
+            .iter_at_offset(offset)
+            .tags()
+            .iter()
+            .filter_map(|t| t.name().map(|n| n.to_string()))
+            .collect()
+    }
+
+    #[gtk::test]
+    fn find_next_moves_only_current_tag() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let ed = app.borrow().focused_editor().unwrap();
+        ed.borrow_mut().set_text("foo bar foo");
+        {
+            let mut a = app.borrow_mut();
+            a.find_matches = vec![(0, 3), (8, 11)];
+            a.find_current = 0;
+            a.apply_find_highlights(&ed);
+        }
+        assert!(tag_names_at(&ed.borrow(), 1).contains(&"find-current".to_string()));
+        app.borrow_mut().find_next();
+        let edb = ed.borrow();
+        assert!(!tag_names_at(&edb, 1).contains(&"find-current".to_string()));
+        assert!(tag_names_at(&edb, 9).contains(&"find-current".to_string()));
+        // The non-current match keeps its plain find-match tag.
+        assert!(tag_names_at(&edb, 1).contains(&"find-match".to_string()));
     }
 
     #[gtk::test]

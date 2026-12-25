@@ -1,9 +1,9 @@
 # TODO — initialxy-text
 
-> **Current state:** everything is implemented except incremental
-> find highlighting (the last P0 item below). Worker offloading is
-> done for find, replace-all, auto-fill, preview parsing, and file
-> open; saves are atomic (temp file + rename).
+> **Current state:** all work items are implemented. Worker
+> offloading covers find, replace-all, auto-fill, preview parsing,
+> and file open; saves are atomic (temp file + rename); 57 tests
+> passing.
 > See `REQUIREMENTS.md` for the spec and `AGENTS.md` for how to work
 > in this codebase.
 
@@ -92,7 +92,7 @@ anywhere in `src/`.
 - Acceptance met: find scans round-trip through the worker and the
   main loop without touching GTK objects off-thread.
 
-### P0 — Find / replace (one item left)
+### P0 — Find / replace (done)
 
 - [x] Scan on a worker thread over an `Arc<str>` snapshot
       (`refresh_find` submits a `Job::Find`; coalescing replaces
@@ -101,8 +101,8 @@ anywhere in `src/`.
       `char_from_byte` rescans).
 - [x] `replace_all` computes the new document off-thread and swaps
       it in as a single undo action.
-- [ ] Highlight only what changed instead of re-applying all tags on
-      every `find_next`/`find_prev`.
+- [x] `find_next`/`find_prev` move only the current-match tag
+      (`shift_current_highlight`); other matches keep their tags.
 - Acceptance: find in a large file (e.g. 1 MB+) does not freeze
   typing; a pathological regex cannot hang the UI thread.
 
@@ -154,7 +154,7 @@ anywhere in `src/`.
 
 ## Done criteria
 
-All P0/P1 items, with no `std::fs` blocking reads or full-document
-scans on the main thread in interactive paths (except small config
-loads and atomic saves), and the 56 tests still passing. Only
-incremental find highlighting remains.
+Done: all items above, with no `std::fs` blocking reads or
+full-document scans on the main thread in interactive paths
+(except small config loads and atomic saves), and 57 tests
+passing.
