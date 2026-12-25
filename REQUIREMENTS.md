@@ -3,16 +3,16 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
 
-Status: **M1–M5 implemented** (51 tests passing). The bespoke design
+Status: **M1–M5 implemented** (49 tests passing). The bespoke design
 pass (`ui_design_proposal/`, deleted) is superseded: the look-and-feel
 requirement is now system-level GTK theming only (see `DESIGN_SPEC.md`).
-The editor features in `TODO.md` items 1–6, 8, 9 are implemented
-(zoom, JSON/JSONL/YAML/TOML highlighting, set-language, JSON
-formatting, join/sort lines, line wrap, split-pane blank fix) and
-the system-theme migration are implemented (49 tests passing);
-worker-thread offloading and the commit hook remain unimplemented
-— the code still does synchronous main-thread secondary work. Git
-initialized on `main`, no remote.
+The editor features in `TODO.md` items 1–6, 8, 9 and the system-theme
+migration are implemented (zoom, JSON/JSONL/YAML/TOML highlighting,
+set-language, JSON formatting, join/sort lines, line wrap,
+split-pane blank fix, default system GTK theme); worker-thread
+offloading and the commit hook remain unimplemented — the code still
+does synchronous main-thread secondary work. Git initialized on
+`main`, no remote.
 
 ## 1. Goals / non-goals
 
@@ -51,7 +51,7 @@ Non-goals (explicitly out of scope):
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §3. |
-| Misc | `walkdir` (quick-open), `dirs`, `serde_json` (planned, JSON format) | File walking for Ctrl+P; config paths; JSON pretty-printing. |
+| Misc | `walkdir` (quick-open), `dirs`, `serde_json` | File walking for Ctrl+P; config paths; JSON pretty-printing. |
 
 Rejected alternatives:
 - **Electron / Tauri+web UI**: heavier, slower startup, wrong direction.
@@ -112,11 +112,10 @@ completion_min_length = 3   # min prefix length for auto-fill
 wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 ```
 
-**Line wrap** (planned, `TODO.md` item 8): long lines wrap by default
-(`WrapMode::WordChar`); `[editor] wrap = false` switches to horizontal
-scrolling instead. A "View: Toggle Line Wrap" palette command
-(proposed hotkey `Alt+Z`) switches between the two for all open
-editors immediately. Currently the editor is always unwrapped.
+**Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
+`[editor] wrap = false` switches to horizontal scrolling instead. A
+"View: Toggle Line Wrap" palette command (`Alt+Z`) switches between
+the two for all open editors immediately.
 
 **Right-margin ruler**: a subtle vertical guide line at the configured
 column (default **120**), drawn by GtkSourceView's right margin —
@@ -280,11 +279,11 @@ toggles the command palette (opens, or closes if already open).
 | Select next occurrence | `Ctrl+D` |
 | Auto-fill accept / dismiss | `Tab` / `Esc` (ghost suggestion, 300 ms debounce after typing) |
 | Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
-| Toggle line wrap (planned) | `Alt+Z` (proposed) |
-| Set language (planned) | palette only initially; `Ctrl+K` `M` under consideration |
-| Format JSON document (planned) | `Shift+Alt+F` (proposed) |
-| Join lines (planned) | `Ctrl+J` (proposed) |
-| Sort lines ascending / descending (planned) | palette only initially |
+| Toggle line wrap | `Alt+Z` |
+| Set language | palette: "File: Set Language…" |
+| Format JSON document | `Shift+Alt+F` |
+| Join lines | `Ctrl+J` |
+| Sort lines ascending / descending | palette only |
 | Zoom font in / out / reset | `Ctrl+=` (also `Ctrl++`) / `Ctrl+-` / `Ctrl+0` |
 | (removed) Toggle light/dark | — system GTK theme only; no toggle (`TODO.md`) |
 | Command palette | `Ctrl+Shift+P` |
@@ -358,14 +357,13 @@ accepted limitation: find/replace here is intentionally not advanced.
     only — lightweight goal unchanged (`TODO.md`).
 14. **New features** (2026-12-25): JSON/JSONL/YAML/TOML
     highlighting, explicit set-language, JSON formatting, join
-    lines, sort lines asc/desc — all in `TODO.md`, not yet
-    implemented. Zoom (`Ctrl+=`/`+`, `Ctrl+-`, `Ctrl+0`) already
-    exists; verification only.
+    lines, sort lines asc/desc — implemented (`TODO.md` items 2–6).
+    Zoom (`Ctrl+=`/`+`, `Ctrl+-`, `Ctrl+0`) verified interactively.
 15. **Commit hook** (2026-12-25): rustfmt + Clippy + tests via a
     versioned pre-commit hook (`TODO.md` item 7).
 16. **Line wrap** (2026-12-25): wrap long lines by default
     (`WordChar`), `[editor] wrap` config, toggle command
-    (`Alt+Z` proposed) — `TODO.md` item 8, not yet implemented.
+    (`Alt+Z`) — `TODO.md` item 8, implemented.
 
 ## 10. Dependencies
 

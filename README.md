@@ -47,14 +47,14 @@ from the command palette: `Ctrl+Shift+P` →
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
 
 Syntax highlighting for 15 languages (Python, JavaScript, TypeScript,
-Java, C, C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown);
-JSON, JSONL, YAML, and TOML are planned (specs already bundled).
-Language specs are bundled in `data/language-specs/` (Arch's
-`gtksourceview5` ships none) and extracted at startup; TypeScript
-files highlight as JavaScript. Auto-fill shows a ghost suggestion
-after 300 ms of typing — `Tab` accepts, `Esc` dismisses.
+Java, C, C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown,
+JSON, JSONL, YAML, and TOML. Language specs are bundled in
+`data/language-specs/` (Arch's `gtksourceview5` ships none) and
+extracted at startup; TypeScript files highlight as JavaScript.
+Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
+accepts, `Esc` dismisses. Long lines wrap by default (configurable,
+`Alt+Z` toggle); the command palette also offers set-language,
+JSON formatting, join lines, and sort lines.
 
-Planned (see [TODO.md](TODO.md)): line wrap by default (configurable,
-`Alt+Z` toggle), explicit set-language command, JSON formatting,
-join lines, sort lines ascending/descending, and worker-thread
-offloading of search/indexing/preview work.
+Planned (see [TODO.md](TODO.md)): worker-thread offloading of
+search/indexing/preview work and a pre-commit hook.

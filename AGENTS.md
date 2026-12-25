@@ -9,12 +9,10 @@ to worker threads without adding weight (see `TODO.md`).
 
 ## Current state
 
-M1–M5 implemented; 38 tests passing, zero compiler warnings. The
-code still contains the superseded TOML light/dark theming and
-synchronous main-thread secondary work — the system-theme
-migration and worker offloading are specified in `TODO.md` and not
-yet implemented. The editor features in `TODO.md` items 1–6, 8, 9
-are implemented (51 tests). Recent fix history (palette
+M1–M5 implemented; 49 tests passing, zero compiler warnings. The
+system-theme migration and editor features (`TODO.md` items 1–6,
+8, 9) are implemented; worker offloading and the commit hook are
+specified in `TODO.md` and not yet implemented. Recent fix history (palette
 crash, ghost cursor jump, find-bar rebuild, native dialogs, bundled
 language specs) is in `git log`.
 
@@ -22,7 +20,7 @@ language specs) is in `git log`.
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 38 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 49 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -93,7 +91,8 @@ language ids; `src/lang_specs.rs` is generated from
   App CSS is layout/typography only (GTK theme variables if a color
   is unavoidable); no generated schemes, no TOML themes.
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
-  Do not hand-roll dialog windows.
+  Do not hand-roll dialog windows. Button labels carry Alt
+  mnemonics (`_Cancel`, `Do_n't Save`, `_Save`).
 - **Ghost suggestions** insert real text with a tag and move the
   cursor back; `dismiss_ghost` deletes the range. Keep the
   `internal_cursor_move` guard so cursor moves don't re-trigger
