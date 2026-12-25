@@ -73,4 +73,42 @@ mod tests {
         assert_eq!(language_for_shebang("#!/usr/bin/env python3\n"), Some("python3"));
         assert_eq!(language_for_shebang("#!/bin/bash\n"), Some("sh"));
     }
+    #[test] fn ext_edge_cases() {
+        // Case-insensitive extensions.
+        assert_eq!(language_for_path(Path::new("A.PY")), Some("python3"));
+        assert_eq!(language_for_path(Path::new("Main.JAVA")), Some("java"));
+        // No extension, dotfile, unknown.
+        assert_eq!(language_for_path(Path::new("README")), None);
+        assert_eq!(language_for_path(Path::new(".gitignore")), None);
+        assert_eq!(language_for_path(Path::new("a.unknownext")), None);
+        // Aliases.
+        assert_eq!(language_for_path(Path::new("a.c++")), Some("cpp"));
+        assert_eq!(language_for_path(Path::new("a.tsx")), Some("typescript"));
+        assert_eq!(language_for_path(Path::new("a.md")), Some("markdown"));
+        assert_eq!(language_for_path(Path::new("a.markdown")), Some("markdown"));
+    }
+    #[test] fn filename_and_shebang_edge_cases() {
+        assert_eq!(language_for_filename("Makefile"), Some("sh"));
+        assert_eq!(language_for_filename("Dockerfile"), Some("sh"));
+        assert_eq!(language_for_shebang("#!/usr/bin/env node\n"), Some("js"));
+        assert_eq!(language_for_shebang("#!/usr/bin/java\n"), Some("java"));
+        assert_eq!(language_for_shebang("#!/usr/bin/env kotlin\n"), Some("kotlin"));
+        // Unsupported / missing shebang.
+        assert_eq!(language_for_shebang("#!/usr/bin/env ruby\n"), None);
+        assert_eq!(language_for_shebang("no shebang here\n"), None);
+        assert_eq!(language_for_shebang(""), None);
+        assert_eq!(language_for_shebang("#!\n"), None);
+    }
+    #[test] fn detect_priority_and_markdown() {
+        // Extension wins over shebang.
+        assert_eq!(detect_language(Some(Path::new("a.py")), "#!/bin/bash\n"), Some("python3"));
+        // Shebang fallback when extension unknown.
+        assert_eq!(detect_language(Some(Path::new("script")), "#!/usr/bin/env python3\n"), Some("python3"));
+        assert_eq!(detect_language(None, "#!/bin/sh\n"), Some("sh"));
+        assert_eq!(detect_language(None, "plain text"), None);
+        assert!(is_markdown(Some(Path::new("x.md"))));
+        assert!(is_markdown(Some(Path::new("x.markdown"))));
+        assert!(!is_markdown(Some(Path::new("x.txt"))));
+        assert!(!is_markdown(None));
+    }
 }

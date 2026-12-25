@@ -198,6 +198,9 @@ pub struct App {
     pub preview_gen: u64,
     pub pending_after_save_as: Option<PendingKind>,
     pub quit_queue: Vec<TabEntry>,
+    /// True while a quit is in progress: window.close() re-emits
+    /// close-request, and the handler must not re-enter begin_quit.
+    pub quitting: bool,
     pub close_all_queue: Vec<TabEntry>,
     pub external_prompted: HashSet<PathBuf>,
 }
@@ -274,7 +277,7 @@ impl App {
             palette_blocker, palette_box, palette_entry, palette_rows,
             palette_mode: PaletteMode::Commands, palette_items: Vec::new(), palette_selected: 0,
             pending_k: false, pending_k_gen: 0, autofill_gen: 0, preview_gen: 0,
-            pending_after_save_as: None, quit_queue: Vec::new(), close_all_queue: Vec::new(),
+            pending_after_save_as: None, quit_queue: Vec::new(), close_all_queue: Vec::new(), quitting: false,
             external_prompted: HashSet::new(),
         }));
         app.borrow_mut().load_schemes();
@@ -294,8 +297,16 @@ impl App {
         // Window close -> dirty check.
         let app_close = app.clone();
         window_for_signals.connect_close_request(move |_| {
-            if app_close.borrow().any_dirty() {
-                app_close.borrow_mut().begin_quit();
+            // Re-entrant by design: begin_quit() -> window.close() fires
+            // this again, and Ctrl+Q reaches it while the key controller
+            // holds borrow_mut. Never panic here; if we can't borrow,
+            // a quit is already in progress, so let the close proceed.
+            let Ok(app) = app_close.try_borrow() else { return glib::Propagation::Proceed };
+            if app.quitting { return glib::Propagation::Proceed; }
+            let dirty = app.any_dirty();
+            drop(app);
+            if dirty {
+                if let Ok(mut app) = app_close.try_borrow_mut() { app.begin_quit(); }
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -465,7 +476,9 @@ window {{ background: {bg}; color: {fg}; }}
 
     fn activate_tab(&mut self, leaf_id: u64, index: usize) {
         if let Some(leaf) = self.leaf_by_id(leaf_id) {
-            leaf.borrow_mut().active = index.min(leaf.borrow().tabs.len().saturating_sub(1));
+            // Clamp first: never hold a RefMut while taking another borrow.
+            let clamped = { let l = leaf.borrow(); index.min(l.tabs.len().saturating_sub(1)) };
+            leaf.borrow_mut().active = clamped;
             self.focused_leaf = leaf_id;
             self.refresh_leaf(&leaf);
             self.focus_active_view(leaf_id);
@@ -529,21 +542,27 @@ window {{ background: {bg}; color: {fg}; }}
         let ed_for_debounce = editor.clone();
         editor.borrow().buffer.connect_changed(move |_| {
             let Some(app) = app.upgrade() else { return };
-            // Resolve the leaf from the Rc first: leaf_id_of_editor must not
-            // borrow the editor while its RefMut is held.
-            let leaf_id = app.borrow().leaf_id_of_editor(&ed);
-            let mut ed = ed.borrow_mut();
+            // Re-entrancy guard: programmatic edits (load_file, ghost
+            // insert, find highlight) fire `changed` while the caller may
+            // hold an App or editor borrow. Bail instead of panicking;
+            // the outer operation completes the bookkeeping itself.
+            let Ok(app_b) = app.try_borrow() else { return };
+            let leaf_id = app_b.leaf_id_of_editor(&ed);
+            drop(app_b);
+            let Ok(mut ed) = ed.try_borrow_mut() else { return };
             if !ed.suppress_dirty && !ed.dirty {
                 ed.mark_dirty(true);
             }
             drop(ed);
-            if let Some(lid) = leaf_id { app.borrow().refresh_leaf_by_id(lid); }
+            if let Some(lid) = leaf_id { if let Ok(a) = app.try_borrow() { a.refresh_leaf_by_id(lid); } }
             // Preview sync (debounced via generation counter).
             let app2 = app.clone();
             let ed2 = ed_for_debounce.clone();
-            let gen = { let mut a = app2.borrow_mut(); a.preview_gen += 1; a.preview_gen };
+            let Ok(gen) = app2.try_borrow_mut().map(|mut a| { a.preview_gen += 1; a.preview_gen }) else { return };
             glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-                if app2.borrow().preview_gen == gen { app2.borrow().render_previews_for(&ed2); }
+                if let Ok(a) = app2.try_borrow() {
+                    if a.preview_gen == gen { a.render_previews_for(&ed2); }
+                }
             });
         });
         let app2 = self_rc();
@@ -579,17 +598,25 @@ window {{ background: {bg}; color: {fg}; }}
     // ---------- files ----------
 
     pub fn open_path(&mut self, path: PathBuf) {
-        // Already open?
+        // Already open? Capture (leaf_id, index) before any nested borrow:
+        // activate_tab re-borrows the leaf mutably.
+        let mut existing: Option<(u64, usize)> = None;
         let mut leaves = Vec::new(); self.tree.leaves(&mut leaves);
         for leaf in leaves {
-            for (i, tab) in leaf.borrow().tabs.iter().enumerate() {
+            let l = leaf.borrow();
+            for (i, tab) in l.tabs.iter().enumerate() {
                 if let TabKind::Editor(e) = &tab.kind {
                     if e.borrow().path.as_deref() == Some(path.as_path()) {
-                        self.activate_tab(leaf.borrow().id, i);
-                        return;
+                        existing = Some((l.id, i));
+                        break;
                     }
                 }
             }
+            if existing.is_some() { break; }
+        }
+        if let Some((leaf_id, i)) = existing {
+            self.activate_tab(leaf_id, i);
+            return;
         }
         let scheme = self.current_scheme(); let cfg = self.config.clone(); let dark = self.dark; let zoom = self.zoom;
         let mut editor = EditorTab::new(&cfg, dark, scheme.as_ref());
@@ -693,7 +720,11 @@ window {{ background: {bg}; color: {fg}; }}
             match idx {
                 0 => app.borrow_mut().request_save(editor.clone(), on_save),
                 1 => app.borrow_mut().continue_pending(on_discard),
-                _ => {}
+                _ => {
+                    // Cancel: abort an in-progress quit so future closes
+                    // prompt again.
+                    if matches!(on_save, PendingKind::QuitContinue) { app.borrow_mut().quitting = false; }
+                }
             }
         });
     }
@@ -766,6 +797,7 @@ window {{ background: {bg}; color: {fg}; }}
         leaves.iter().any(|l| l.borrow().tabs.iter().any(|t| t.is_dirty()))
     }
     fn begin_quit(&mut self) {
+        self.quitting = true;
         let mut leaves = Vec::new(); self.tree.leaves(&mut leaves);
         self.quit_queue = Vec::new();
         for l in &leaves { for t in &l.borrow().tabs { if t.is_dirty() { self.quit_queue.push(t.clone()); } } }
@@ -896,17 +928,25 @@ window {{ background: {bg}; color: {fg}; }}
             return;
         };
         if !language::is_markdown(Some(&path)) { return; }
-        // Existing preview for this file?
+        // Existing preview for this file? Capture (leaf_id, index) first:
+        // activate_tab re-borrows the leaf mutably.
+        let mut existing: Option<(u64, usize)> = None;
         let mut leaves = Vec::new(); self.tree.leaves(&mut leaves);
         for leaf in leaves {
-            for (i, tab) in leaf.borrow().tabs.iter().enumerate() {
+            let l = leaf.borrow();
+            for (i, tab) in l.tabs.iter().enumerate() {
                 if let TabKind::Preview(p) = &tab.kind {
                     if p.borrow().source_path == path {
-                        self.activate_tab(leaf.borrow().id, i);
-                        return;
+                        existing = Some((l.id, i));
+                        break;
                     }
                 }
             }
+            if existing.is_some() { break; }
+        }
+        if let Some((leaf_id, i)) = existing {
+            self.activate_tab(leaf_id, i);
+            return;
         }
         let mut preview = PreviewTab::new(path.clone(), &self.current_theme(), self.zoom + 2.0);
         preview::render(&preview, &editor.borrow().text());
@@ -967,15 +1007,14 @@ window {{ background: {bg}; color: {fg}; }}
                 };
                 show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], move |idx| {
                     let Some(app) = app.upgrade() else { return };
-                    let mut app = app.borrow_mut();
-                    app.external_prompted.remove(&path);
-                    match idx {
-                        0 => { let _ = editor::load_file(&mut ed2.borrow_mut(), &path); app.render_previews_for(&ed2); }
-                        _ => {
-                            if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
-                                ed2.borrow_mut().last_mtime = Some(m);
-                            }
-                        }
+                    app.borrow_mut().external_prompted.remove(&path);
+                    // load_file fires `changed`; do it without holding the
+                    // App borrow so the handler can run freely.
+                    if idx == 0 {
+                        let _ = editor::load_file(&mut ed2.borrow_mut(), &path);
+                        if let Ok(a) = app.try_borrow() { a.render_previews_for(&ed2); }
+                    } else if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                        ed2.borrow_mut().last_mtime = Some(m);
                     }
                 });
             }
@@ -1247,12 +1286,17 @@ window {{ background: {bg}; color: {fg}; }}
     }
 
     fn refresh_palette(&mut self) {
+        // Word-wise filter: every whitespace-separated query word must
+        // appear in the label (so "toggle theme" matches
+        // "View: Toggle Light/Dark Theme").
         let query = self.palette_entry.text().to_string().to_lowercase();
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
         self.palette_items.clear();
         match self.palette_mode {
             PaletteMode::Commands => {
                 for (name, id, shortcut) in commands() {
-                    if query.is_empty() || name.to_lowercase().contains(&query) {
+                    if words.is_empty() || matches(name) {
                         self.palette_items.push((format!("{name}    {shortcut}"), id.to_string()));
                     }
                 }
@@ -1260,7 +1304,7 @@ window {{ background: {bg}; color: {fg}; }}
             PaletteMode::QuickOpen => {
                 for path in quick_open_files() {
                     let label = path.display().to_string();
-                    if query.is_empty() || label.to_lowercase().contains(&query) {
+                    if words.is_empty() || matches(&label) {
                         self.palette_items.push((label, format!("file:{path:?}")));
                     }
                 }
@@ -1371,10 +1415,12 @@ window {{ background: {bg}; color: {fg}; }}
 
     fn next_tab(&mut self, delta: isize) {
         if let Some(leaf) = self.focused_leaf_rc() {
-            let len = leaf.borrow().tabs.len();
+            // Capture everything before calling activate_tab, which
+            // re-borrows the leaf mutably.
+            let (len, active, id) = { let l = leaf.borrow(); (l.tabs.len(), l.active, l.id) };
             if len == 0 { return; }
-            let next = ((leaf.borrow().active as isize + delta).rem_euclid(len as isize)) as usize;
-            self.activate_tab(leaf.borrow().id, next);
+            let next = ((active as isize + delta).rem_euclid(len as isize)) as usize;
+            self.activate_tab(id, next);
         }
     }
 
@@ -1580,7 +1626,10 @@ window {{ background: {bg}; color: {fg}; }}
             let app = self_rc();
             glib::timeout_add_local_once(std::time::Duration::from_secs(1), move || {
                 if let Some(app) = app.upgrade() {
-                    if app.borrow().pending_k_gen == gen { app.borrow_mut().pending_k = false; }
+                    // Capture first: the borrow temporary would otherwise
+                    // live across the borrow_mut() below.
+                    let current = app.borrow().pending_k_gen;
+                    if current == gen { app.borrow_mut().pending_k = false; }
                 }
             });
             return true;
@@ -1588,7 +1637,8 @@ window {{ background: {bg}; color: {fg}; }}
 
         // Ghost suggestion: Tab accepts, Esc dismisses, anything else dismisses + normal.
         if let Some(ed) = self.focused_editor() {
-            if ed.borrow().ghost.is_some() {
+            let has_ghost = ed.borrow().ghost.is_some();
+            if has_ghost {
                 if !ctrl && !alt && keyval == gtk::gdk::Key::Tab {
                     ed.borrow_mut().accept_ghost();
                     return true;
@@ -1835,4 +1885,153 @@ pub fn set_self(app: &Rc<RefCell<App>>) {
 }
 fn self_rc() -> std::rc::Weak<RefCell<App>> {
     SELF_WEAK.with(|w| w.borrow().clone().unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn test_app() -> Rc<RefCell<App>> {
+        App::new(gtk::Window::new())
+    }
+    fn all_leaves(app: &App) -> Vec<Rc<RefCell<Leaf>>> {
+        let mut v = Vec::new();
+        app.tree.leaves(&mut v);
+        v
+    }
+    fn tab_counts(app: &App) -> Vec<usize> {
+        all_leaves(app).iter().map(|l| l.borrow().tabs.len()).collect()
+    }
+    fn tmp_file(name: &str, contents: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("initialxy-test-{}-{}", std::process::id(), name));
+        std::fs::write(&p, contents).unwrap();
+        p
+    }
+
+    #[gtk::test]
+    fn new_tab_creates_single_leaf() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let a = app.borrow();
+        assert_eq!(tab_counts(&a), vec![1]);
+        assert_eq!(a.focused_leaf, all_leaves(&a)[0].borrow().id);
+    }
+    #[gtk::test]
+    fn activate_tab_switches_and_clamps() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        let leaf_id = app.borrow().focused_leaf;
+        // Regression test: this used to panic (borrow_mut + borrow on the
+        // same RefCell while computing the clamp).
+        app.borrow_mut().activate_tab(leaf_id, 1);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 1);
+        app.borrow_mut().activate_tab(leaf_id, 0);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 0);
+        app.borrow_mut().activate_tab(leaf_id, 99);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 1, "out-of-range clamps to last");
+    }
+    #[gtk::test]
+    fn next_tab_cycles() {
+        // Regression test: next_tab used to hold a leaf borrow across
+        // activate_tab, panicking on Ctrl+Tab.
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        let leaf_id = app.borrow().focused_leaf;
+        app.borrow_mut().next_tab(1);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 0, "wraps from last to first");
+        app.borrow_mut().next_tab(1);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 1);
+        app.borrow_mut().next_tab(-1);
+        assert_eq!(app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active, 0);
+    }
+    #[gtk::test]
+    fn close_tab_keeps_active_valid() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        let leaf_id = app.borrow().focused_leaf;
+        app.borrow_mut().activate_tab(leaf_id, 2);
+        app.borrow_mut().close_tab_checked(leaf_id, 0);
+        let leaf = app.borrow().leaf_by_id(leaf_id).unwrap();
+        assert_eq!(leaf.borrow().tabs.len(), 2);
+        assert!(leaf.borrow().active < 2, "active must stay in bounds after close");
+    }
+    #[gtk::test]
+    fn close_last_tab_empties_tree() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let leaf_id = app.borrow().focused_leaf;
+        app.borrow_mut().close_tab_checked(leaf_id, 0);
+        assert!(matches!(app.borrow().tree, Tree::Empty), "closing the only tab empties the tree");
+    }
+    #[gtk::test]
+    fn move_tab_creates_split() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Right);
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Split { .. }), "moving with a sibling tab must split");
+        let mut counts = tab_counts(&a);
+        counts.sort();
+        assert_eq!(counts, vec![1, 1], "each leaf gets one tab");
+        assert_eq!(all_leaves(&a).len(), 2);
+    }
+    #[gtk::test]
+    fn move_tab_sole_tab_is_noop() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Right);
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Leaf(_)), "sole-tab move must not split");
+        assert_eq!(tab_counts(&a), vec![1]);
+    }
+    #[gtk::test]
+    fn move_tab_left_creates_split_first() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Left);
+        assert!(matches!(app.borrow().tree, Tree::Split { .. }));
+        // The focused leaf should be the new (first) one holding the moved tab.
+        let focused = app.borrow().focused_leaf;
+        assert_eq!(app.borrow().leaf_by_id(focused).unwrap().borrow().tabs.len(), 1);
+    }
+    #[gtk::test]
+    fn open_path_deduplicates() {
+        let app = test_app();
+        let p1 = tmp_file("a.rs", "fn main() {}\n");
+        let p2 = tmp_file("b.rs", "fn other() {}\n");
+        app.borrow_mut().open_path(p1.clone());
+        app.borrow_mut().open_path(p1.clone());
+        assert_eq!(tab_counts(&app.borrow()), vec![1], "opening the same file twice must not duplicate the tab");
+        app.borrow_mut().open_path(p2);
+        assert_eq!(tab_counts(&app.borrow()), vec![2]);
+        let _ = std::fs::remove_file(p1);
+    }
+    #[gtk::test]
+    fn toggle_theme_flips_dark() {
+        let app = test_app();
+        let before = app.borrow().dark;
+        app.borrow_mut().toggle_theme();
+        assert_eq!(app.borrow().dark, !before);
+        app.borrow_mut().toggle_theme();
+        assert_eq!(app.borrow().dark, before);
+    }
+    #[gtk::test]
+    fn save_tab_roundtrip() {
+        let app = test_app();
+        let p = tmp_file("save.rs", "original\n");
+        app.borrow_mut().open_path(p.clone());
+        let ed = app.borrow().focused_editor().unwrap();
+        ed.borrow_mut().set_text("changed content\n");
+        ed.borrow_mut().mark_dirty(true);
+        assert!(app.borrow().save_tab(&ed), "save of a pathed tab succeeds");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "changed content\n");
+        assert!(!ed.borrow().dirty, "save clears dirty");
+        let _ = std::fs::remove_file(p);
+    }
 }

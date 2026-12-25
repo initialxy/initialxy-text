@@ -244,3 +244,68 @@ pub fn save_file(tab: &mut EditorTab) -> std::io::Result<()> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn tab_with(text: &str) -> EditorTab {
+        let mut tab = EditorTab::new(&Config::default(), true, None);
+        tab.set_text(text);
+        tab
+    }
+    #[gtk::test]
+    fn suggest_picks_most_frequent() {
+        // "function" appears twice, "format" once; typing "fun" should
+        // complete to "function".
+        let mut tab = tab_with("function function format fun");
+        tab.place_cursor(tab.text().len());
+        assert!(tab.maybe_suggest(3), "expected a suggestion");
+        assert!(tab.text().ends_with("function"), "ghost should complete to function: {}", tab.text());
+        assert!(tab.ghost.is_some());
+    }
+    #[gtk::test]
+    fn suggest_respects_min_length() {
+        let mut tab = tab_with("hello he");
+        tab.place_cursor(tab.text().len());
+        assert!(!tab.maybe_suggest(3), "prefix 'he' shorter than min_length");
+        assert!(tab.ghost.is_none());
+    }
+    #[gtk::test]
+    fn no_suggest_mid_word() {
+        // Cursor inside a word: no suggestion.
+        let mut tab = tab_with("function funx");
+        tab.place_cursor(8); // inside "function"
+        assert!(!tab.maybe_suggest(3));
+    }
+    #[gtk::test]
+    fn dismiss_restores_text_and_accept_keeps() {
+        let mut tab = tab_with("variable variable var");
+        tab.place_cursor(tab.text().len());
+        assert!(tab.maybe_suggest(3));
+        tab.dismiss_ghost();
+        assert_eq!(tab.text(), "variable variable var", "dismiss must remove the ghost suffix");
+        assert!(tab.ghost.is_none());
+        assert!(tab.maybe_suggest(3));
+        tab.accept_ghost();
+        assert_eq!(tab.text(), "variable variable variable");
+        assert!(tab.ghost.is_none());
+        assert!(tab.dirty, "accepting marks dirty");
+    }
+    #[gtk::test]
+    fn no_suggestion_when_nothing_longer_matches() {
+        let mut tab = tab_with("unique xyz");
+        tab.place_cursor(tab.text().len());
+        assert!(!tab.maybe_suggest(3), "no longer word with prefix 'xyz'");
+        // Prefix equal to a full word: nothing longer exists.
+        let mut tab = tab_with("word word");
+        tab.place_cursor(tab.text().len());
+        assert!(!tab.maybe_suggest(3));
+    }
+    #[gtk::test]
+    fn tie_breaks_to_earliest_occurrence() {
+        let mut tab = tab_with("apple apply ap");
+        tab.place_cursor(tab.text().len());
+        assert!(tab.maybe_suggest(2));
+        assert!(tab.text().ends_with("apple"), "earliest of equal-frequency candidates wins: {}", tab.text());
+    }
+}

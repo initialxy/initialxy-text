@@ -269,9 +269,8 @@ fn insert_image_or_placeholder(buf: &gtk::TextBuffer, tab: &PreviewTab, base_dir
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
+    #[gtk::test]
     fn render_basic() {
-        let _ = gtk::init();
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
         render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
         let start = tab.buffer.start_iter();
@@ -281,6 +280,68 @@ mod tests {
         assert!(text.contains("Hello bold world."), "paragraph missing: {text}");
         assert!(text.contains("1"), "table missing: {text}");
         assert!(text.contains("image:"), "remote image placeholder missing: {text}");
+    }
+    fn rendered_text(tab: &PreviewTab) -> String {
+        let s = tab.buffer.start_iter();
+        let e = tab.buffer.end_iter();
+        tab.buffer.text(&s, &e, false).to_string()
+    }
+    fn tag_names_at(tab: &PreviewTab, offset: i32) -> Vec<String> {
+        tab.buffer.iter_at_offset(offset).tags().iter()
+            .filter_map(|t| t.name().map(|n| n.to_string())).collect()
+    }
+    #[gtk::test]
+    fn heading_levels_get_tags() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        render(&tab, "# H1\n\n## H2\n\n### H3\n");
+        assert!(tag_names_at(&tab, 0).contains(&"h1".to_string()), "h1 tag missing: {:?}", tag_names_at(&tab, 0));
+        let t = rendered_text(&tab);
+        let h2_off = t.find("H2").unwrap() as i32;
+        assert!(tag_names_at(&tab, h2_off).contains(&"h2".to_string()), "h2 tag missing: {:?}", tag_names_at(&tab, h2_off));
+        let h3_off = t.find("H3").unwrap() as i32;
+        assert!(tag_names_at(&tab, h3_off).contains(&"h3".to_string()), "h3 tag missing");
+    }
+    #[gtk::test]
+    fn code_blocks_and_inline() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
+        let t = rendered_text(&tab);
+        assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
+        assert!(t.contains("let"), "inline code missing: {t}");
+        let off = t.find("fn main").unwrap() as i32;
+        assert!(tag_names_at(&tab, off).contains(&"codeblock".to_string()), "codeblock tag missing: {:?}", tag_names_at(&tab, off));
+        let ioff = t.find("let").unwrap() as i32;
+        assert!(tag_names_at(&tab, ioff).contains(&"code".to_string()), "inline code tag missing: {:?}", tag_names_at(&tab, ioff));
+    }
+    #[gtk::test]
+    fn quote_link_and_emphasis() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        render(&tab, "> quoted words\n\n[Example](https://example.com) and *italic* text.\n");
+        let t = rendered_text(&tab);
+        assert!(t.contains("quoted words"), "quote missing: {t}");
+        assert!(t.contains("Example"), "link text missing: {t}");
+        assert!(t.contains("italic"), "emphasis missing: {t}");
+        let off = t.find("quoted").unwrap() as i32;
+        assert!(tag_names_at(&tab, off).contains(&"quote".to_string()), "quote tag missing: {:?}", tag_names_at(&tab, off));
+        let loff = t.find("Example").unwrap() as i32;
+        assert!(tag_names_at(&tab, loff).contains(&"link".to_string()), "link tag missing: {:?}", tag_names_at(&tab, loff));
+    }
+    #[gtk::test]
+    fn empty_and_missing_image() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        render(&tab, "");
+        assert_eq!(rendered_text(&tab), "", "empty input should render empty");
+        render(&tab, "![alt](missing-image-xyz.png)\n");
+        let t = rendered_text(&tab);
+        assert!(t.contains("image:"), "missing local image should fall back to placeholder: {t}");
+    }
+    #[gtk::test]
+    fn ordered_list_and_table_cells() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        render(&tab, "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n");
+        let t = rendered_text(&tab);
+        assert!(t.contains("first") && t.contains("second"), "ordered list missing: {t}");
+        assert!(t.contains("alpha") && t.contains("9"), "table cells missing: {t}");
     }
 }
 

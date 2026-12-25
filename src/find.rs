@@ -87,4 +87,40 @@ mod tests {
         assert!(!build_regex("cat", true, true, true).unwrap().is_match("cats"));
         assert!(build_regex("(", true, true, false).is_err());
     }
+    #[test] fn build_edge_cases() {
+        assert!(build_regex("", true, true, false).is_err(), "empty pattern rejected");
+        assert!(build_regex("", false, true, false).is_err());
+        // Plain mode escapes regex metacharacters.
+        let re = build_regex("a*b+c?", false, true, false).unwrap();
+        assert!(re.is_match("a*b+c?"));
+        assert!(!re.is_match("aaabc"));
+        // Case-insensitive + whole word combined.
+        let re = build_regex("Cat", true, false, true).unwrap();
+        assert!(re.is_match("the CAT sat"));
+        assert!(!re.is_match("catalog"));
+        // Regex mode keeps user groups; whole-word wraps non-capturing.
+        let re = build_regex(r"(\d+)", true, true, true).unwrap();
+        let caps = re.captures("x 42 y").unwrap();
+        assert_eq!(&caps[1], "42");
+    }
+    #[test] fn expand_edge_cases() {
+        let re = Regex::new(r"(?P<w>\w+)-(\d+)").unwrap();
+        let caps = re.captures("abc-42").unwrap();
+        // $ followed by nothing / space is literal.
+        assert_eq!(expand_replacement("price: $", &caps), "price: $");
+        assert_eq!(expand_replacement("$ ", &caps), "$ ");
+        // Unterminated ${ is literal.
+        assert_eq!(expand_replacement("${w", &caps), "${w");
+        // $1x: single digit then literal x (VS Code takes one digit).
+        assert_eq!(expand_replacement("$1x", &caps), "abcx");
+        // Unknown named group -> empty.
+        assert_eq!(expand_replacement("${nope}", &caps), "");
+        // $$ collapses, then $2 still expands.
+        assert_eq!(expand_replacement("$$$2", &caps), "$42");
+        // Empty template / no dollars.
+        assert_eq!(expand_replacement("", &caps), "");
+        assert_eq!(expand_replacement("plain", &caps), "plain");
+        // ${2} braced numeric.
+        assert_eq!(expand_replacement("${2}", &caps), "42");
+    }
 }

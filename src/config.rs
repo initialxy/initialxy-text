@@ -303,3 +303,46 @@ pub fn scheme_xml(id: &str, name: &str, t: &Theme) -> String {
         markup_italic = hex_or_fallback(&t.markup_italic, "#000000"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn builtin_theme_defaults() {
+        assert_eq!(Theme::light().background, "#ffffff");
+        assert_eq!(Theme::dark().background, "#0d1117");
+        assert_eq!(Theme::dark().foreground, "#e6edf3");
+        assert_eq!(Theme::light().markup_heading, "#6f42c1");
+        let cfg = Config::default();
+        assert_eq!(cfg.editor.ruler, 120);
+        assert_eq!(cfg.editor.completion_min_length, 3);
+    }
+    #[test]
+    fn from_table_partial_override() {
+        let v: toml::Value = toml::from_str("background = \"#123456\"").unwrap();
+        let t = Theme::from_table(&v, Theme::dark());
+        assert_eq!(t.background, "#123456", "override applied");
+        assert_eq!(t.foreground, Theme::dark().foreground, "other fields keep base");
+        // Unknown keys and non-string values are ignored, not fatal.
+        let v: toml::Value = toml::from_str("nope = \"x\"\nbackground = 42").unwrap();
+        let t = Theme::from_table(&v, Theme::light());
+        assert_eq!(t.background, Theme::light().background);
+        // Non-table input returns the base unchanged.
+        let v = toml::Value::String("not a table".into());
+        assert_eq!(Theme::from_table(&v, Theme::dark()).background, "#0d1117");
+    }
+    #[test]
+    fn default_config_text_is_valid_toml() {
+        let val: toml::Value = toml::from_str(&default_config_text()).expect("bundled config must parse");
+        assert!(val.get("theme").and_then(|t| t.get("light")).is_some());
+        assert!(val.get("theme").and_then(|t| t.get("dark")).is_some());
+        assert!(val.get("editor").is_some());
+    }
+    #[test]
+    fn load_never_panics() {
+        // Reads the real config path if present, else defaults. Either way: sane Config.
+        let cfg = load();
+        assert!(!cfg.dark.background.is_empty());
+        assert!(!cfg.light.foreground.is_empty());
+    }
+}
