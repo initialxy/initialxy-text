@@ -5,7 +5,11 @@ GtkSourceView 5. Hotkeys + command palette only: no menus, sidebar,
 status bar, LSP, or extensions. Single machine, no packaging goals.
 Second, additional goal: the editing experience must be as snappy as
 possible — never block the main thread on secondary work; offload it
-to worker threads without adding weight (see `TODO.md`).
+to a single worker thread without adding weight (see `TODO.md`).
+Every job is short and bounded by design (one directory, one
+snapshot, one selection): no recursive walks, no indexing, no
+long-running work of any kind. If a job looks long-running, redesign
+it away — do not chunk or prioritize it.
 
 ## Current state
 
@@ -94,6 +98,13 @@ language ids; `src/lang_specs.rs` is generated from
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
   Do not hand-roll dialog windows. Button labels carry Alt
   mnemonics (`_Cancel`, `Do_n't Save`, `_Save`).
+- **Short jobs only.** No recursive directory walks, no indexing,
+  no background scans. Work is bounded by one directory listing,
+  one document snapshot, or one selection; if a path scans more
+  than that, redesign it (one level, selection-only, incremental)
+  rather than offloading a long job. Secondary work goes to the
+  single worker thread as owned, `Send` snapshots; stale results
+  are discarded by generation counter, never applied.
 - **Ghost suggestions** insert real text with a tag and move the
   cursor back; `dismiss_ghost` deletes the range. Keep the
   `internal_cursor_move` guard so cursor moves don't re-trigger

@@ -20,10 +20,19 @@ Goals:
   completion only. No language servers, no indexing, no navigation.
 - Regex find & replace (default on), VS Code-style `$1` replacement.
 - **Snappy: the GTK main thread must never block user interaction.**
-  Secondary work (search, indexing, parsing, file walking, I/O) is
-  offloaded to worker threads on owned snapshots — with `std::thread`
-  + channels only, no async runtimes or persistent indexes
+  Secondary work (search, parsing, file I/O) is offloaded to a
+  single worker thread on owned snapshots — with `std::thread` +
+  channels only, no async runtimes or persistent indexes
   (`TODO.md`).
+- **No long-running jobs, by design.** Every job in this app is
+  short and bounded: one directory listing, one document snapshot,
+  one selection. There is no recursive directory walking, no
+  indexing, no background scanning of any kind — if a feature would
+  need one, the feature is redesigned (one level, selection-only,
+  incremental) instead of being made asynchronous. Offloading exists
+  to keep *short* work off the main thread, not to make long work
+  tolerable; chunking, priority queues, and progress reporting are
+  therefore out of scope.
 - **System-level GTK theming only, like gedit**: default colors and
   light/dark appearance come from the system GTK theme. No app-level
   theming, no TOML theme keys, no light/dark toggle (§3).
@@ -35,7 +44,8 @@ Non-goals (explicitly out of scope):
 - Extensions/plugins, multi-user, cross-platform, packaging for others.
 - Collaborative editing, cloud sync.
 - App-level themes / light-dark mode; persistent indexes, daemons,
-  or async runtimes (worker offloading stays `std::thread`-only).
+  recursive directory walks, or async runtimes (worker offloading
+  stays `std::thread`-only).
 
 ## 2. Tech stack
 
