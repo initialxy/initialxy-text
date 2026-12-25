@@ -238,8 +238,8 @@ impl App {
             let b = gtk::ToggleButton::new();
             b.set_label(label);
             b.set_active(on);
-            b.set_size_request(30, 30);
             b.add_css_class("toggle");
+            b.add_css_class("icon-btn");
             if on { b.add_css_class("on"); }
             b
         };
@@ -257,11 +257,11 @@ impl App {
         count_label.set_width_request(78);
         count_label.set_text("No results");
         let find_prev_btn = gtk::Button::with_label("↑");
-        find_prev_btn.set_size_request(30, 30);
+        find_prev_btn.add_css_class("icon-btn");
         let find_next_btn = gtk::Button::with_label("↓");
-        find_next_btn.set_size_request(30, 30);
+        find_next_btn.add_css_class("icon-btn");
         let find_close_btn = gtk::Button::with_label("✕");
-        find_close_btn.set_size_request(30, 30);
+        find_close_btn.add_css_class("icon-btn");
         let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row1.append(&find_entry); row1.append(&count_label);
         row1.append(&find_prev_btn); row1.append(&find_next_btn);
@@ -390,6 +390,7 @@ paned:hover {{ background: {accent}; }}
 .findbar {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
 .findbar .count {{ color: {muted}; font-size: 12px; }}
 .findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
+.findbar .icon-btn {{ min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; }}
 .findbar .toggle.on {{ color: {fg}; border-color: {accent}; background: {hover}; }}
 .error {{ color: {error}; font-size: 12px; }}
 .palette {{ background: {card}; border: 1px solid {border}; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); padding: 6px; }}
