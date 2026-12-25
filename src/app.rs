@@ -231,6 +231,7 @@ impl App {
         let count_label = gtk::Label::new(Some(""));
         let error_label = gtk::Label::new(Some(""));
         error_label.add_css_class("error");
+        error_label.set_visible(false); // only shown on invalid regex
         let mk_toggle = |label: &str, on: bool| {
             let b = gtk::CheckButton::with_label(label);
             b.set_active(on);
@@ -245,7 +246,12 @@ impl App {
         // row 2 = replace, Replace, Replace All.
         find_entry.set_hexpand(true);
         replace_entry.set_hexpand(true);
+        // Fixed width so the bar never resizes when the count text
+        // changes (VS Code shows "No results" as a placeholder).
         count_label.set_valign(gtk::Align::Center);
+        count_label.set_halign(gtk::Align::Center);
+        count_label.set_width_request(78);
+        count_label.set_text("No results");
         let find_prev_btn = gtk::Button::with_label("↑");
         let find_next_btn = gtk::Button::with_label("↓");
         let find_close_btn = gtk::Button::with_label("✕");
@@ -1188,8 +1194,8 @@ paned:hover {{ background: {accent}; }}
         let pattern = self.find_entry.text().to_string();
         if pattern.is_empty() {
             self.find_matches.clear(); self.find_current = 0;
-            self.count_label.set_text("");
-            self.error_label.set_text("");
+            self.count_label.set_text("No results");
+            self.error_label.set_visible(false);
             let ed = ed.borrow_mut();
             let s = ed.buffer.start_iter(); let e = ed.buffer.end_iter();
             ed.buffer.remove_tag(&ed.find_tag, &s, &e);
@@ -1202,13 +1208,14 @@ paned:hover {{ background: {accent}; }}
                 let text = ed.borrow().text();
                 self.find_matches = re.find_iter(&text).map(|m| (char_from_byte(&text, m.start()), char_from_byte(&text, m.end()))).collect();
                 if self.find_current >= self.find_matches.len() { self.find_current = 0; }
-                self.error_label.set_text("");
+                self.error_label.set_visible(false);
                 self.apply_find_highlights(&ed);
                 self.update_find_count();
                 self.scroll_to_current();
             }
             Err(e) => {
                 self.error_label.set_text(&format!("Invalid regex: {e}"));
+                self.error_label.set_visible(true);
                 // Keep last valid highlighting.
             }
         }
@@ -1231,7 +1238,7 @@ paned:hover {{ background: {accent}; }}
     }
     fn update_find_count(&self) {
         if self.find_matches.is_empty() {
-            self.count_label.set_text("0 / 0");
+            self.count_label.set_text("No results");
         } else {
             self.count_label.set_text(&format!("{} / {}", self.find_current + 1, self.find_matches.len()));
         }
