@@ -22,7 +22,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 38):
+Tests (headless, 49):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -58,3 +58,8 @@ JSON formatting, join lines, and sort lines.
 
 Planned (see [TODO.md](TODO.md)): worker-thread offloading of
 search/indexing/preview work and a pre-commit hook.
+
+## License
+
+MIT — see [LICENSE](LICENSE). Free to use, copy, modify, and
+distribute, with the copyright and permission notice retained.
