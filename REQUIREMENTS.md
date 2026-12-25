@@ -5,7 +5,7 @@ fast, minimal UI. No release targets beyond "works on this box".
 
 Status: **implemented and working** — tabs/splits, find & replace,
 auto-fill, Markdown preview, command palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme. 54 tests
+join/sort lines, set-language, line wrap, system GTK theme. 56 tests
 passing; pre-commit hook and GitHub Actions CI in place. The only
 remaining planned work is worker-thread offloading of secondary
 work (`TODO.md`); everything else runs synchronously on the main

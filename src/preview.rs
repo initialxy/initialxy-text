@@ -4,21 +4,28 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
 
 pub struct PreviewTab {
     pub view: gtk::TextView,
     pub scrolled: gtk::ScrolledWindow,
     pub buffer: gtk::TextBuffer,
     pub source_path: PathBuf,
-    pub tags: HashMap<String, gtk::TextTag>,
+    /// Decoded local images by path, keyed with their mtime so an
+    /// unchanged image is never re-decoded on re-render.
+    pub image_cache: RefCell<ImageCache>,
 }
 
 impl PreviewTab {
     pub fn new(source_path: PathBuf, font_size: f64) -> Self {
         let buffer = gtk::TextBuffer::new(None);
-        let tags = make_tags(&buffer);
+        // Create the tag table in the buffer (apply inserts by name).
+        let _ = make_tags(&buffer);
         let view = gtk::TextView::builder()
             .buffer(&buffer)
             .editable(false)
@@ -46,7 +53,7 @@ impl PreviewTab {
             scrolled,
             buffer,
             source_path,
-            tags,
+            image_cache: RefCell::new(HashMap::new()),
         }
     }
 
@@ -125,12 +132,17 @@ fn make_tags(buffer: &gtk::TextBuffer) -> HashMap<String, gtk::TextTag> {
     m
 }
 
-fn tag_of<'a>(tags: &'a HashMap<String, gtk::TextTag>, name: &str) -> Option<&'a gtk::TextTag> {
-    tags.get(name)
+/// One unit of rendered output: a text run with its tag names, or an
+/// image to embed. Produced by `parse` on the worker thread, applied
+/// to the GtkTextBuffer on the main thread by `apply`.
+#[derive(Debug, PartialEq)]
+pub enum RenderOp {
+    Text { text: String, tags: Vec<String> },
+    Image { url: String },
 }
 
-/// Render markdown text into the preview buffer. `base_dir` resolves relative images.
-pub fn render(tab: &PreviewTab, markdown: &str) {
+/// Parse markdown into render ops. Pure: no GTK, safe off-thread.
+pub fn parse(markdown: &str) -> Vec<RenderOp> {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
@@ -138,14 +150,7 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
         | Options::ENABLE_HEADING_ATTRIBUTES
         | Options::ENABLE_SMART_PUNCTUATION;
     let parser = Parser::new_ext(markdown, opts);
-    let buf = tab.buffer.clone();
-    buf.set_text("");
-    let base_dir = tab
-        .source_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
-
+    let mut ops: Vec<RenderOp> = Vec::new();
     // Stack of active tag names (innermost last) plus list context.
     let mut active: Vec<String> = vec!["body".into()];
     let mut in_code_block = false;
@@ -156,17 +161,25 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
     let mut table_aligns: Vec<pulldown_cmark::Alignment> = Vec::new();
     let mut quote_depth: usize = 0;
     let mut link_url: Option<String> = None;
+    let mut at_line_start = true;
 
-    let insert = |text: &str, _tab: &PreviewTab, active: &[String], in_code_block: bool| {
-        if text.is_empty() {
-            return;
-        }
-        // Insert with tags atomically (avoids TextIter invalidation across
-        // the mutation and matches the canonical GTK approach).
-        let names: Vec<&str> = active.iter().map(|s| s.as_str()).collect();
-        buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
-        let _ = in_code_block;
-    };
+    macro_rules! push_text {
+        ($text:expr, $tags:expr) => {{
+            let t: String = $text.to_string();
+            if !t.is_empty() {
+                at_line_start = t.ends_with('\n');
+                ops.push(RenderOp::Text {
+                    text: t,
+                    tags: $tags,
+                });
+            }
+        }};
+    }
+    macro_rules! push_active {
+        ($text:expr) => {
+            push_text!($text, active.clone())
+        };
+    }
 
     for event in parser {
         match event {
@@ -210,10 +223,9 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
                     active.push("link".into());
                 }
                 Tag::Image { dest_url, .. } => {
-                    // Images handled on End? Render placeholder/inline here by peeking alt is not available;
-                    // pulldown emits Text events for alt between Start/End. Buffer them via a flag.
+                    // Alt text arrives as Text events (rendered muted);
+                    // the image itself is emitted as an op at End.
                     active.push("__image__".into());
-                    // Store URL in a side slot via link_url reuse.
                     link_url = Some(dest_url.to_string());
                 }
                 Tag::Table(aligns) => {
@@ -234,11 +246,11 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
             Event::End(tag) => match tag {
                 TagEnd::Heading(_) => {
                     active.pop();
-                    insert("\n\n", tab, &["body".into()], false);
+                    push_text!("\n\n", vec!["body".into()]);
                 }
                 TagEnd::Paragraph => {
                     if !in_table {
-                        insert("\n\n", tab, &["body".into()], false);
+                        push_text!("\n\n", vec!["body".into()]);
                     }
                 }
                 TagEnd::Emphasis => {
@@ -253,41 +265,37 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
                 TagEnd::CodeBlock => {
                     in_code_block = false;
                     active.pop();
-                    insert("\n", tab, &["body".into()], false);
+                    push_text!("\n", vec!["body".into()]);
                 }
                 TagEnd::List(_) => {
                     list_depth = list_depth.saturating_sub(1);
-                    insert("\n", tab, &["body".into()], false);
+                    push_text!("\n", vec!["body".into()]);
                 }
                 TagEnd::Item => {
-                    insert("\n", tab, &["body".into()], false);
+                    push_text!("\n", vec!["body".into()]);
                 }
                 TagEnd::BlockQuote(_) => {
                     quote_depth = quote_depth.saturating_sub(1);
                     active.pop();
-                    insert("\n\n", tab, &["body".into()], false);
+                    push_text!("\n\n", vec!["body".into()]);
                 }
                 TagEnd::Link => {
                     active.pop();
                     link_url = None;
                 }
                 TagEnd::Image => {
-                    // Alt text was inserted as muted placeholder text already; replace last segment?
-                    // Simpler: insert inline image now (alt already rendered as text; acceptable v1 fallback:
-                    // we clear alt by inserting image after it only for local files).
                     let url = link_url.take().unwrap_or_default();
                     active.pop();
-                    insert_image_or_placeholder(&buf, tab, &base_dir, &url);
+                    ops.push(RenderOp::Image { url });
                 }
                 TagEnd::Table => {
                     in_table = false;
                     if !table_cells.is_empty() {
-                        // Cells accumulated one row at a time are flushed on TableRow end; final flush safety:
-                        flush_table_row(&buf, tab, &mut table_cells, &table_aligns);
+                        flush_table_row_ops(&mut ops, &mut table_cells);
                     }
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {
-                    flush_table_row(&buf, tab, &mut table_cells, &table_aligns);
+                    flush_table_row_ops(&mut ops, &mut table_cells);
                 }
                 TagEnd::TableCell => {}
                 TagEnd::FootnoteDefinition => {}
@@ -297,31 +305,18 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
             },
             Event::Text(text) => {
                 if active.last().map(|s| s == "__image__").unwrap_or(false) {
-                    // Alt text: render as muted placeholder text; image inserted at End.
-                    insert(&text, tab, &["muted".into()], false);
+                    push_text!(&text, vec!["muted".into()]);
                 } else if in_table {
-                    // Collect into current cell buffer (last element of table_cells).
                     if table_cells.last().is_none() {
                         table_cells.push(String::new());
                     }
                     table_cells.last_mut().unwrap().push_str(&text);
                 } else {
-                    // List marker on first text of an item.
-                    if list_depth > 0 && !text.trim_start().is_empty() {
-                        // Heuristic: first Text of an item gets a bullet/number prefix.
-                        // pulldown gives no per-item marker info; use bullet for all, task handled via TaskListMarker.
-                        // (Numbered lists still read correctly with bullets in this native v1 renderer.)
-                        // Only prefix once per item: track via a marker inserted flag encoded in active? Use simple: prefix if previous char is newline.
-                        let prev_is_nl = buf.end_iter().offset() == 0
-                            || buf
-                                .iter_at_offset(buf.end_iter().offset().saturating_sub(1))
-                                .char()
-                                == '\n';
-                        if prev_is_nl {
-                            insert("• ", tab, &["body".into()], false);
-                        }
+                    if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
+                        // Bullet prefix on the first text of an item.
+                        push_text!("• ", vec!["body".into()]);
                     }
-                    insert(&text, tab, &active, in_code_block);
+                    push_active!(&text);
                 }
             }
             Event::Code(text) => {
@@ -331,38 +326,27 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
                     }
                     table_cells.last_mut().unwrap().push_str(&text);
                 } else {
-                    insert(&text, tab, &["code".into()], false);
+                    push_text!(&text, vec!["code".into()]);
                 }
             }
             Event::Html(html) | Event::InlineHtml(html) => {
-                // Raw HTML: show as muted text (native preview, no HTML rendering).
-                insert(&html, tab, &["muted".into()], false);
+                push_text!(&html, vec!["muted".into()]);
             }
-            Event::SoftBreak => insert(" ", tab, &active, in_code_block),
-            Event::HardBreak => insert("\n", tab, &["body".into()], false),
-            Event::Rule => insert("─".repeat(48).as_str(), tab, &["muted".into()], false),
+            Event::SoftBreak => push_active!(" "),
+            Event::HardBreak => push_text!("\n", vec!["body".into()]),
+            Event::Rule => push_text!("─".repeat(48).as_str(), vec!["muted".into()]),
             Event::TaskListMarker(checked) => {
-                insert(
-                    if checked { "[x] " } else { "[ ] " },
-                    tab,
-                    &["body".into()],
-                    false,
-                );
+                push_text!(if checked { "[x] " } else { "[ ] " }, vec!["body".into()]);
             }
             Event::FootnoteReference(_) => {}
             _ => {}
         }
     }
-    let _ = tag_of;
-    let _ = quote_depth;
+    let _ = (in_code_block, table_aligns, quote_depth);
+    ops
 }
 
-fn flush_table_row(
-    buf: &gtk::TextBuffer,
-    tab: &PreviewTab,
-    cells: &mut Vec<String>,
-    _aligns: &[pulldown_cmark::Alignment],
-) {
+fn flush_table_row_ops(ops: &mut Vec<RenderOp>, cells: &mut Vec<String>) {
     if cells.is_empty() {
         return;
     }
@@ -373,15 +357,44 @@ fn flush_table_row(
         .map(|(i, c)| format!("{c:<width$}", width = widths[i]))
         .collect::<Vec<_>>()
         .join("  |  ");
-    let start_offset = buf.end_iter().offset();
-    buf.insert(&mut buf.end_iter(), &line);
-    let start = buf.iter_at_offset(start_offset);
-    let end2 = buf.end_iter();
-    if let Some(t) = tab.tags.get("table") {
-        buf.apply_tag(t, &start, &end2);
-    }
-    buf.insert(&mut buf.end_iter(), "\n");
+    ops.push(RenderOp::Text {
+        text: line,
+        tags: vec!["table".into()],
+    });
+    ops.push(RenderOp::Text {
+        text: "\n".into(),
+        tags: vec!["body".into()],
+    });
     cells.clear();
+}
+
+/// Apply parsed ops to the preview buffer (main thread only).
+pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
+    let buf = tab.buffer.clone();
+    buf.set_text("");
+    let base_dir = tab
+        .source_path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_default();
+    for op in ops {
+        match op {
+            RenderOp::Text { text, tags } => {
+                let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
+            }
+            RenderOp::Image { url } => {
+                insert_image_or_placeholder(&buf, tab, &base_dir, url);
+            }
+        }
+    }
+}
+
+/// Render markdown text into the preview buffer (parse + apply).
+/// Kept for tests; the app path parses on the worker and applies here.
+pub fn render(tab: &PreviewTab, markdown: &str) {
+    let ops = parse(markdown);
+    apply(tab, &ops);
 }
 
 fn insert_image_or_placeholder(
@@ -399,8 +412,26 @@ fn insert_image_or_placeholder(
     } else {
         base_dir.join(url)
     };
-    match gtk::gdk::Texture::from_filename(&path) {
-        Ok(texture) => {
+    // Cache by path + mtime: an unchanged image is never re-decoded.
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cached = tab
+        .image_cache
+        .borrow()
+        .get(&path)
+        .filter(|(cached_mtime, _)| *cached_mtime == mtime)
+        .and_then(|(_, texture)| texture.clone());
+    let texture = match cached {
+        Some(texture) => Some(texture),
+        None => {
+            let decoded = gtk::gdk::Texture::from_filename(&path).ok();
+            tab.image_cache
+                .borrow_mut()
+                .insert(path.clone(), (mtime, decoded.clone()));
+            decoded
+        }
+    };
+    match texture {
+        Some(texture) => {
             let mut iter = buf.end_iter();
             let anchor = buf.create_child_anchor(&mut iter);
             let image = gtk::Image::from_paintable(Some(&texture));
@@ -409,7 +440,7 @@ fn insert_image_or_placeholder(
             tab.view.add_child_at_anchor(&image, &anchor);
             buf.insert(&mut buf.end_iter(), "\n");
         }
-        Err(_) => {
+        None => {
             buf.insert(
                 &mut buf.end_iter(),
                 &format!(

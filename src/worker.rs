@@ -5,15 +5,17 @@
 //! GTK objects are never touched off-thread.
 //!
 //! Queue: `Mutex<VecDeque<Job>>` + `Condvar` (not `mpsc`), so a new
-//! job of a kind replaces any pending job of the same kind — only the
-//! latest survives (coalescing). Queue bookkeeping is the only shared
-//! mutable state; document data is never shared.
+//! job of a latest-wins kind (Find, Autofill, Preview) replaces any
+//! pending job of the same kind — only the latest survives
+//! (coalescing). Discrete actions (ReplaceAll, Load) are never
+//! coalesced. Queue bookkeeping is the only shared mutable state;
+//! document data is never shared.
 //!
-//! Staleness: every job carries a generation and an `Arc<AtomicU64>`
-//! counter. A job whose generation is no longer current is discarded
-//! before computing, and again when its result is applied on the main
-//! thread. All jobs are short and bounded by design — no chunking,
-//! no priority queues (see REQUIREMENTS.md §1).
+//! Staleness: every generation-tracked job carries a generation and
+//! an `Arc<AtomicU64>` counter. A job whose generation is no longer
+//! current is discarded before computing, and again when its result
+//! is applied on the main thread. All jobs are short and bounded by
+//! design — no chunking, no priority queues (see REQUIREMENTS.md §1).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -23,6 +25,10 @@ use std::thread::JoinHandle;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
     Find,
+    ReplaceAll,
+    Autofill,
+    Preview,
+    Load,
 }
 
 pub enum Job {
@@ -36,21 +42,83 @@ pub enum Job {
         case: bool,
         word: bool,
     },
+    ReplaceAll {
+        generation: u64,
+        counter: Arc<AtomicU64>,
+        tab_uid: u64,
+        text: Arc<str>,
+        pattern: String,
+        template: String,
+        use_regex: bool,
+        case: bool,
+        word: bool,
+    },
+    Autofill {
+        generation: u64,
+        counter: Arc<AtomicU64>,
+        tab_uid: u64,
+        text: Arc<str>,
+        cursor: usize,
+        min_length: usize,
+    },
+    Preview {
+        generation: u64,
+        counter: Arc<AtomicU64>,
+        source_path: std::path::PathBuf,
+        text: Arc<str>,
+    },
+    Load {
+        uid: u64,
+        path: std::path::PathBuf,
+    },
 }
 
 impl Job {
     fn kind(&self) -> JobKind {
-        JobKind::Find
+        match self {
+            Job::Find { .. } => JobKind::Find,
+            Job::ReplaceAll { .. } => JobKind::ReplaceAll,
+            Job::Autofill { .. } => JobKind::Autofill,
+            Job::Preview { .. } => JobKind::Preview,
+            Job::Load { .. } => JobKind::Load,
+        }
+    }
+
+    /// Latest-wins kinds (keystroke/debounce driven): a new job of
+    /// the same kind replaces any pending one. Discrete actions
+    /// (ReplaceAll, Load) are never coalesced.
+    fn coalesces(&self) -> bool {
+        matches!(
+            self,
+            Job::Find { .. } | Job::Autofill { .. } | Job::Preview { .. }
+        )
     }
 
     /// True while this job's generation is still the latest submitted.
+    /// Discrete jobs (Load) have no generation and are always current.
     fn is_current(&self) -> bool {
         let (generation, counter) = match self {
             Job::Find {
                 generation,
                 counter,
                 ..
+            }
+            | Job::ReplaceAll {
+                generation,
+                counter,
+                ..
+            }
+            | Job::Autofill {
+                generation,
+                counter,
+                ..
+            }
+            | Job::Preview {
+                generation,
+                counter,
+                ..
             } => (*generation, counter),
+            Job::Load { .. } => return true,
         };
         generation == counter.load(Ordering::SeqCst)
     }
@@ -63,11 +131,32 @@ pub enum WorkerResult {
         /// Char-offset matches, or the regex error message.
         outcome: Result<Vec<(usize, usize)>, String>,
     },
+    ReplaceAll {
+        generation: u64,
+        tab_uid: u64,
+        /// The fully replaced document, or the regex error message.
+        outcome: Result<String, String>,
+    },
+    Autofill {
+        generation: u64,
+        tab_uid: u64,
+        cursor: usize,
+        suggestion: Option<String>,
+    },
+    Preview {
+        generation: u64,
+        source_path: std::path::PathBuf,
+        ops: Vec<crate::preview::RenderOp>,
+    },
+    Load {
+        uid: u64,
+        outcome: Result<String, String>,
+    },
 }
 
 /// Job queue shared between the main thread (producer) and the worker
 /// (consumer). The worker blocks on the condvar while the queue is
-/// empty; `submit` coalesces by kind and wakes it.
+/// empty; `submit` coalesces latest-wins kinds and wakes it.
 pub struct JobQueue {
     state: Mutex<VecDeque<Job>>,
     available: Condvar,
@@ -83,9 +172,11 @@ impl JobQueue {
 
     pub fn submit(&self, job: Job) {
         let mut queue = self.state.lock().unwrap();
-        // Coalesce: drop any pending job of the same kind — only the
-        // latest submission of each kind is ever run.
-        queue.retain(|pending| pending.kind() != job.kind());
+        // Coalesce latest-wins kinds: drop any pending job of the
+        // same kind — only the latest submission is ever run.
+        if job.coalesces() {
+            queue.retain(|pending| pending.kind() != job.kind());
+        }
         queue.push_back(job);
         self.available.notify_one();
     }
@@ -150,20 +241,63 @@ fn worker_loop(queue: Arc<JobQueue>) {
 }
 
 fn run_job(job: Job) -> WorkerResult {
-    let Job::Find {
-        generation,
-        tab_uid,
-        text,
-        pattern,
-        use_regex,
-        case,
-        word,
-        ..
-    } = job;
-    WorkerResult::Find {
-        generation,
-        tab_uid,
-        outcome: compute_find(&text, &pattern, use_regex, case, word),
+    match job {
+        Job::Find {
+            generation,
+            tab_uid,
+            text,
+            pattern,
+            use_regex,
+            case,
+            word,
+            ..
+        } => WorkerResult::Find {
+            generation,
+            tab_uid,
+            outcome: compute_find(&text, &pattern, use_regex, case, word),
+        },
+        Job::ReplaceAll {
+            generation,
+            tab_uid,
+            text,
+            pattern,
+            template,
+            use_regex,
+            case,
+            word,
+            ..
+        } => WorkerResult::ReplaceAll {
+            generation,
+            tab_uid,
+            outcome: compute_replace_all(&text, &pattern, &template, use_regex, case, word),
+        },
+        Job::Autofill {
+            generation,
+            tab_uid,
+            text,
+            cursor,
+            min_length,
+            ..
+        } => WorkerResult::Autofill {
+            generation,
+            tab_uid,
+            cursor,
+            suggestion: crate::editor::suggest_suffix(&text, cursor, min_length),
+        },
+        Job::Preview {
+            generation,
+            source_path,
+            text,
+            ..
+        } => WorkerResult::Preview {
+            generation,
+            source_path,
+            ops: crate::preview::parse(&text),
+        },
+        Job::Load { uid, path } => WorkerResult::Load {
+            uid,
+            outcome: std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+        },
     }
 }
 
@@ -188,6 +322,24 @@ pub fn compute_find(
         last_byte = m.end();
     }
     Ok(matches)
+}
+
+/// Replace every match of `pattern` in `text` with the `$n`-expanded
+/// `template`, returning the whole new document.
+pub fn compute_replace_all(
+    text: &str,
+    pattern: &str,
+    template: &str,
+    use_regex: bool,
+    case: bool,
+    word: bool,
+) -> Result<String, String> {
+    let re = crate::find::build_regex(pattern, use_regex, case, word)?;
+    Ok(re
+        .replace_all(text, |caps: &regex::Captures| {
+            crate::find::expand_replacement(template, caps)
+        })
+        .into_owned())
 }
 
 #[cfg(test)]
@@ -234,6 +386,19 @@ mod tests {
     }
 
     #[test]
+    fn compute_replace_all_expands_groups() {
+        assert_eq!(
+            compute_replace_all("foo 1 bar 2", r"\d", "$0!", true, false, false).unwrap(),
+            "foo 1! bar 2!"
+        );
+        assert_eq!(
+            compute_replace_all("a1 b2", r"(\w)(\d)", "$2$1", true, false, false).unwrap(),
+            "1a 2b"
+        );
+        assert!(compute_replace_all("x", "(", "", true, false, false).is_err());
+    }
+
+    #[test]
     fn submit_coalesces_same_kind() {
         let queue = JobQueue::new();
         let c = counter();
@@ -241,6 +406,20 @@ mod tests {
         queue.submit(find_job(&c, 2));
         // Only the latest find job survives in the queue.
         assert_eq!(queue.pending_kinds(), vec![JobKind::Find]);
+    }
+
+    #[test]
+    fn discrete_jobs_are_not_coalesced() {
+        let queue = JobQueue::new();
+        queue.submit(Job::Load {
+            uid: 1,
+            path: std::path::PathBuf::from("/tmp/a"),
+        });
+        queue.submit(Job::Load {
+            uid: 2,
+            path: std::path::PathBuf::from("/tmp/b"),
+        });
+        assert_eq!(queue.pending_kinds(), vec![JobKind::Load, JobKind::Load]);
     }
 
     #[test]

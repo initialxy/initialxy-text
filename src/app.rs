@@ -58,6 +58,11 @@ pub struct Leaf {
     pub stack: gtk::Stack,
     pub tabs: Vec<TabEntry>,
     pub active: usize,
+    /// Last rendered tab-bar signature (active index + per-tab
+    /// title/dirty). `refresh_leaf` skips the rebuild when it is
+    /// unchanged — buffer `changed` fires per keystroke, but the
+    /// tab bar only needs rebuilding when this actually changes.
+    pub tab_sig: Option<(usize, Vec<(String, bool)>)>,
 }
 impl Leaf {
     fn new(id: u64) -> Self {
@@ -74,6 +79,7 @@ impl Leaf {
             stack,
             tabs: Vec::new(),
             active: 0,
+            tab_sig: None,
         }
     }
     pub fn active_tab(&self) -> Option<TabEntry> {
@@ -276,8 +282,10 @@ pub struct App {
     /// bumps the counter and the timer only acts if its captured value is
     /// still current — no SourceId is ever stored or removed.
     pub pending_k_gen: u64,
-    pub autofill_gen: u64,
-    pub preview_gen: u64,
+    /// Worker generation counters (shared with the worker thread).
+    pub autofill_gen: Arc<AtomicU64>,
+    pub preview_gen: Arc<AtomicU64>,
+    pub replace_gen: Arc<AtomicU64>,
     pub pending_after_save_as: Option<PendingKind>,
     pub quit_queue: Vec<TabEntry>,
     /// True while a quit is in progress: window.close() re-emits
@@ -431,8 +439,9 @@ impl App {
             quick_open_dir: PathBuf::from("."),
             pending_k: false,
             pending_k_gen: 0,
-            autofill_gen: 0,
-            preview_gen: 0,
+            autofill_gen: Arc::new(AtomicU64::new(0)),
+            preview_gen: Arc::new(AtomicU64::new(0)),
+            replace_gen: Arc::new(AtomicU64::new(0)),
             pending_after_save_as: None,
             quit_queue: Vec::new(),
             close_all_queue: Vec::new(),
@@ -667,7 +676,30 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn refresh_leaf(&self, leaf: &Rc<RefCell<Leaf>>) {
-        let leaf = leaf.borrow_mut();
+        let sig = {
+            let leaf = leaf.borrow();
+            (
+                leaf.active,
+                leaf.tabs
+                    .iter()
+                    .map(|t| (t.title(), t.is_dirty()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        {
+            let leaf = leaf.borrow();
+            if leaf.tab_sig.as_ref() == Some(&sig) {
+                // Tab bar already shows this state; only the visible
+                // stack child needs (re)asserting below.
+                if let Some(tab) = leaf.tabs.get(leaf.active) {
+                    leaf.stack
+                        .set_visible_child_name(&format!("tab-{}", tab.uid));
+                }
+                return;
+            }
+        }
+        let mut leaf = leaf.borrow_mut();
+        leaf.tab_sig = Some(sig);
         // Tab bar visibility + rebuild.
         while let Some(c) = leaf.tabbar.first_child() {
             leaf.tabbar.remove(&c);
@@ -819,19 +851,17 @@ paned:hover {{ background: @accent_color; }}
                     a.refresh_leaf_by_id(lid);
                 }
             }
-            // Preview sync (debounced via generation counter).
+            // Preview sync: debounced, then parsed on the worker.
             let app2 = app.clone();
             let ed2 = ed_for_debounce.clone();
-            let Ok(gen) = app2.try_borrow_mut().map(|mut a| {
-                a.preview_gen += 1;
-                a.preview_gen
-            }) else {
+            let Ok(counter) = app2.try_borrow().map(|a| a.preview_gen.clone()) else {
                 return;
             };
+            let gen = counter.fetch_add(1, Ordering::SeqCst) + 1;
             glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-                if let Ok(a) = app2.try_borrow() {
-                    if a.preview_gen == gen {
-                        a.render_previews_for(&ed2);
+                if counter.load(Ordering::SeqCst) == gen {
+                    if let Ok(a) = app2.try_borrow() {
+                        a.submit_preview_for(&ed2);
                     }
                 }
             });
@@ -851,6 +881,34 @@ paned:hover {{ background: @accent_color; }}
             drop(ed);
             let _ = app;
         });
+    }
+
+    fn tab_entry_by_uid(&self, uid: u64) -> Option<TabEntry> {
+        let mut leaves = Vec::new();
+        self.tree.leaves(&mut leaves);
+        for l in leaves {
+            for t in &l.borrow().tabs {
+                if t.uid == uid {
+                    return Some(t.clone());
+                }
+            }
+        }
+        None
+    }
+
+    fn tab_uid_of_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<u64> {
+        let mut leaves = Vec::new();
+        self.tree.leaves(&mut leaves);
+        for l in leaves {
+            for t in &l.borrow().tabs {
+                if let TabKind::Editor(e) = &t.kind {
+                    if Rc::ptr_eq(e, editor) {
+                        return Some(t.uid);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn leaf_id_of_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<u64> {
@@ -904,10 +962,10 @@ paned:hover {{ background: @accent_color; }}
         let scheme = Self::system_scheme();
         let mut editor = EditorTab::new(&cfg, scheme.as_ref());
         editor.apply_font(zoom);
-        if editor::load_file(&mut editor, &path).is_err() {
-            eprintln!("initialxy-text: cannot open {}", path.display());
-            return;
-        }
+        // Tab appears immediately; the file is read on the worker and
+        // filled in by `apply_worker_result` (Load). On failure the
+        // tab is removed there.
+        editor.path = Some(path.clone());
         let editor = Rc::new(RefCell::new(editor));
         self.wire_editor(&editor);
         let entry = TabEntry {
@@ -924,10 +982,12 @@ paned:hover {{ background: @accent_color; }}
             self.focused_leaf = id;
             l
         });
+        let uid = entry.uid;
         self.add_tab_to_leaf(&leaf, entry);
         self.refresh_leaf(&leaf);
         self.rebuild_root();
         self.focus_active_view(leaf.borrow().id);
+        self.worker.submit(crate::worker::Job::Load { uid, path });
     }
 
     fn open_dialog(&self) {
@@ -1376,22 +1436,20 @@ paned:hover {{ background: @accent_color; }}
         }
     }
 
-    fn render_previews_for(&self, editor: &Rc<RefCell<EditorTab>>) {
+    /// Submit a parse job for the editor's preview tabs (one job per
+    /// source path; coalescing keeps only the latest). Results are
+    /// applied in `apply_worker_result`.
+    fn submit_preview_for(&self, editor: &Rc<RefCell<EditorTab>>) {
         let Some(path) = editor.borrow().path.clone() else {
             return;
         };
-        let text = editor.borrow().text();
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for leaf in leaves {
-            for tab in &leaf.borrow().tabs.clone() {
-                if let TabKind::Preview(p) = &tab.kind {
-                    if p.borrow().source_path == path {
-                        preview::render(&p.borrow(), &text);
-                    }
-                }
-            }
-        }
+        let generation = self.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.worker.submit(crate::worker::Job::Preview {
+            generation,
+            counter: self.preview_gen.clone(),
+            source_path: path,
+            text: Arc::from(editor.borrow().text()),
+        });
     }
     // ---------- external changes ----------
 
@@ -1453,9 +1511,12 @@ paned:hover {{ background: @accent_color; }}
                         // load_file fires `changed`; do it without holding the
                         // App borrow so the handler can run freely.
                         if idx == 0 {
-                            let _ = editor::load_file(&mut ed2.borrow_mut(), &path);
+                            // Reload off-thread; preview refresh follows
+                            // from the Load result.
                             if let Ok(a) = app.try_borrow() {
-                                a.render_previews_for(&ed2);
+                                if let Some(uid) = a.tab_uid_of_editor(&ed2) {
+                                    a.worker.submit(crate::worker::Job::Load { uid, path });
+                                }
                             }
                         } else if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
                             ed2.borrow_mut().last_mtime = Some(m);
@@ -1639,35 +1700,134 @@ paned:hover {{ background: @accent_color; }}
     /// Apply a worker result on the main thread. Stale generations
     /// (or a result for a tab that is no longer focused) are dropped.
     fn apply_worker_result(&mut self, result: crate::worker::WorkerResult) {
-        let crate::worker::WorkerResult::Find {
-            generation,
-            tab_uid,
-            outcome,
-        } = result;
-        if generation != self.find_gen.load(Ordering::SeqCst) {
-            return;
-        }
-        let Some(ed) = self.focused_editor() else {
-            return;
-        };
-        if self.focused_tab().map(|t| t.uid) != Some(tab_uid) {
-            return;
-        }
-        match outcome {
-            Ok(matches) => {
-                self.find_matches = matches;
-                if self.find_current >= self.find_matches.len() {
-                    self.find_current = 0;
+        match result {
+            crate::worker::WorkerResult::Find {
+                generation,
+                tab_uid,
+                outcome,
+            } => {
+                if generation != self.find_gen.load(Ordering::SeqCst) {
+                    return;
                 }
-                self.error_label.set_visible(false);
-                self.apply_find_highlights(&ed);
-                self.update_find_count();
-                self.scroll_to_current();
+                let Some(ed) = self.focused_editor() else {
+                    return;
+                };
+                if self.focused_tab().map(|t| t.uid) != Some(tab_uid) {
+                    return;
+                }
+                match outcome {
+                    Ok(matches) => {
+                        self.find_matches = matches;
+                        if self.find_current >= self.find_matches.len() {
+                            self.find_current = 0;
+                        }
+                        self.error_label.set_visible(false);
+                        self.apply_find_highlights(&ed);
+                        self.update_find_count();
+                        self.scroll_to_current();
+                    }
+                    Err(e) => {
+                        self.error_label.set_text(&format!("Invalid regex: {e}"));
+                        self.error_label.set_visible(true);
+                        // Keep last valid highlighting.
+                    }
+                }
             }
-            Err(e) => {
-                self.error_label.set_text(&format!("Invalid regex: {e}"));
-                self.error_label.set_visible(true);
-                // Keep last valid highlighting.
+            crate::worker::WorkerResult::ReplaceAll {
+                generation,
+                tab_uid,
+                outcome,
+            } => {
+                if generation != self.replace_gen.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(ed) = self.focused_editor() else {
+                    return;
+                };
+                if self.focused_tab().map(|t| t.uid) != Some(tab_uid) {
+                    return;
+                }
+                let Ok(new_text) = outcome else { return };
+                let mut ed = ed.borrow_mut();
+                let mut start = ed.buffer.start_iter();
+                let mut end = ed.buffer.end_iter();
+                ed.buffer.begin_user_action();
+                ed.buffer.delete(&mut start, &mut end);
+                let mut at = ed.buffer.start_iter();
+                ed.buffer.insert(&mut at, &new_text);
+                ed.buffer.end_user_action();
+                ed.mark_dirty(true);
+                drop(ed);
+                self.refresh_find();
+            }
+            crate::worker::WorkerResult::Autofill {
+                generation,
+                tab_uid,
+                cursor,
+                suggestion,
+            } => {
+                if generation != self.autofill_gen.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(ed) = self.focused_editor() else {
+                    return;
+                };
+                if self.focused_tab().map(|t| t.uid) != Some(tab_uid) {
+                    return;
+                }
+                let Some(suffix) = suggestion else { return };
+                let mut ed = ed.borrow_mut();
+                // Cursor must still be where the snapshot saw it.
+                if ed.cursor_offset() != cursor {
+                    return;
+                }
+                ed.insert_ghost(cursor, &suffix);
+            }
+            crate::worker::WorkerResult::Preview {
+                generation,
+                source_path,
+                ops,
+            } => {
+                if generation != self.preview_gen.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mut leaves = Vec::new();
+                self.tree.leaves(&mut leaves);
+                for leaf in leaves {
+                    for tab in &leaf.borrow().tabs.clone() {
+                        if let TabKind::Preview(p) = &tab.kind {
+                            if p.borrow().source_path == source_path {
+                                preview::apply(&p.borrow(), &ops);
+                            }
+                        }
+                    }
+                }
+            }
+            crate::worker::WorkerResult::Load { uid, outcome } => {
+                let Some(entry) = self.tab_entry_by_uid(uid) else {
+                    return;
+                };
+                match outcome {
+                    Ok(text) => {
+                        if let TabKind::Editor(editor_rc) = &entry.kind {
+                            let mut ed = editor_rc.borrow_mut();
+                            let path = ed.path.clone();
+                            ed.set_text(&text);
+                            ed.last_mtime = path
+                                .as_deref()
+                                .and_then(|p| std::fs::metadata(p).ok())
+                                .and_then(|m| m.modified().ok());
+                            drop(ed);
+                            // External-change reloads land here too:
+                            // refresh any preview of this source.
+                            self.submit_preview_for(editor_rc);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("initialxy-text: cannot open (load failed: {e})");
+                        self.remove_tab_entry(&entry);
+                    }
+                }
             }
         }
     }
@@ -1745,7 +1905,7 @@ paned:hover {{ background: @accent_color; }}
         };
         let template = self.replace_entry.text().to_string();
         let text = ed.borrow().text();
-        let (ba, bb) = (byte_from_char(&text, a), byte_from_char(&text, b));
+        let (ba, bb) = byte_range_from_chars(&text, a, b);
         let replacement = if self.find_use_regex {
             match find::build_regex(
                 self.find_entry.text().as_ref(),
@@ -1781,6 +1941,8 @@ paned:hover {{ background: @accent_color; }}
         self.refresh_find();
         self.find_next();
     }
+    /// Compute the replacement off-thread; `apply_worker_result`
+    /// swaps the new document in as a single undo action.
     fn replace_all(&mut self) {
         let Some(ed) = self.focused_editor() else {
             return;
@@ -1789,38 +1951,18 @@ paned:hover {{ background: @accent_color; }}
         if pattern.is_empty() {
             return;
         }
-        let template = self.replace_entry.text().to_string();
-        let text = ed.borrow().text();
-        let expanded: String = if self.find_use_regex {
-            match find::build_regex(&pattern, true, self.find_case, self.find_word) {
-                Ok(re) => re
-                    .replace_all(&text, |caps: &regex::Captures| {
-                        find::expand_replacement(&template, caps)
-                    })
-                    .into_owned(),
-                Err(_) => return,
-            }
-        } else {
-            match find::build_regex(&pattern, false, self.find_case, self.find_word) {
-                Ok(re) => re
-                    .replace_all(&text, |caps: &regex::Captures| {
-                        find::expand_replacement(&template, caps)
-                    })
-                    .into_owned(),
-                Err(_) => return,
-            }
-        };
-        let mut ed = ed.borrow_mut();
-        ed.buffer.begin_user_action();
-        let mut start = ed.buffer.start_iter();
-        let mut end = ed.buffer.end_iter();
-        ed.buffer.delete(&mut start, &mut end);
-        let mut at = ed.buffer.start_iter();
-        ed.buffer.insert(&mut at, &expanded);
-        ed.buffer.end_user_action();
-        ed.mark_dirty(true);
-        drop(ed);
-        self.refresh_find();
+        let generation = self.replace_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.worker.submit(crate::worker::Job::ReplaceAll {
+            generation,
+            counter: self.replace_gen.clone(),
+            tab_uid: self.focused_tab().map(|t| t.uid).unwrap_or(0),
+            text: Arc::from(ed.borrow().text()),
+            pattern,
+            template: self.replace_entry.text().to_string(),
+            use_regex: self.find_use_regex,
+            case: self.find_case,
+            word: self.find_word,
+        });
     }
 
     // ---------- palette ----------
@@ -2426,10 +2568,7 @@ paned:hover {{ background: @accent_color; }}
             )
         };
         let text = ed.text();
-        let (ba, bb) = (
-            byte_from_char(&text, start_char),
-            byte_from_char(&text, end_char),
-        );
+        let (ba, bb) = byte_range_from_chars(&text, start_char, end_char);
         let needle = &text[ba..bb];
         if needle.is_empty() {
             return;
@@ -2440,8 +2579,9 @@ paned:hover {{ background: @accent_color; }}
             .map(|i| (search_from + i, search_from + i + needle.len()))
             .or_else(|| text[..ba].rfind(needle).map(|i| (i, i + needle.len())));
         if let Some((fa, fb)) = found {
-            let s = ed.buffer.iter_at_offset(char_from_byte(&text, fa) as i32);
-            let mut e = ed.buffer.iter_at_offset(char_from_byte(&text, fb) as i32);
+            let (ca, cb) = char_range_from_bytes(&text, fa, fb);
+            let s = ed.buffer.iter_at_offset(ca as i32);
+            let mut e = ed.buffer.iter_at_offset(cb as i32);
             ed.buffer.select_range(&s, &e);
             ed.view.scroll_to_iter(&mut e, 0.25, false, 0.0, 0.0);
         }
@@ -2450,31 +2590,48 @@ paned:hover {{ background: @accent_color; }}
     // ---------- key handling ----------
 
     fn schedule_autofill(&mut self) {
-        self.autofill_gen += 1;
-        let gen = self.autofill_gen;
+        // Bump the generation so any earlier pending suggestion is stale;
+        // the debounce timer only dispatches if still current.
+        let gen = self.autofill_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let counter = self.autofill_gen.clone();
         let app = self_rc();
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
             let Some(app) = app.upgrade() else { return };
-            if app.borrow().autofill_gen != gen {
+            if counter.load(Ordering::SeqCst) != gen {
                 return;
             }
-            // Read editor + config, then drop the App borrow before touching
-            // the editor (maybe_suggest fires `changed`, which re-enters App).
-            // Only suggest while the editor view itself has focus — otherwise
-            // a ghost inserted behind the find bar/palette would swallow Esc.
+            // Only suggest while the editor view itself has focus —
+            // otherwise a ghost inserted behind the find bar/palette
+            // would swallow Esc.
             let editor_has_focus =
                 <gtk::Window as gtk::prelude::RootExt>::focus(&app.borrow().window)
                     .is_some_and(|w| w.is::<sourceview5::View>());
             if !editor_has_focus {
                 return;
             }
-            let (ed, min_len) = {
+            let (ed, min_len, tab_uid) = {
                 let a = app.borrow();
-                (a.focused_editor(), a.config.editor.completion_min_length)
+                (
+                    a.focused_editor(),
+                    a.config.editor.completion_min_length,
+                    a.focused_tab().map(|t| t.uid).unwrap_or(0),
+                )
             };
-            if let Some(ed) = ed {
-                ed.borrow_mut().maybe_suggest(min_len);
-            }
+            let Some(ed) = ed else { return };
+            let snapshot = {
+                let ed = ed.borrow();
+                (Arc::from(ed.text()), ed.cursor_offset())
+            };
+            if let Ok(a) = app.try_borrow() {
+                a.worker.submit(crate::worker::Job::Autofill {
+                    generation: gen,
+                    counter: counter.clone(),
+                    tab_uid,
+                    text: snapshot.0,
+                    cursor: snapshot.1,
+                    min_length: min_len,
+                });
+            };
         });
     }
 
@@ -2956,14 +3113,43 @@ fn list_dir_entries(dir: &std::path::Path) -> Vec<PathBuf> {
     dirs.into_iter().chain(files).collect()
 }
 
-fn byte_from_char(text: &str, char_off: usize) -> usize {
-    text.char_indices()
-        .nth(char_off)
-        .map(|(b, _)| b)
-        .unwrap_or(text.len())
+/// Byte offsets for a char-offset range in one pass (no rescanning
+/// from the start for each endpoint).
+fn byte_range_from_chars(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
+    let mut start_byte = text.len();
+    let mut end_byte = text.len();
+    let mut found_start = false;
+    for (char_idx, (byte_idx, _)) in text.char_indices().enumerate() {
+        if char_idx == start_char {
+            start_byte = byte_idx;
+            found_start = true;
+        }
+        if char_idx == end_char {
+            end_byte = byte_idx;
+            break;
+        }
+    }
+    if !found_start && start_char > 0 {
+        // start_char past the last char: both offsets clamp to len.
+        start_byte = text.len();
+    }
+    (start_byte, end_byte)
 }
-fn char_from_byte(text: &str, byte_off: usize) -> usize {
-    text[..byte_off.min(text.len())].chars().count()
+
+/// Char offsets for a byte-offset range in one pass.
+fn char_range_from_bytes(text: &str, start_byte: usize, end_byte: usize) -> (usize, usize) {
+    let mut start_char = 0usize;
+    let mut end_char = 0usize;
+    for (byte_idx, _) in text.char_indices() {
+        if byte_idx == start_byte {
+            start_char = end_char;
+        }
+        if byte_idx >= end_byte {
+            break;
+        }
+        end_char += 1;
+    }
+    (start_char, end_char)
 }
 
 // Self-reference via a thread-local Weak, set once in main.rs.

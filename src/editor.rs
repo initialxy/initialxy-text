@@ -395,55 +395,30 @@ impl EditorTab {
         }
     }
 
-    /// Compute + show a suggestion. Returns true if one was shown.
-    /// Called from the 300 ms debounce timer in app.rs.
+    /// Compute + show a suggestion (test-only wrapper; the app path
+    /// uses `suggest_suffix` + `insert_ghost` via the worker).
+    #[cfg(test)]
     pub fn maybe_suggest(&mut self, min_length: usize) -> bool {
         if self.ghost.is_some() {
             return false;
         }
         let text = self.text();
-        // Char offset for buffer operations (iter_at_offset/place_cursor
-        // take character offsets); byte offset only for string slicing.
-        // Mixing them up made the ghost land lines away in files with
-        // any non-ASCII text before the cursor.
         let cursor = self.cursor_offset();
-        let cursor_byte = text
-            .char_indices()
-            .nth(cursor)
-            .map(|(b, _)| b)
-            .unwrap_or(text.len());
-        // Prefix: word chars immediately before cursor.
-        let before = &text[..cursor_byte];
-        let prefix_start = before
-            .rfind(|c: char| !is_word_char(c))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        let prefix = &before[prefix_start..];
-        if prefix.len() < min_length || prefix.is_empty() {
+        let Some(suffix) = suggest_suffix(&text, cursor, min_length) else {
+            return false;
+        };
+        self.insert_ghost(cursor, &suffix)
+    }
+
+    /// Insert a computed ghost suggestion at `cursor` (char offset).
+    pub fn insert_ghost(&mut self, cursor: usize, suffix: &str) -> bool {
+        if self.ghost.is_some() || suffix.is_empty() {
             return false;
         }
-        // Cursor must sit at end of a word.
-        if let Some(next) = text[cursor_byte..].chars().next() {
-            if is_word_char(next) {
-                return false;
-            }
-        }
-        let mut counts: HashMap<&str, (usize, usize)> = HashMap::new(); // word -> (count, first byte idx)
-        for (w, idx) in word_spans(&text) {
-            let e = counts.entry(w).or_insert((0, idx));
-            e.0 += 1;
-        }
-        let best = counts
-            .iter()
-            .filter(|(w, _)| w.len() > prefix.len() && w.starts_with(prefix))
-            .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(b.1 .1.cmp(&a.1 .1))) // highest count, earliest first
-            .map(|(w, _)| w.to_string());
-        let Some(word) = best else { return false };
-        let suffix = word[prefix.len()..].to_string();
         self.suppress_dirty = true;
         self.buffer.begin_user_action();
         self.buffer
-            .insert(&mut self.buffer.iter_at_offset(cursor as i32), &suffix);
+            .insert(&mut self.buffer.iter_at_offset(cursor as i32), suffix);
         self.buffer.end_user_action();
         let s = self.buffer.iter_at_offset(cursor as i32);
         let e = self
@@ -460,6 +435,49 @@ impl EditorTab {
         });
         true
     }
+}
+
+/// Pure suggestion computation over a text snapshot: the ghost suffix
+/// for the word ending at char offset `cursor`, or `None`. Runs on
+/// the worker thread; the main thread only inserts the result.
+/// Char offset for buffer operations (iter_at_offset/place_cursor
+/// take character offsets); byte offset only for string slicing.
+/// Mixing them up made the ghost land lines away in files with
+/// any non-ASCII text before the cursor.
+pub fn suggest_suffix(text: &str, cursor: usize, min_length: usize) -> Option<String> {
+    let cursor_byte = text
+        .char_indices()
+        .nth(cursor)
+        .map(|(b, _)| b)
+        .unwrap_or(text.len());
+    // Prefix: word chars immediately before cursor.
+    let before = &text[..cursor_byte];
+    let prefix_start = before
+        .rfind(|c: char| !is_word_char(c))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let prefix = &before[prefix_start..];
+    if prefix.len() < min_length || prefix.is_empty() {
+        return None;
+    }
+    // Cursor must sit at end of a word.
+    if let Some(next) = text[cursor_byte..].chars().next() {
+        if is_word_char(next) {
+            return None;
+        }
+    }
+    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new(); // word -> (count, first byte idx)
+    for (w, idx) in word_spans(text) {
+        let e = counts.entry(w).or_insert((0, idx));
+        e.0 += 1;
+    }
+    let best = counts
+        .iter()
+        .filter(|(w, _)| w.len() > prefix.len() && w.starts_with(prefix))
+        .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(b.1 .1.cmp(&a.1 .1))) // highest count, earliest first
+        .map(|(w, _)| w.to_string());
+    let word = best?;
+    Some(word[prefix.len()..].to_string())
 }
 
 fn is_word_char(c: char) -> bool {
@@ -485,19 +503,26 @@ fn word_spans(text: &str) -> Vec<(&str, usize)> {
     out
 }
 
-pub fn load_file(tab: &mut EditorTab, path: &std::path::Path) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(path)?;
-    tab.path = Some(path.to_path_buf());
-    tab.set_text(&text);
-    tab.last_mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-    Ok(())
-}
-
 pub fn save_file(tab: &mut EditorTab) -> std::io::Result<()> {
     let Some(path) = tab.path.clone() else {
         return Err(std::io::Error::other("no path"));
     };
-    std::fs::write(&path, tab.text())?;
+    // Atomic: write a sibling temp file, then rename over the target,
+    // so a crash mid-save never leaves a partial file. (Kept
+    // synchronous on the main thread: save is embedded in quit/close
+    // flows that must complete before proceeding, and a text-file
+    // write is sub-ms; opening is the off-thread path.)
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled".into())
+    ));
+    let result = std::fs::write(&tmp, tab.text()).and_then(|()| std::fs::rename(&tmp, &path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result?;
     tab.last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     tab.mark_dirty(false);
     Ok(())

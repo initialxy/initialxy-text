@@ -1,10 +1,9 @@
 # TODO — initialxy-text
 
-> **Current state:** everything is implemented except the remaining
-> worker-offload items below — tabs/splits, find & replace (scan
-> off-thread via `src/worker.rs`), auto-fill, Markdown preview,
-> palette, JSON formatting, join/sort lines, set-language, line
-> wrap, system GTK theme, pre-commit hook, and GitHub Actions CI.
+> **Current state:** everything is implemented except incremental
+> find highlighting (the last P0 item below). Worker offloading is
+> done for find, replace-all, auto-fill, preview parsing, and file
+> open; saves are atomic (temp file + rename).
 > See `REQUIREMENTS.md` for the spec and `AGENTS.md` for how to work
 > in this codebase.
 
@@ -93,77 +92,69 @@ anywhere in `src/`.
 - Acceptance met: find scans round-trip through the worker and the
   main loop without touching GTK objects off-thread.
 
-### P0 — Find / replace (scan off-thread, done; two items left)
+### P0 — Find / replace (one item left)
 
 - [x] Scan on a worker thread over an `Arc<str>` snapshot
       (`refresh_find` submits a `Job::Find`; coalescing replaces
       pending scans, generation discard drops stale results).
 - [x] Char-offset matches computed in a single pass (no per-match
       `char_from_byte` rescans).
+- [x] `replace_all` computes the new document off-thread and swaps
+      it in as a single undo action.
 - [ ] Highlight only what changed instead of re-applying all tags on
       every `find_next`/`find_prev`.
-- [ ] `replace_all` should not delete + re-insert the entire document
-      on the main thread (compute the new text off-thread, swap it
-      in once).
 - Acceptance: find in a large file (e.g. 1 MB+) does not freeze
   typing; a pathological regex cannot hang the UI thread.
 
-### P1 — Auto-fill word index
+### P1 — Auto-fill word index (done: worker)
 
-`maybe_suggest()` copies the whole buffer and rebuilds a full word
-frequency `HashMap` from scratch on every 300 ms debounce fire.
+- [x] The word-frequency scan runs on the worker over an `Arc<str>`
+      snapshot (`Job::Autofill` → `editor::suggest_suffix`); the main
+      thread only inserts the returned suffix (`insert_ghost`).
+      (An incremental index would avoid the snapshot entirely, but
+      the worker version keeps the main thread free with far less
+      risk; revisit only if profiling shows the snapshot copy
+      itself matters.)
 
-- [ ] Maintain an incremental word-frequency index (built on file
-      load, updated on buffer changes) **or** scan a snapshot on a
-      worker thread and return only the chosen suggestion.
-- Acceptance: ghost suggestion cost is independent of re-scanning the
-  whole document per suggestion.
+### P1 — Markdown preview (done)
 
-### P1 — Markdown preview
+- [x] `preview::parse` runs on the worker into `RenderOp` IR;
+      `preview::apply` inserts into the `GtkTextBuffer` on the main
+      thread (`Job::Preview`, coalesced, generation-checked).
+- [x] Decoded image textures are cached by path + mtime on the
+      preview tab; unchanged images are never re-decoded (decode
+      itself stays on the main thread — GTK-adjacent, and the cache
+      removes the repeated cost).
 
-`render()` parses the whole document with `pulldown-cmark` and
-inserts per event on the main thread, and decodes local images
-synchronously on every render.
+### P2 — Async file open / save (done)
 
-- [ ] Parse on a worker thread into an intermediate representation;
-      insert into the `GtkTextBuffer` on the main thread.
-- [ ] Cache decoded image textures; decode misses off the main thread.
-- Acceptance: editing a large Markdown file with a preview open keeps
-  typing responsive; re-renders do not re-decode unchanged images.
+- [x] Open via worker (`Job::Load`): the tab appears immediately and
+      is filled in when the read returns; external-change reloads
+      use the same path.
+- [x] Save is atomic (sibling temp file + rename in
+      `editor::save_file`) but deliberately stays synchronous: save
+      is embedded in quit/close flows that must complete before
+      proceeding, and a text-file write is sub-ms.
 
-### P2 — Async file open / save
+### P2 — Startup cost (done)
 
-`load_file` / `save_file` use blocking `std::fs::read_to_string` /
-`write` on the main thread.
+- [x] The eager `mgr.language()` loop in `install_language_specs`
+      is gone: `LanguageManager` loads a spec on first lookup, so
+      startup parses only the languages actually used (verified by
+      the strengthened `language_specs_load` test).
 
-- [ ] Load via `gio::File::load_contents_async` (or worker thread);
-      save via `replace_contents_async` (atomic, temp-file based).
-- Acceptance: opening/saving a large or slow file does not freeze the
-  UI; save is atomic (no partial file on crash).
+### P3 — Main-thread hygiene (done)
 
-### P2 — Startup cost
-
-Startup reads and parses all 169 bundled `.lang` files eagerly
-(the scheme-file/rescan half of this item is already gone with the
-system-theme migration: scheme generation was deleted, not
-optimized).
-
-- [ ] Load language specs lazily (only the language actually used).
-- Acceptance: startup time drops measurably; no eager parse of
-  unused languages.
-
-### P3 — Main-thread hygiene
-
-- [ ] `refresh_leaf()` rebuilds the whole tab bar on every buffer
-      change; rebuild only when dirty/active state actually changes.
-- [ ] Replace O(n) `byte_from_char`/`char_from_byte` scans with
-      single-pass conversions where used repeatedly
-      (`replace_one`, `select_next_occurrence`).
-- [ ] External-change reload inherits the async load from P2.
+- [x] `refresh_leaf()` skips the tab-bar rebuild when its signature
+      (active index + per-tab title/dirty) is unchanged.
+- [x] Single-pass `byte_range_from_chars` / `char_range_from_bytes`
+      replace the repeated O(n) endpoint rescans in `replace_one`
+      and `select_next_occurrence`.
+- [x] External-change reload uses the async `Job::Load` path.
 
 ## Done criteria
 
-All P0/P1 worker items: no `std::fs` blocking reads/writes or
-full-document scans on the main thread in interactive paths (except
-small config loads), and the 54 tests still passing. P2/P3 are
-still open work but not part of the strict done criteria.
+All P0/P1 items, with no `std::fs` blocking reads or full-document
+scans on the main thread in interactive paths (except small config
+loads and atomic saves), and the 56 tests still passing. Only
+incremental find highlighting remains.

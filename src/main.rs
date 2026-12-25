@@ -40,11 +40,8 @@ fn install_language_specs() {
     let dir_str = dir.to_string_lossy().into_owned();
     let mgr = sourceview5::LanguageManager::default();
     mgr.set_search_path(&[&dir_str]);
-    // Eagerly load every language so cross-language context refs
-    // (e.g. python3 -> python:, markdown -> html:) resolve.
-    for id in mgr.language_ids() {
-        let _ = mgr.language(&id);
-    }
+    // No eager load: LanguageManager loads a spec on first lookup,
+    // so startup parses only the languages actually used.
 }
 
 fn ensure_window(app: &gtk::Application) -> Rc<RefCell<app::App>> {
@@ -95,12 +92,16 @@ mod tests {
     fn language_specs_load() {
         super::install_language_specs();
         let m = sourceview5::LanguageManager::default();
+        // Lazy loading: first lookup of each id must resolve,
+        // including cross-referenced ones (python3, markdown).
         for id in [
             "markdown", "rust", "python3", "js", "sh", "html", "cpp", "c", "java", "go", "kotlin",
-            "sql", "xml", "c-sharp",
+            "sql", "xml", "c-sharp", "json", "yaml", "toml",
         ] {
-            eprintln!("lang {id}: {}", m.language(id).is_some());
+            assert!(
+                m.language(id).is_some(),
+                "language {id} must resolve lazily"
+            );
         }
-        assert!(m.language("markdown").is_some());
     }
 }
