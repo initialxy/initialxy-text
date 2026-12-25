@@ -39,6 +39,24 @@ large inputs is not finished, even if it works on small ones.
 
 ## Architecture constraints for worker work
 
+Decided design:
+
+- **One worker thread**, fed by a `Mutex<VecDeque<Job>>` + `Condvar`
+  queue (not `mpsc`): the main thread can replace a pending job of
+  the same kind (coalescing — only the latest survives), and the
+  worker sleeps on the condvar while idle. Queue bookkeeping is the
+  only shared mutable state; document data is never shared.
+- **Immutable snapshots via `Arc<str>`** (buffer text), plus owned
+  `Send` data (pattern, path). No `RwLock` "live buffer" — a
+  snapshot is stale by design, and the generation counter decides
+  whether a result is still applicable.
+- **No chunking, no priority queues.** Every job is short and
+  bounded by design (see `REQUIREMENTS.md` §1); a job that looks
+  long-running is redesigned away, not made interruptible.
+- **Cancellation = generation check** before starting a job and
+  again when applying its result on the main thread. Stale jobs are
+  discarded, never computed/applied.
+
 - `App` is `Rc<RefCell<App>>` behind `thread_local` storage and is
   `!Send`. GTK/GtkSourceView objects are main-thread-only. Workers
   therefore take **owned, `Send` snapshots** (`String`, pattern, path)
@@ -66,9 +84,10 @@ thread.
 
 ### W0 — Worker plumbing foundation
 
-- [ ] Minimal worker mechanism: spawn a thread, send owned jobs over a
-      channel, post results back to the main loop. Prefer one shared
-      worker / small pool over spawning a thread per keystroke.
+- [ ] `src/worker.rs`: one spawned thread + `Mutex<VecDeque<Job>>` /
+      `Condvar` queue, coalescing by job kind; results posted back
+      via `MainContext::invoke` through the existing `self_rc()`
+      weak-reference pattern.
 - [ ] Helper for "run `Fn(Snapshot) -> Result` off-thread, apply on
       main thread only if the generation is still current".
 - Acceptance: a trivial job round-trips through the worker and the
