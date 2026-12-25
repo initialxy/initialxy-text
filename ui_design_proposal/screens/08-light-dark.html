@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../assets/editor.css"><title>08 · Light vs dark</title></head>
+<body data-theme="dark"><div class="stage">
+<h1>08 — Light and dark: same layout, tokens from one TOML file</h1>
+<p class="note">Follows the system preference at startup; <kbd>Ctrl+K</kbd> <kbd>Ctrl+T</kbd> toggles. Preview and editor share the same palette so they never clash.</p>
+<div class="grid">
+<div class="window" data-theme="light" style="width:auto"><div class="titlebar"><span class="hint">main.py · light</span><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span></div>
+<div class="editor"><div class="gutter">1<br>2<br>3<br>4<br>5</div><div class="code"><span class="line"><span class="tok-kw">def</span> <span class="tok-fn">main</span>(args):</span>
+<span class="line current">    text = Path(args.file).read_text()</span>
+<span class="line">    <span class="tok-kw">return</span> len(text.splitlines())</span>
+<span class="line"></span>
+<span class="line"><span class="tok-com"># light theme</span></span></div></div></div>
+<div class="window" data-theme="dark" style="width:auto"><div class="titlebar"><span class="hint">main.py · dark</span><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span></div>
+<div class="editor"><div class="gutter">1<br>2<br>3<br>4<br>5</div><div class="code"><span class="line"><span class="tok-kw">def</span> <span class="tok-fn">main</span>(args):</span>
+<span class="line current">    text = Path(args.file).read_text()</span>
+<span class="line">    <span class="tok-kw">return</span> len(text.splitlines())</span>
+<span class="line"></span>
+<span class="line"><span class="tok-com"># dark theme</span></span></div></div></div>
+</div></div></body></html>

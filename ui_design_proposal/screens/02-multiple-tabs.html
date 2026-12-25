@@ -1,0 +1,20 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../assets/editor.css"><title>02 · Multiple tabs</title></head>
+<body data-theme="dark"><div class="stage">
+<h1>02 — Multiple tabs: thin tab bar, dirty dot, active tab underlined</h1>
+<p class="note">Navigation is hotkey-first: <kbd>Ctrl+Tab</kbd> / <kbd>Ctrl+Shift+Tab</kbd>, <kbd>Ctrl+1…9</kbd> jump. The × closes on hover; dirty tabs show a dot instead.</p>
+<div class="window"><div class="titlebar"><span class="hint">main.py — text</span><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span></div>
+<div class="tabbar">
+  <div class="tab active">main.py <span class="x">×</span></div>
+  <div class="tab">notes.md <span class="dirty"></span> <span class="x">×</span></div>
+  <div class="tab">query.sql <span class="x">×</span></div>
+  <div class="tab">deploy.sh <span class="x">×</span></div>
+</div>
+<div class="editor"><div class="gutter">1<br>2<br>3<br>4<br>5<br>6</div>
+<div class="code"><span class="line"><span class="tok-kw">import</span> argparse</span>
+<span class="line"><span class="tok-kw">from</span> pathlib <span class="tok-kw">import</span> Path</span>
+<span class="line"></span>
+<span class="line"><span class="tok-kw">def</span> <span class="tok-fn">main</span>(args):</span>
+<span class="line current">    text = Path(args.file).read_text()</span>
+<span class="line">    <span class="tok-kw">return</span> len(text.splitlines())</span></div></div></div>
+</div></body></html>

@@ -127,11 +127,14 @@ languages):
 
 Plus the requested extras: **HTML, SQL, XML**, and **Markdown** itself
 (headings, bold/italic, code spans/blocks, links highlighted in the
-source view). All 15 have GtkSourceView language specs installed
-(verified: `python.lang`, `javascript.lang`, `typescript.lang`,
-`java.lang`, `c.lang`, `cpp.lang`, `csharp.lang`, `go.lang`,
-`rust.lang`, `sh.lang` (Bash), `kotlin.lang`, `html.lang`, `sql.lang`,
-`xml.lang`, `markdown.lang`). Detection by file extension, shebang
+source view). 14 of 15 have GtkSourceView 5 language specs installed
+(verified in `libgedit-gtksourceview-300/language-specs/`:
+`python.lang`, `javascript.lang`, `java.lang`, `c.lang`, `cpp.lang`,
+`csharp.lang`, `go.lang`, `rust.lang`, `sh.lang` (Bash), `kotlin.lang`,
+`html.lang`, `sql.lang`, `xml.lang`, `markdown.lang`). **Exception:
+no `typescript.lang` in the v5 set** (the v4 set had one). TypeScript
+files fall back to the JavaScript spec — close enough for highlighting;
+revisit if it looks bad. Detection by file extension, shebang
 fallback, else plain text. (Kotlin and Bash were runners-up in the
 surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
@@ -257,10 +260,12 @@ Already present: `gtk4`, `rust`/`cargo`, `gcc`, `base-devel` assumed.
 No AUR packages needed. Please run:
 
 ```sh
-sudo pacman -S gtksourceview5
+sudo pacman -S gtksourceview5 libgedit-gtksourceview
 ```
 
-(`gtksourceview5` = GtkSourceView 5 for GTK4. No WebKit package is
+(`gtksourceview5` = GtkSourceView 5 for GTK4; `libgedit-gtksourceview`
+provides the language specs it highlights with — already installed on
+this machine. No WebKit package is
 needed — the preview is native. The already-installed `gtksourceview4`
 / `webkit2gtk-4.1` are the GTK3-era versions and are not used. No AUR
 packages are needed.)

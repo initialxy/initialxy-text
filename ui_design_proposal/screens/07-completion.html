@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="../assets/editor.css"><title>07 · Word completion</title></head>
+<body data-theme="dark"><div class="stage">
+<h1>07 — Word completion: candidates come only from the current file</h1>
+<p class="note">No language intelligence. <kbd>Ctrl+N</kbd> / <kbd>Ctrl+P</kbd> cycle, <kbd>Ctrl+Space</kbd> trigger, <kbd>Esc</kbd> dismiss. Min word length 3, case-sensitive.</p>
+<div class="window"><div class="titlebar"><span class="hint">main.py — text</span><span class="dot" style="background:#ff5f57"></span><span class="dot" style="background:#febc2e"></span><span class="dot" style="background:#28c840"></span></div>
+<div class="editor" style="position:relative"><div class="gutter">1<br>2<br>3<br>4<br>5<br>6</div>
+<div class="code"><span class="line">1  <span class="tok-kw">def</span> <span class="tok-fn">load_config</span>(path):</span>
+<span class="line">2      <span class="tok-kw">return</span> Path(path).read_text()</span>
+<span class="line">3</span>
+<span class="line">4  <span class="tok-kw">def</span> <span class="tok-fn">main</span>():</span>
+<span class="line current">5      config = loa</span>
+<span class="line">6      <span class="tok-kw">print</span>(config)</span></div>
+<div class="completion" style="top:118px;left:230px">
+  <div class="sel">load_config <span class="kind">word</span></div>
+  <div>load <span class="kind">word</span></div>
+  <div>local <span class="kind">word</span></div>
+</div></div></div></div></body></html>
