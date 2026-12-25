@@ -5,13 +5,11 @@
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP, no
 status bar. Follows the system GTK theme (no built-in themes, no
-light/dark toggle) and keeps the main thread free of secondary work
-via worker threads.
+light/dark toggle).
 
-See [REQUIREMENTS.md](REQUIREMENTS.md) for the full spec and hotkey
-table, [DESIGN_SPEC.md](DESIGN_SPEC.md) for the look-and-feel
-contract, [TODO.md](TODO.md) for planned work, and [AGENTS.md](AGENTS.md)
-for architecture and contributor notes.
+See [REQUIREMENTS.md](REQUIREMENTS.md) for the full spec, look-and-feel
+contract, and hotkey table, [TODO.md](TODO.md) for planned work, and
+[AGENTS.md](AGENTS.md) for architecture and contributor notes.
 
 ## Build
 
@@ -48,9 +46,9 @@ from the command palette: `Ctrl+Shift+P` →
 - `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor text)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
 
-Syntax highlighting for 15 languages (Python, JavaScript, TypeScript,
-Java, C, C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown,
-JSON, JSONL, YAML, and TOML. Language specs are bundled in
+Syntax highlighting for Python, JavaScript, TypeScript, Java, C,
+C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown, JSON,
+JSONL, YAML, and TOML. Language specs are bundled in
 `data/language-specs/` (Arch's `gtksourceview5` ships none) and
 extracted at startup; TypeScript files highlight as JavaScript.
 Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`

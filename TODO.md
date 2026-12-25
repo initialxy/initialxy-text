@@ -1,5 +1,13 @@
 # TODO — initialxy-text
 
+> **Current state:** everything except worker-thread offloading is
+> implemented — tabs/splits, find & replace, auto-fill, Markdown
+> preview, palette, JSON formatting, join/sort lines, set-language,
+> line wrap, system GTK theme, pre-commit hook, and GitHub Actions
+> CI. The only remaining work is the worker-offload program below.
+> See `REQUIREMENTS.md` for the spec and `AGENTS.md` for how to work
+> in this codebase.
+
 ## Goals
 
 Two goals, both standing — the second is **additional**, not a
@@ -46,152 +54,7 @@ large inputs is not finished, even if it works on small ones.
   --release` passing. Interactive changes verified with `wtype` +
   screenshots per AGENTS.md.
 
-## Major work item — System GTK theme (supersedes bespoke design)
-
-`ui_design_proposal/` is deleted. `DESIGN_SPEC.md` now requires
-system-level GTK theming like gedit: no custom colors, no TOML
-themes, no light/dark handling. Implementation (see
-`DESIGN_SPEC.md` §4):
-
-- [x] Remove `Theme`, TOML theme parsing, generated GtkSourceView
-      schemes (`scheme_xml` / `write_scheme` / `load_schemes`), the
-      `dark` flag, color-interpolating `apply_css`, and
-      `Ctrl+K Ctrl+T`; use the default GtkSourceView scheme.
-- [x] Strip color properties from preview tags and the ghost tag;
-      CSS keeps layout/typography only (theme variables if a color
-      is unavoidable).
-- [x] Verify under light and dark system GTK themes.
-
-## Next work items — editor features + commit hook
-
-### 1. Zoom: verify, don't re-implement
-
-Already present: `Ctrl+=` / `Ctrl++`, `Ctrl+-`, `Ctrl+0` in
-`handle_key` (`src/app.rs:1821`), `set_zoom` clamps 8–32 px and
-applies to editor (and preview at `zoom + 2`).
-
-- [x] Verify interactively: `Ctrl++` (Shift+=) zooms in, `Ctrl+-`
-      out, `Ctrl+0` resets, on the editor area at least.
-- [x] Fix palette shortcut labels if they misstate the keys
-      (currently `Ctrl+=`).
-
-### 2. JSON / JSONL / YAML / TOML syntax highlighting
-
-The `.lang` specs are already bundled (`json`, `yaml`, `toml` ids
-in `data/language-specs/`, wired in `src/lang_specs.rs`) — only the
-extension mapping is missing in `src/language.rs`.
-
-- [x] Map `json`/`jsonl` → `json`, `yaml`/`yml` → `yaml`,
-      `toml` → `toml` in `language_for_path`.
-- [x] Add `language.rs` tests for the new extensions (incl.
-      case-insensitivity and `.jsonl`).
-
-### 3. Explicitly set language
-
-No such command exists today; language is auto-detected on load
-(`EditorTab::detect_language`).
-
-- [x] Palette picker listing the supported languages (incl. the
-      new ones from item 2); choosing one sets the focused editor's
-      buffer language immediately.
-- [x] Explicit choice overrides auto-detection for that tab and
-      survives subsequent edits (detection only runs on load).
-      Not persisted to disk.
-- [x] Hotkey decision: palette-only initially; consider the VS Code
-      chord `Ctrl+K M`.
-
-### 4. JSON auto-format (JSON only)
-
-No formatter exists. Use `serde_json` (adds only that crate; `serde`
-is already a dependency).
-
-- [x] Palette command (proposed hotkey `Shift+Alt+F`, VS Code's):
-      parse the whole document and pretty-print with 2-space indent.
-- [x] `.jsonl`: format each non-empty line independently.
-- [x] Gate on language being `json`/`jsonl` (detected or explicitly
-      set). Invalid JSON: leave the buffer untouched, no crash.
-- [x] Single undo action; mark dirty on change.
-
-### 5. Join lines
-
-New edit command, VS Code-like:
-
-- [x] For every line touched by the selection: trim each line, then
-      join with a single space into one line, preserving the first
-      line's leading indentation.
-- [x] No selection: join the current line with the next line.
-- [x] Single undo action; mark dirty. Palette command + proposed
-      hotkey `Ctrl+J`.
-
-### 6. Sort lines (ascending and descending)
-
-Two separate commands, VS Code-like:
-
-- [x] `Sort Lines Ascending` and `Sort Lines Descending`: sort the
-      lines touched by the selection lexicographically (full line
-      text, stable sort). No selection: no-op (decision to confirm).
-- [x] Single undo action; mark dirty. Palette commands; hotkeys
-      optional (VS Code has none by default).
-
-### 7. Commit hook: rustfmt + Clippy + tests
-
-Rust has both: **rustfmt** (auto-formatter, `cargo fmt`) and
-**Clippy** (linter, `cargo clippy`) — both installed here
-(rustfmt 1.11.0, clippy 0.1.100). Implemented: `.githooks/pre-commit`
-plus a GitHub Actions workflow (`.github/workflows/ci.yml`, Arch
-container) running the same checks with `--release` tests.
-
-- [x] Versioned `.githooks/pre-commit` running, in order:
-      `cargo fmt --all -- --check`,
-      `cargo clippy --all-targets -- -D warnings` (matches the
-      warning-free invariant), `xvfb-run -a cargo test` (debug for
-      hook speed; `--release` run stays manual per AGENTS.md).
-- [x] `chmod +x .githooks/pre-commit`; document one-time setup
-      `git config core.hooksPath .githooks` in `AGENTS.md`.
-- [x] Hook fails the commit on any check failure; no auto-fix
-      inside the hook (use `--check`, fix locally).
-
-### 8. Line wrap by default, configurable, toggleable
-
-Currently `EditorTab::new` sets `WrapMode::None` (horizontal scroll
-only, `src/editor.rs`); `EditorSettings` has only `ruler` and
-`completion_min_length`.
-
-- [x] Default to wrapping long lines (`WrapMode::WordChar`).
-- [x] Configurable via `[editor] wrap = true/false` (default `true`)
-      in the config file, applied on load and on config reload.
-- [x] Palette command "View: Toggle Line Wrap" (proposed hotkey
-      `Alt+Z`, VS Code's) switching between wrap and horizontal
-      scroll for all open editors immediately; horizontal scrollbar
-      only needed in the unwrapped state.
-
-### 9. BUG: blank editor after moving a tab into a split pane
-
-Repro (clean tabs):
-
-1. Open two tabs in one pane (`Ctrl+N` twice).
-2. `Ctrl+Shift+→` — move the active tab into a new right split.
-3. Either `Ctrl+W` (close the moved tab) or `Ctrl+Shift+←`
-   (move it back) — the editor area becomes completely blank.
-4. After `Ctrl+W`, `Ctrl+O` shows the empty-tree hint
-   ("Ctrl+O to open a file") as if no tabs remained.
-
-Expected: closing the moved tab leaves the other tab visible;
-moving it back restores a single pane with both tabs.
-
-Suspected area (not yet diagnosed): `move_tab` /
-`remove_tab_entry` / `rebuild_root` / `add_tab_to_leaf`
-(`src/app.rs`) — ordering around `unparent()` + `rebuild_root()` +
-`refresh_leaf()`, and closed-tab widgets never being removed from
-the old `GtkStack`. Existing `move_tab_*` tests assert tree state
-only, not widget mapping, so they miss this.
-
-- [x] Reproduce, find the root cause, fix it.
-- [x] Add regression tests asserting the remaining leaf's stack
-      visible child and tree leaf count after move-then-close and
-      move-then-move-back.
-
-## Baseline (audit, 2025-12-25)
+## Baseline
 
 No secondary process is offloaded today: no `std::thread::spawn`,
 `rayon`, `tokio`, or `gio::Task` anywhere in `src/`. Only main-loop
@@ -212,7 +75,7 @@ thread.
   main loop without touching GTK objects off-thread; stale generations
   are dropped.
 
-### P0 — Quick Open file indexing (`src/app.rs:1385`, `1974`)
+### P0 — Quick Open file indexing
 
 Currently `refresh_palette()` re-walks the whole cwd with `WalkDir`,
 stats every file, and sorts all results on **every keystroke** in the
@@ -225,7 +88,7 @@ palette (and on `Ctrl+P`).
 - Acceptance: typing in Quick Open never blocks on directory walking;
   opening `Ctrl+P` in a tree containing `target/` stays responsive.
 
-### P0 — Find / replace (`src/app.rs:1105`, `1200`, `1303`)
+### P0 — Find / replace
 
 Currently `refresh_find()` runs per keystroke in both find and
 replace entries: regex compile + full-document copy + whole-buffer
@@ -241,7 +104,7 @@ scan, plus an O(n) `char_from_byte()` scan per match.
 - Acceptance: find in a large file (e.g. 1 MB+) does not freeze
   typing; a pathological regex cannot hang the UI thread.
 
-### P1 — Auto-fill word index (`src/editor.rs:172`, `228`)
+### P1 — Auto-fill word index
 
 `maybe_suggest()` copies the whole buffer and rebuilds a full word
 frequency `HashMap` from scratch on every 300 ms debounce fire.
@@ -252,11 +115,11 @@ frequency `HashMap` from scratch on every 300 ms debounce fire.
 - Acceptance: ghost suggestion cost is independent of re-scanning the
   whole document per suggestion.
 
-### P1 — Markdown preview (`src/preview.rs:86`, `src/app.rs:1038`)
+### P1 — Markdown preview
 
-`render()` parses the whole document with `pulldown-cmark` and inserts
-per event on the main thread, and decodes local images synchronously
-on every render.
+`render()` parses the whole document with `pulldown-cmark` and
+inserts per event on the main thread, and decodes local images
+synchronously on every render.
 
 - [ ] Parse on a worker thread into an intermediate representation;
       insert into the `GtkTextBuffer` on the main thread.
@@ -264,7 +127,7 @@ on every render.
 - Acceptance: editing a large Markdown file with a preview open keeps
   typing responsive; re-renders do not re-decode unchanged images.
 
-### P2 — Async file open / save (`src/editor.rs:242`, `250`)
+### P2 — Async file open / save
 
 `load_file` / `save_file` use blocking `std::fs::read_to_string` /
 `write` on the main thread.
@@ -274,33 +137,29 @@ on every render.
 - Acceptance: opening/saving a large or slow file does not freeze the
   UI; save is atomic (no partial file on crash).
 
-### P2 — Startup cost (`src/main.rs:23`, `src/app.rs:358`)
+### P2 — Startup cost
 
-Startup reads and parses all ~170 bundled `.lang` files eagerly, and
-`load_schemes()` rewrites both scheme XML files + `force_rescan()`s
-twice.
+Startup reads and parses all 169 bundled `.lang` files eagerly
+(the scheme-file/rescan half of this item is already gone with the
+system-theme migration: scheme generation was deleted, not
+optimized).
 
 - [ ] Load language specs lazily (only the language actually used).
-  (The scheme-file/rescan part is folded into the system-theme
-  migration above: scheme generation is deleted, not optimized.)
 - Acceptance: startup time drops measurably; no eager parse of
   unused languages.
 
 ### P3 — Main-thread hygiene
 
-- [ ] `refresh_leaf()` (`src/app.rs:501`) rebuilds the whole tab bar
-      on every buffer change; rebuild only when dirty/active state
-      actually changes.
-- [ ] Replace O(n) `byte_from_char`/`char_from_byte` scans
-      (`src/app.rs:1990`) with single-pass conversions where used
-      repeatedly (`replace_one`, `select_next_occurrence`).
-- [ ] External-change reload (`src/app.rs:1061`) inherits the async
-      load from P2.
+- [ ] `refresh_leaf()` rebuilds the whole tab bar on every buffer
+      change; rebuild only when dirty/active state actually changes.
+- [ ] Replace O(n) `byte_from_char`/`char_from_byte` scans with
+      single-pass conversions where used repeatedly
+      (`replace_one`, `select_next_occurrence`).
+- [ ] External-change reload inherits the async load from P2.
 
-## Done criteria for this TODO
+## Done criteria
 
-System-theme migration, all feature items, and the commit hook
-checked, plus all P0/P1 worker items: no `std::fs` blocking
-reads/writes or full-document scans on the main thread in
-interactive paths (except small config loads), and the 38+ tests
-still passing.
+All P0/P1 worker items: no `std::fs` blocking reads/writes or
+full-document scans on the main thread in interactive paths (except
+small config loads), and the 49 tests still passing. P2/P3 are
+still open work but not part of the strict done criteria.

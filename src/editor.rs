@@ -36,7 +36,7 @@ impl EditorTab {
     pub fn new(cfg: &Config, scheme: Option<&sourceview5::StyleScheme>) -> Self {
         let buffer = sourceview5::Buffer::new(None);
         // Ghost suggestion: italic only — colors come from the system
-        // GTK theme (DESIGN_SPEC.md).
+        // GTK theme (REQUIREMENTS.md §3).
         let ghost_tag = buffer
             .create_tag(Some("ghost"), &[("style", &pango::Style::Italic)])
             .unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));

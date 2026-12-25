@@ -497,7 +497,7 @@ impl App {
 
     fn apply_css(&self) {
         // Layout/typography only; colors come from the system GTK theme
-        // (DESIGN_SPEC.md). Only the editor font size is interpolated
+        // (REQUIREMENTS.md §3). Only the editor font size is interpolated
         // (zoom); every color below is a GTK theme variable.
         let css = format!(
             r#"

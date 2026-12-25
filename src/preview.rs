@@ -65,7 +65,7 @@ impl PreviewTab {
 }
 
 // Tags carry weight/size/family/underline only; colors come from the
-// system GTK theme (DESIGN_SPEC.md). body first: tags added later have
+// system GTK theme (REQUIREMENTS.md §3). body first: tags added later have
 // higher priority, so headings and inline styles must come after it.
 fn make_tags(buffer: &gtk::TextBuffer) -> HashMap<String, gtk::TextTag> {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {

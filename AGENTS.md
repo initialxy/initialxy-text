@@ -9,13 +9,13 @@ to worker threads without adding weight (see `TODO.md`).
 
 ## Current state
 
-M1–M5 implemented; 49 tests passing, zero compiler warnings. The
-system-theme migration and editor features (`TODO.md` items 1–6,
-8, 9) are implemented, as is the pre-commit hook (`TODO.md` item 7)
-and GitHub Actions CI (`.github/workflows/ci.yml`); worker offloading
-is specified in `TODO.md` and not yet implemented. Recent fix history (palette
-crash, ghost cursor jump, find-bar rebuild, native dialogs, bundled
-language specs) is in `git log`.
+Implemented and working: tabs/splits, find & replace, auto-fill,
+Markdown preview, palette, JSON formatting, join/sort lines,
+set-language, line wrap, system GTK theme, pre-commit hook, and
+GitHub Actions CI. 49 tests passing, zero compiler warnings. The
+only remaining planned work is worker-thread offloading (`TODO.md`);
+everything else runs synchronously on the main thread today. Fix
+history is in `git log`.
 
 ## Build / test
 
@@ -48,7 +48,7 @@ key handling all live in `src/app.rs` (`App` behind
 `Rc<RefCell<App>>`); `src/main.rs` is the entry point and installs
 language specs; `src/config.rs` owns TOML editor settings only
 (no themes — the app follows the system GTK theme per
-`DESIGN_SPEC.md`); `src/editor.rs` is one
+`REQUIREMENTS.md` §3); `src/editor.rs` is one
 `GtkSourceView` buffer/view plus ghost auto-fill; `src/preview.rs`
 is the native Markdown preview; `src/find.rs` is regex scanning and
 `$n` expansion; `src/language.rs` maps extensions/shebangs to
@@ -116,9 +116,8 @@ language ids; `src/lang_specs.rs` is generated from
 
 ## Documentation map
 
-- `REQUIREMENTS.md` — functional spec, hotkey table, decisions.
-- `DESIGN_SPEC.md` — look-and-feel contract: system GTK theme only,
-  no app-level theming (the bespoke `ui_design_proposal/` was deleted).
+- `REQUIREMENTS.md` — functional spec, look-and-feel contract
+  (system GTK theme only), hotkey table, decisions.
 - `README.md` — user-facing summary.
-- `TODO.md` — both goals, system-theme migration, worker-offload
-  (W0–P3), new features, and the commit hook.
+- `TODO.md` — current state + the remaining worker-offload work
+  (W0–P3) only; completed work is not tracked here.
