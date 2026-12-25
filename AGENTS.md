@@ -3,14 +3,19 @@
 Light, fast, minimal plain-text editor for Arch Linux. Rust + GTK4 +
 GtkSourceView 5. Hotkeys + command palette only: no menus, sidebar,
 status bar, LSP, or extensions. Single machine, no packaging goals.
+Second, additional goal: the editing experience must be as snappy as
+possible — never block the main thread on secondary work; offload it
+to worker threads without adding weight (see `TODO.md`).
 
 ## Current state
 
-All requirements implemented (M1–M5) plus a design pass against
-`ui_design_proposal/` per `DESIGN_SPEC.md`. 38 tests passing,
-zero compiler warnings. Recent fix history (palette crash, ghost
-cursor jump, find-bar rebuild, native dialogs, bundled language
-specs) is in `git log`.
+M1–M5 implemented; 38 tests passing, zero compiler warnings. The
+code still contains the superseded TOML light/dark theming and
+synchronous main-thread secondary work — the system-theme
+migration, worker offloading, and new features are specified in
+`TODO.md` and not yet implemented. Recent fix history (palette
+crash, ghost cursor jump, find-bar rebuild, native dialogs, bundled
+language specs) is in `git log`.
 
 ## Build / test
 
@@ -33,7 +38,8 @@ grimshot save output                # screenshot; crop by swaymsg rect
 Kill with `pkill -x initialxy-text` (never `pkill -f` — it matches
 its own shell). The app id is `org.initialxy.Text`; config is
 `~/.config/initialxy-text/initialxy-text.toml`; generated style
-schemes go to `~/.config/initialxy-text/schemes/`; bundled language
+schemes go to `~/.config/initialxy-text/schemes/` (until the
+system-theme migration removes them); bundled language
 specs are extracted to `~/.cache/initialxy-text/language-specs/`.
 
 ## Architecture
@@ -41,8 +47,10 @@ specs are extracted to `~/.cache/initialxy-text/language-specs/`.
 Single crate. The pane tree, tab stacks, palette, find bar, and
 key handling all live in `src/app.rs` (`App` behind
 `Rc<RefCell<App>>`); `src/main.rs` is the entry point and installs
-language specs; `src/config.rs` owns TOML themes and
-GtkSourceView scheme generation; `src/editor.rs` is one
+language specs; `src/config.rs` currently owns TOML themes and
+GtkSourceView scheme generation (both being removed per
+`DESIGN_SPEC.md` — config becomes editor settings only);
+`src/editor.rs` is one
 `GtkSourceView` buffer/view plus ghost auto-fill; `src/preview.rs`
 is the native Markdown preview; `src/find.rs` is regex scanning and
 `$n` expansion; `src/language.rs` maps extensions/shebangs to
@@ -82,7 +90,9 @@ language ids; `src/lang_specs.rs` is generated from
   `js` — GtkSourceView 5 dropped cross-language define-regex refs.
 - **Scheme colors are hex only** (`#rrggbbaa` for alpha);
   GtkSourceView rejects `rgba()` in scheme attributes. Scheme
-  styles must use hierarchical `def:*` ids.
+  styles must use hierarchical `def:*` ids. (Current-code invariant
+  only: the system-theme migration deletes scheme generation and
+  uses GtkSourceView's default scheme.)
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
   Do not hand-roll dialog windows.
 - **Ghost suggestions** insert real text with a tag and move the
@@ -98,12 +108,15 @@ language ids; `src/lang_specs.rs` is generated from
 - `cargo build --release` must stay warning-free.
 - Interactive changes should be verified with `wtype` + screenshots
   (crop using the window rect from `swaymsg -t get_tree`).
+- A versioned pre-commit hook (rustfmt `--check`, Clippy
+  `-D warnings`, tests) is planned — see `TODO.md` item 7; not yet
+  installed.
 
 ## Documentation map
 
 - `REQUIREMENTS.md` — functional spec, hotkey table, decisions.
-- `DESIGN_SPEC.md` — look-and-feel contract (tokens, scales,
-  per-component rules); implementation status in §6–§7.
-- `ui_design_proposal/` — original HTML/CSS mockups (intent);
-  divergences are noted in its README.
+- `DESIGN_SPEC.md` — look-and-feel contract: system GTK theme only,
+  no app-level theming (the bespoke `ui_design_proposal/` was deleted).
 - `README.md` — user-facing summary.
+- `TODO.md` — both goals, system-theme migration, worker-offload
+  (W0–P3), new features, and the commit hook.

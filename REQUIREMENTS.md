@@ -3,9 +3,13 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
 
-Status: **implemented** — M1–M5 complete, plus a design pass against
-`ui_design_proposal/` (see `DESIGN_SPEC.md`). 38 tests passing.
-Git initialized on `main`, no remote.
+Status: **M1–M5 implemented** (38 tests passing). The bespoke design
+pass (`ui_design_proposal/`, deleted) is superseded: the look-and-feel
+requirement is now system-level GTK theming only (see `DESIGN_SPEC.md`).
+The migration to that design, worker-thread offloading, and the new
+features in `TODO.md` are specified but **not yet implemented** — the
+code still contains the old TOML light/dark theming and synchronous
+main-thread work. Git initialized on `main`, no remote.
 
 ## 1. Goals / non-goals
 
@@ -15,7 +19,15 @@ Goals:
 - Syntax highlighting for a fixed, small language set. Word-based
   completion only. No language servers, no indexing, no navigation.
 - Regex find & replace (default on), VS Code-style `$1` replacement.
-- Config-file theming (light + dark), no theme UI.
+- **Snappy: the GTK main thread must never block user interaction.**
+  Secondary work (search, indexing, parsing, file walking, I/O) is
+  offloaded to worker threads on owned snapshots — with `std::thread`
+  + channels only, no async runtimes or persistent indexes (see
+  `TODO.md`).
+- **System-level GTK theming only, like gedit**: default colors and
+  light/dark appearance come from the system GTK theme. No app-level
+  theming, no TOML theme keys, no light/dark toggle (see
+  `DESIGN_SPEC.md`).
 - Hotkeys + command palette only. No menu bar, no sidebar, no status bar.
 
 Non-goals (explicitly out of scope):
@@ -23,6 +35,8 @@ Non-goals (explicitly out of scope):
 - Project/workspace explorer, file tree, terminal, debugger, git UI.
 - Extensions/plugins, multi-user, cross-platform, packaging for others.
 - Collaborative editing, cloud sync.
+- App-level themes / light-dark mode; persistent indexes, daemons,
+  or async runtimes (worker offloading stays `std::thread`-only).
 
 ## 2. Proposed tech stack
 
@@ -33,8 +47,8 @@ Non-goals (explicitly out of scope):
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and extracted at startup (§5). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§5). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
-| Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited. See §3. |
-| Misc | `walkdir` (quick-open), `dirs` | File walking for Ctrl+P; config paths. |
+| Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §3. |
+| Misc | `walkdir` (quick-open), `dirs`, `serde_json` (planned, JSON format) | File walking for Ctrl+P; config paths; JSON pretty-printing. |
 
 Rejected alternatives:
 - **Electron / Tauri+web UI**: heavier, slower startup, wrong direction.
@@ -53,58 +67,42 @@ Architecture (single crate; the pane tree, tab stacks, palette, and
 key handling live in `app.rs` rather than separate modules):
 ```
 main.rs            GTK app entry, window, language-spec extraction
-config.rs          TOML load, theme → GtkSourceStyleScheme + preview tag colors
+config.rs          TOML load, editor settings only (theme/scheme
+                   generation being removed — see §3, TODO.md)
 editor.rs          one GtkSourceView buffer/view, language detection, auto-fill (ghost)
 app.rs             pane tree (GtkPaned), tab stacks, palette, quick open,
-                   find bar, hotkeys (§7), dialogs, theme application
+                   find bar, hotkeys (§7), dialogs (theme application
+                   being removed — see §3)
 find.rs            find/replace regex scanning, $n expansion
 language.rs        extension/shebang → GtkSourceView language id
 preview.rs         pulldown-cmark events → GtkTextBuffer tags (native preview tab)
 lang_specs.rs      generated: embedded language specs (see data/language-specs/)
 ```
 
-## 3. Theming (feature 1)
+## 3. System theme (was: theming)
 
-- One TOML file: `~/.config/initialxy-text/initialxy-text.toml`. No UI. Reloaded on startup
-  (and automatically when the config file itself is saved from an
-  editor tab); `Ctrl+K` `Ctrl+T` toggles light/dark at runtime (and
-  follows the system dark-mode preference at startup via GTK4
-  `Settings`).
+**Target requirement** (see `DESIGN_SPEC.md`): the editor follows the
+system-level GTK theme as much as possible, like gedit. There are no
+app-level themes: no TOML `[theme.*]` keys, no generated
+`GtkSourceStyleScheme`, no light/dark toggle, no `dark` flag. Colors,
+borders, radii, and light/dark appearance come from the GTK theme;
+the editor uses GtkSourceView's default style scheme. The current
+code still implements the old TOML light/dark theming — removing it
+is a tracked migration (`TODO.md`, "System GTK theme").
+
+- One TOML file: `~/.config/initialxy-text/initialxy-text.toml`. No UI.
+  Reloaded on startup (and automatically when the config file itself
+  is saved from an editor tab). Missing/invalid file: fall back to
+  defaults, warn, don't crash.
 - **Open the config file**: command palette → "Preferences: Open
   Config File" opens `~/.config/initialxy-text/initialxy-text.toml` in a new editor tab
   (creating it from the bundled defaults if it doesn't exist yet).
   No dedicated hotkey — the palette is the entry point, as in VS Code.
-- Editor settings live in an `[editor]` table (see right-margin ruler
-  below); theme settings in `[theme.light]` / `[theme.dark]`.
-- Per-theme keys: `background`, `foreground`, `caret`, `selection`,
-  `current_line`, `gutter_background`, `gutter_foreground`, `muted`, `tab_bar`,
-  `tab_active`, `tab_inactive`, `border`, `accent`, `dirty`, `card`,
-  `input`, `hover`, `link`, plus syntax roles: `keyword`, `string`,
-  `comment`, `number`, `type`, `function`, `operator`, `preprocessor`,
-  `error`, `tag`, `attribute`, `markup_heading`, `markup_bold`,
-  `markup_italic`.
-- Implementation: generate a `GtkSourceStyleScheme` (XML) from the TOML
-  at startup and apply it to every buffer; preview text tags use the same
-  values so preview matches the editor. Fallback: bundled
-  defaults if the file is missing/invalid (warn, don't crash).
+- The config holds **editor settings only**, in an `[editor]` table
+  (see right-margin ruler below). No theme keys.
 
 Example:
 ```toml
-[theme.light]
-background = "#ffffff"
-foreground = "#1f2328"
-keyword = "#d73a49"
-string = "#032f62"
-comment = "#6a737d"   # italic
-# ... etc
-
-[theme.dark]
-background = "#0d1117"
-foreground = "#e6edf3"
-keyword = "#ff7b72"
-string = "#a5d6ff"
-comment = "#8b949e"
-
 [editor]
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
@@ -115,7 +113,7 @@ column (default **120**), drawn by GtkSourceView's right margin —
 visual only: no wrapping, no error highlighting, no enforcement.
 Changing `ruler` and saving the config file applies immediately to
 all open editors. The guide is drawn by GtkSourceView's right
-margin, colored with the theme's `muted`.
+margin, in the system theme's colors.
 
 ## 4. Tabs & split panes (feature 2)
 
@@ -164,7 +162,9 @@ languages):
 
 Plus the requested extras: **HTML, SQL, XML**, and **Markdown** itself
 (headings, bold/italic, code spans/blocks, links highlighted in the
-source view). **Language definitions are bundled**: Arch's
+source view). **Planned** (specs already bundled, extension mapping
+pending — `TODO.md` item 2): **JSON, JSONL** (highlights as JSON),
+**YAML**, and **TOML** — 18 languages in total. **Language definitions are bundled**: Arch's
 `gtksourceview5` package ships no `.lang` files at all, so the 169
 upstream specs (LGPL) live in `data/language-specs/`, are embedded
 via `src/lang_specs.rs`, and are extracted to the cache dir at
@@ -180,7 +180,8 @@ surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
 
 Auto-fill — word-based only, no language knowledge, VS Code-style
-inline ghost suggestion:
+inline ghost suggestion. (Planned: the word index moves off the main
+thread or becomes incremental — see `TODO.md` P1.)
 - **Debounced auto-trigger**: after each typed character, wait
   300 ms of no typing, then attempt a suggestion. Only on insertion
   keystrokes and only when the cursor sits at the end of a word
@@ -214,8 +215,10 @@ inline ghost suggestion:
   re-render, debounced 300 ms while typing (also on save).
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
   emits events that we translate into a `GtkTextBuffer` with text tags.
-  This is a styled, proportional-font rendering (like VS Code's
-  preview), **not** a monospace text dump: scaled/bold headings,
+  Tags carry weight/size/family only; colors come from the system
+  theme (`DESIGN_SPEC.md`). This is a styled, proportional-font
+  rendering (like VS Code's preview), **not** a monospace text dump:
+  scaled/bold headings,
   bold/italic/strikethrough, indented/bulleted/numbered/task lists,
   blockquote indent, horizontal rules, and clickable links (open in
   the default browser). Only code spans/blocks and tables use
@@ -267,11 +270,15 @@ toggles the command palette (opens, or closes if already open).
 | Select next occurrence | `Ctrl+D` |
 | Auto-fill accept / dismiss | `Tab` / `Esc` (ghost suggestion, 300 ms debounce after typing) |
 | Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
-| Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
+| Set language (planned) | palette only initially; `Ctrl+K` `M` under consideration |
+| Format JSON document (planned) | `Shift+Alt+F` (proposed) |
+| Join lines (planned) | `Ctrl+J` (proposed) |
+| Sort lines ascending / descending (planned) | palette only initially |
+| Zoom font in / out / reset | `Ctrl+=` (also `Ctrl++`) / `Ctrl+-` / `Ctrl+0` |
+| (removed) Toggle light/dark | — system GTK theme only; no toggle (`TODO.md`) |
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | palette → "Preferences: Open Config File" (no hotkey) |
 | Quick open file | `Ctrl+P` |
-| Zoom font in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Fullscreen | `F11` |
 
 Quick open searches the current directory recursively (hidden
@@ -294,7 +301,8 @@ accepted limitation: find/replace here is intentionally not advanced.
   Plain-text mode when toggled off. (The replacement string always
   uses `$n` expansion in both modes.) Invalid regex: bar shows the error,
   no crash, last valid pattern retained for highlighting.
-- Search scans the whole buffer with the `regex` crate. Matches
+- Search scans the whole buffer with the `regex` crate (planned:
+  scan off the main thread — see `TODO.md` P0). Matches
   highlighted, current match scrolled
   into view, count shown (`3/42`). `Enter`/`Shift+Enter` walk matches.
 - Replacement expansion, VS Code-style: `$1`–`$9`, `${1}`, `$0` (whole
@@ -330,6 +338,20 @@ accepted limitation: find/replace here is intentionally not advanced.
     Editing) (§4).
 11. **Design defaults**: tab overflow scrolls horizontally; preview
     H2 weight 700; no "find in selection" scope (DESIGN.md).
+12. **System theme supersedes app theming** (2026-12-25): no TOML
+    themes, no generated schemes, no light/dark toggle; follow the
+    system GTK theme like gedit (`DESIGN_SPEC.md`). The bespoke
+    `ui_design_proposal/` was deleted; its tokens are gone.
+13. **Snappy is an additional goal** (2026-12-25): the main thread
+    must never block on secondary work; offload with `std::thread`
+    only — lightweight goal unchanged (`TODO.md`).
+14. **New features** (2026-12-25): JSON/JSONL/YAML/TOML
+    highlighting, explicit set-language, JSON formatting, join
+    lines, sort lines asc/desc — all in `TODO.md`, not yet
+    implemented. Zoom (`Ctrl+=`/`+`, `Ctrl+-`, `Ctrl+0`) already
+    exists; verification only.
+15. **Commit hook** (2026-12-25): rustfmt + Clippy + tests via a
+    versioned pre-commit hook (`TODO.md` item 7).
 
 ## 10. Dependencies
 
@@ -351,9 +373,11 @@ packages that happen to be installed; they are not used.)
 4. **M4 — Markdown preview**: native GtkTextView tab, live render. ✓
 5. **M5 — polish**: zoom, fullscreen, go-to-line, config validation,
    README with install/usage. ✓
-6. **Design pass**: look-and-feel implemented against
-   `ui_design_proposal/` per `DESIGN_SPEC.md` (tokens, `def:*` scheme,
-   tab bar, palette, find bar, native dialogs). ✓
+6. **Design pass** (superseded): look-and-feel implemented against
+   the since-deleted `ui_design_proposal/`; replaced by the
+   system-theme requirement in `DESIGN_SPEC.md`.
+7. **Planned**: system-theme migration, worker offloading (W0–P3),
+   and the new features + commit hook in `TODO.md`.
 
 Tests: 38 headless tests (`xvfb-run -a cargo test`), plus interactive
 Wayland verification with `wtype` + `grimshot`. See `AGENTS.md`.
