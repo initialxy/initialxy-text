@@ -31,7 +31,7 @@ Non-goals (explicitly out of scope):
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11, already installed. No Electron/CEF. |
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, indent, regex search, and word completion for free. Ships language definitions for *every* required language (§5). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
-| Find/replace regex | **`fancy-regex`** crate | Supports lookaround + backreferences (VS Code-like power, unlike the linear `regex` crate). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
+| Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/text/text.toml` | One file, hand-edited. See §3. |
 | Misc | `walkdir` (quick-open), `dirs` | File walking for Ctrl+P; config paths. |
 
@@ -55,7 +55,7 @@ config.rs          TOML load, theme → GtkSourceStyleScheme + CSS generation
 editor.rs          one GtkSourceView buffer/view, language detection, completion
 pane.rs            split tree (GtkPaned nodes) + tab stacks (leaves)
 tabs.rs            Tab enum: Editor(path) | MarkdownPreview(path)
-find.rs            find/replace bar, fancy-regex scanning, $n expansion
+find.rs            find/replace bar, regex scanning, $n expansion
 palette.rs         Ctrl+Shift+P command palette, Ctrl+P quick open
 preview.rs         pulldown-cmark events → GtkTextBuffer tags (native preview tab)
 keymap.rs          hotkey table (§7), single place to change bindings
@@ -152,14 +152,18 @@ Completion — word-based only, no language knowledge:
   pane with the split hotkeys. Source and preview stay in sync: live
   re-render, debounced 300 ms while typing (also on save).
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
-  emits events that we translate into a `GtkTextBuffer` with text tags:
-  scaled headings, bold/italic/strikethrough, monospace code spans and
-  blocks, indented/bulleted/numbered/task lists, blockquote indent,
-  horizontal rules, and clickable links (open in the default browser).
-  Tables render as aligned monospace columns; images render as a
+  emits events that we translate into a `GtkTextBuffer` with text tags.
+  This is a styled, proportional-font rendering (like VS Code's
+  preview), **not** a monospace text dump: scaled/bold headings,
+  bold/italic/strikethrough, indented/bulleted/numbered/task lists,
+  blockquote indent, horizontal rules, and clickable links (open in
+  the default browser). Only code spans/blocks and tables use
+  monospace (tables as aligned columns). Images render as a
   placeholder (`[image: alt text]`) in v1. Selection and copy work in
   the preview; it is read-only otherwise. Cost: one more `GtkTextView`
   in the same process — no browser engine, no extra process.
+- **Only Markdown gets a preview.** HTML files are edited as source
+  with syntax highlighting only — no HTML preview.
 - Preview is not editable; `Ctrl+W` closes it, source buffer untouched.
 
 ## 7. Minimal UI & hotkeys (feature 5)
@@ -208,21 +212,19 @@ regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.
 
 ## 8. Find & replace (feature 6)
 
-Why `fancy-regex` and not the `regex` crate: both support capturing
-groups (`(...)`), named groups (`(?P<name>...)`), alternation, and
- character classes — grouping is identical, and `$1` expansion is our
- own code either way. The `regex` crate additionally guarantees linear
- time (no backtracking), but cannot express **lookaround** (`(?=...)`,
- `(?!...)`, `(?<=...)`) or **backreferences** (`\1`) — both common in
- VS Code find/replace. `fancy-regex` adds those (at the cost of
- backtracking, so pathological patterns can be slow). Chosen for
- VS Code parity; patterns run against local files only.
+Regex engine: the **`regex`** crate. It supports capturing groups
+(`(...)`), named groups (`(?P<name>...`), alternation, and character
+classes, and guarantees linear time (no backtracking, so no
+pathological slowdowns). It does **not** support lookaround
+(`(?=...)`, `(?!...)`, `(?<=...)`) or backreferences (`\1`) — an
+accepted limitation: find/replace here is intentionally not advanced.
+`$1` expansion is our own code either way.
 
 - Regex **on by default** in both find and replace, toggleable (above).
   Plain-text mode when toggled off. Invalid regex: bar shows the error,
   no crash, last valid pattern retained for highlighting.
-- Search scans the whole buffer with `fancy-regex` (lookaround and
-  backreferences supported). Matches highlighted, current match scrolled
+- Search scans the whole buffer with the `regex` crate. Matches
+  highlighted, current match scrolled
   into view, count shown (`3/42`). `Enter`/`Shift+Enter` walk matches.
 - Replacement expansion, VS Code-style: `$1`–`$9`, `${1}`, `$0` (whole
   match), named groups `$name` / `${name}`, `$$` = literal `$`.
@@ -236,8 +238,8 @@ groups (`(...)`), named groups (`(?P<name>...)`), alternation, and
 
 1. **Languages**: PHP dropped; Bash and Kotlin added (§5). 11
    programming languages + HTML, SQL, XML, Markdown.
-2. **Regex engine**: `fancy-regex` — grouping is the same as `regex`,
-   but lookaround and backreferences are the deciding factor (§8).
+2. **Regex engine**: `regex` crate (linear time, groups supported;
+   no lookaround/backreferences — accepted, §8).
 3. **Preview refresh**: live, debounced 300 ms (§6).
 4. **Session restore**: none. Fresh start on each launch.
 5. **Hotkeys**: VS Code Linux defaults wherever they exist, including
