@@ -2,7 +2,6 @@
 //! No WebKit. Proportional font, monospace only for code/tables.
 
 use crate::config::Theme;
-use glib::prelude::*;
 use gtk4 as gtk;
 use gtk::prelude::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -88,7 +87,7 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
         | Options::ENABLE_TASKLISTS | Options::ENABLE_HEADING_ATTRIBUTES
         | Options::ENABLE_SMART_PUNCTUATION;
     let parser = Parser::new_ext(markdown, opts);
-    let mut buf = tab.buffer.clone();
+    let buf = tab.buffer.clone();
     buf.set_text("");
     let base_dir = tab.source_path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
 
@@ -103,7 +102,7 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
     let mut quote_depth: usize = 0;
     let mut link_url: Option<String> = None;
 
-    let mut insert = |text: &str, _tab: &PreviewTab, active: &[String], in_code_block: bool| {
+    let insert = |text: &str, _tab: &PreviewTab, active: &[String], in_code_block: bool| {
         if text.is_empty() { return; }
         // Insert with tags atomically (avoids TextIter invalidation across
         // the mutation and matches the canonical GTK approach).
@@ -251,12 +250,13 @@ fn insert_image_or_placeholder(buf: &gtk::TextBuffer, tab: &PreviewTab, base_dir
         return;
     }
     let path: PathBuf = if Path::new(url).is_absolute() { PathBuf::from(url) } else { base_dir.join(url) };
-    // Downscale to preview width (max 560 px) preserving aspect.
-    match gdk_pixbuf::Pixbuf::from_file_at_scale(&path, 560, 560, true) {
-        Ok(pixbuf) => {
+    match gtk::gdk::Texture::from_filename(&path) {
+        Ok(texture) => {
             let mut iter = buf.end_iter();
             let anchor = buf.create_child_anchor(&mut iter);
-            let image = gtk::Image::from_pixbuf(Some(&pixbuf));
+            let image = gtk::Image::from_paintable(Some(&texture));
+            // Size to the texture's natural width, capped at 560 px.
+            image.set_pixel_size(texture.width().min(560) as i32);
             tab.view.add_child_at_anchor(&image, &anchor);
             buf.insert(&mut buf.end_iter(), "\n");
         }

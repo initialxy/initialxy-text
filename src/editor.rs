@@ -2,16 +2,13 @@ use crate::config::{Config, Theme};
 use crate::language;
 use glib::prelude::*;
 use gtk4 as gtk;
-use gtk::prelude::*;
 use sourceview5::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub struct Ghost {
-    /// Full suggested word (prefix + suffix).
-    pub word: String,
-    /// Byte offset of the cursor before the ghost suffix was inserted.
+    /// Char offset of the cursor before the ghost suffix was inserted.
     pub start: usize,
     /// Byte offset after the inserted suffix.
     pub end: usize,
@@ -206,7 +203,7 @@ impl EditorTab {
         self.internal_cursor_move = false;
         // cursor is a byte offset here; convert ghost bounds to char offsets for iter_at_offset.
         let start_char = text[..cursor].chars().count();
-        self.ghost = Some(Ghost { word, start: start_char, end: start_char + suffix.chars().count() });
+        self.ghost = Some(Ghost { start: start_char, end: start_char + suffix.chars().count() });
         true
     }
 }

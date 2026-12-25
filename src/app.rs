@@ -5,7 +5,6 @@ use crate::language;
 use crate::preview::{self, PreviewTab};
 use glib::prelude::*;
 use gtk4 as gtk;
-use gtk::prelude::*;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -137,11 +136,10 @@ impl Tree {
 // ---------- Pending actions (dirty prompts, quit, close-all) ----------
 
 #[derive(Clone)]
-enum PendingKind {
+pub(crate) enum PendingKind {
     CloseTab(TabEntry),
     AfterSaveAs,        // plain Ctrl+S on untitled: nothing further
     QuitContinue,
-    CloseAllContinue,
     CloseTabThenCloseAll(TabEntry),
 }
 
@@ -149,7 +147,7 @@ enum PendingKind {
 pub enum Dir { Left, Right, Up, Down }
 
 #[derive(Clone, Copy, PartialEq)]
-enum PaletteMode { Commands, QuickOpen, GoToLine }
+pub(crate) enum PaletteMode { Commands, QuickOpen, GoToLine }
 
 // ---------- App ----------
 
@@ -355,9 +353,9 @@ window {{ background: {bg}; color: {fg}; }}
 .editor-view {{ font-family: monospace; font-size: {zoom}px; }}
 
 "#, bg = t.background, fg = t.foreground, muted = t.muted, tab = t.tab_bar, zoom = self.zoom);
-        self.css_provider.load_from_data(&css);
+        self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
-            gtk::StyleContext::add_provider_for_display(&display, &self.css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+            gtk::style_context_add_provider_for_display(&display, &self.css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
     }
 
@@ -437,15 +435,15 @@ window {{ background: {bg}; color: {fg}; }}
         // unparent() leaves the visible flag set, so the stack's
         // set_visible(true) becomes a no-op and the widget never re-maps.
         // Cycle hide/show to force the map.
-        widget.hide();
-        widget.show();
+        widget.set_visible(false);
+        widget.set_visible(true);
         widget.queue_resize();
         leaf.tabs.push(entry);
         leaf.active = leaf.tabs.len() - 1;
     }
 
     fn refresh_leaf(&self, leaf: &Rc<RefCell<Leaf>>) {
-        let mut leaf = leaf.borrow_mut();
+        let leaf = leaf.borrow_mut();
         // Tab bar visibility + rebuild.
         while let Some(c) = leaf.tabbar.first_child() { leaf.tabbar.remove(&c); }
         if leaf.tabs.len() <= 1 {
@@ -510,7 +508,7 @@ window {{ background: {bg}; color: {fg}; }}
         let cfg = self.config.clone();
         let dark = self.dark;
         let zoom = self.zoom;
-        let mut editor = EditorTab::new(&cfg, dark, scheme.as_ref());
+        let editor = EditorTab::new(&cfg, dark, scheme.as_ref());
         editor.apply_font(zoom);
         let editor = Rc::new(RefCell::new(editor));
         self.wire_editor(&editor);
@@ -704,7 +702,6 @@ window {{ background: {bg}; color: {fg}; }}
             PendingKind::CloseTab(tab) => self.remove_tab_entry(&tab),
             PendingKind::AfterSaveAs => {}
             PendingKind::QuitContinue => self.process_quit_queue(),
-            PendingKind::CloseAllContinue => self.process_close_all_queue(),
             PendingKind::CloseTabThenCloseAll(tab) => {
                 self.remove_tab_entry(&tab);
                 self.process_close_all_queue();
@@ -948,7 +945,7 @@ window {{ background: {bg}; color: {fg}; }}
             self.activate_tab(leaf_id, i);
             return;
         }
-        let mut preview = PreviewTab::new(path.clone(), &self.current_theme(), self.zoom + 2.0);
+        let preview = PreviewTab::new(path.clone(), &self.current_theme(), self.zoom + 2.0);
         preview::render(&preview, &editor.borrow().text());
         let preview = Rc::new(RefCell::new(preview));
         let entry = TabEntry { kind: TabKind::Preview(preview), uid: self.next_uid };
@@ -1099,7 +1096,7 @@ window {{ background: {bg}; color: {fg}; }}
         self.find_matches.clear();
         self.find_current = 0;
         if let Some(ed) = self.focused_editor() {
-            let mut ed = ed.borrow_mut();
+            let ed = ed.borrow_mut();
             let start = ed.buffer.start_iter(); let end = ed.buffer.end_iter();
             ed.buffer.remove_tag(&ed.find_tag, &start, &end);
             ed.buffer.remove_tag(&ed.current_tag, &start, &end);
@@ -1114,7 +1111,7 @@ window {{ background: {bg}; color: {fg}; }}
             self.find_matches.clear(); self.find_current = 0;
             self.count_label.set_text("");
             self.error_label.set_text("");
-            let mut ed = ed.borrow_mut();
+            let ed = ed.borrow_mut();
             let s = ed.buffer.start_iter(); let e = ed.buffer.end_iter();
             ed.buffer.remove_tag(&ed.find_tag, &s, &e);
             ed.buffer.remove_tag(&ed.current_tag, &s, &e);
@@ -1139,7 +1136,7 @@ window {{ background: {bg}; color: {fg}; }}
     }
 
     fn apply_find_highlights(&self, ed: &Rc<RefCell<EditorTab>>) {
-        let mut ed = ed.borrow_mut();
+        let ed = ed.borrow_mut();
         let s = ed.buffer.start_iter(); let e = ed.buffer.end_iter();
         ed.buffer.remove_tag(&ed.find_tag, &s, &e);
         ed.buffer.remove_tag(&ed.current_tag, &s, &e);
@@ -1350,7 +1347,8 @@ window {{ background: {bg}; color: {fg}; }}
 
     fn run_palette_id(&mut self, id: &str) {
         if let Some(rest) = id.strip_prefix("file:") {
-            if let Ok(path) = rest.parse::<PathBuf>() { self.open_path(path); }
+            let path = rest.parse::<PathBuf>().ok();
+            if let Some(path) = path { self.open_path(path); }
             return;
         }
         match id {
@@ -1546,7 +1544,7 @@ window {{ background: {bg}; color: {fg}; }}
     }
     fn select_next_occurrence(&self) {
         let Some(ed) = self.focused_editor() else { return };
-        let mut ed = ed.borrow_mut();
+        let ed = ed.borrow_mut();
         let (start_char, end_char) = if ed.buffer.has_selection() {
             let (s, e) = ed.buffer.bounds();
             (s.offset().max(0) as usize, e.offset().max(0) as usize)
@@ -1567,7 +1565,7 @@ window {{ background: {bg}; color: {fg}; }}
         let found = text[search_from..].find(needle).map(|i| (search_from + i, search_from + i + needle.len()))
             .or_else(|| text[..ba].rfind(needle).map(|i| (i, i + needle.len())));
         if let Some((fa, fb)) = found {
-            let mut s = ed.buffer.iter_at_offset(char_from_byte(&text, fa) as i32);
+            let s = ed.buffer.iter_at_offset(char_from_byte(&text, fa) as i32);
             let mut e = ed.buffer.iter_at_offset(char_from_byte(&text, fb) as i32);
             ed.buffer.select_range(&s, &e);
             ed.view.scroll_to_iter(&mut e, 0.25, false, 0.0, 0.0);

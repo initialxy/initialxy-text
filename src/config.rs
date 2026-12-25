@@ -242,7 +242,6 @@ fn rgba_to_hex(v: &str, fallback: &str) -> String {
 }
 
 pub fn scheme_xml(id: &str, name: &str, t: &Theme) -> String {
-    let s = |id: &str, fg: &str, extra: &str| format!(r#"    <style name="{id}" foreground="{fg}"{extra}/>"#, fg = hex_or_fallback(fg, "#000000"));
     format!(r#"<?xml version="1.0" encoding="UTF-8"?>
 <style-scheme id="{id}" _name="{name}" version="1.0">
   <author>initialxy-text</author>
