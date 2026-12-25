@@ -189,6 +189,7 @@ pub struct App {
     pub palette_box: gtk::Box,
     pub palette_entry: gtk::Entry,
     pub palette_rows: gtk::Box,
+    pub palette_scroll: gtk::ScrolledWindow,
     pub palette_mode: PaletteMode,
     pub palette_items: Vec<(String, String, String)>, // (name, kbd hint, id)
     pub palette_selected: usize,
@@ -298,7 +299,7 @@ impl App {
             find_prev_btn, find_next_btn, find_close_btn, find_replace_btn, find_replace_all_btn,
             find_use_regex: true, find_case: false, find_word: false,
             find_matches: Vec::new(), find_current: 0, find_last_valid: String::new(),
-            palette_blocker, palette_box, palette_entry, palette_rows,
+            palette_blocker, palette_box, palette_entry, palette_rows, palette_scroll,
             palette_mode: PaletteMode::Commands, palette_items: Vec::new(), palette_selected: 0,
             pending_k: false, pending_k_gen: 0, autofill_gen: 0, preview_gen: 0,
             pending_after_save_as: None, quit_queue: Vec::new(), close_all_queue: Vec::new(), quitting: false,
@@ -372,13 +373,13 @@ impl App {
 .tabbar .dirty-dot {{ background: @warning_color; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }}
 paned {{ background: @borders; }}
 paned:hover {{ background: @accent_color; }}
-.findbar {{ border: 1px solid @borders; border-radius: 8px; padding: 8px; }}
+.findbar {{ background: @popover_bg_color; border: 1px solid @borders; border-radius: 8px; padding: 8px; }}
 .findbar .count {{ font-size: 12px; }}
 .findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid @borders; background: transparent; }}
 .findbar .icon-btn {{ min-width: 30px; min-height: 30px; padding: 0; }}
 .findbar .toggle.on {{ border-color: @accent_color; }}
 .error {{ color: @error_color; font-size: 12px; }}
-.palette {{ border: 1px solid @borders; border-radius: 10px; padding: 6px; }}
+.palette {{ background: @popover_bg_color; border: 1px solid @borders; border-radius: 10px; padding: 6px; }}
 .palette entry {{ background: transparent; border: none; border-bottom: 1px solid @borders; border-radius: 0; padding: 13px 16px; font-size: 15px; box-shadow: none; }}
 .palette-blocker {{ background: @shade_color; }}
 .palette-row {{ background: transparent; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13px; box-shadow: none; }}
@@ -783,16 +784,17 @@ paned:hover {{ background: @accent_color; }}
     fn prompt_dirty(&self, editor: Rc<RefCell<EditorTab>>, on_save: PendingKind, on_discard: PendingKind) {
         let title = editor.borrow().title();
         let app = self_rc();
-        // Order: Cancel / Don't Save / Save (accent, default focus).
-        show_choice(&self.window, "Unsaved changes", &format!("Save changes to {title}?"), vec!["Cancel", "Don't Save", "Save"], 2, 0, move |idx| {
+        // VS Code wording: question as heading, consequence as detail.
+        // Order: Don't Save / Cancel / Save (Save is the default focus).
+        show_choice(&self.window, &format!("Do you want to save the changes you made to {title}?"), "Your changes will be lost if you don't save them.", vec!["Do_n't Save", "_Cancel", "_Save"], 2, 1, move |idx| {
             let Some(app) = app.upgrade() else { return };
             match idx {
-                0 => {
+                0 => app.borrow_mut().continue_pending(on_discard),
+                1 => {
                     // Cancel: abort an in-progress quit so future closes
                     // prompt again.
                     if matches!(on_save, PendingKind::QuitContinue) { app.borrow_mut().quitting = false; }
                 }
-                1 => app.borrow_mut().continue_pending(on_discard),
                 _ => app.borrow_mut().request_save(editor.clone(), on_save),
             }
         });
@@ -986,7 +988,7 @@ paned:hover {{ background: @accent_color; }}
             // Untitled: ask to Save As first.
             let app = self_rc();
             let ed = editor.clone();
-            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["Save", "Cancel"], 0, 1, move |idx| {
+            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["_Save", "_Cancel"], 0, 1, move |idx| {
                 if idx == 0 {
                     if let Some(app) = app.upgrade() {
                         app.borrow_mut().save_as_dialog(ed, PendingKind::AfterSaveAs);
@@ -1068,7 +1070,7 @@ paned:hover {{ background: @accent_color; }}
                 } else {
                     format!("{} changed on disk.", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                 };
-                show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], 0, 1, move |idx| {
+                show_choice(&self.window, "File changed on disk", &msg, vec!["_Reload", "Keep _Editing"], 0, 1, move |idx| {
                     let Some(app) = app.upgrade() else { return };
                     app.borrow_mut().external_prompted.remove(&path);
                     // load_file fires `changed`; do it without holding the
@@ -1349,11 +1351,46 @@ paned:hover {{ background: @accent_color; }}
         self.palette_entry.add_controller(ctrl);
     }
 
+    /// The nth row button in palette_rows (skipping the group header
+    /// label, which is not a Button).
+    fn palette_row_widget(&self, index: usize) -> Option<gtk::Button> {
+        let mut seen = 0;
+        let mut child = self.palette_rows.first_child();
+        while let Some(c) = child {
+            let next = c.next_sibling();
+            if let Ok(btn) = c.downcast::<gtk::Button>() {
+                if seen == index { return Some(btn); }
+                seen += 1;
+            }
+            child = next;
+        }
+        None
+    }
+
+    /// Move the highlight without rebuilding the rows (a rebuild
+    /// resets the scroll position and loses the selection off-screen).
     fn palette_move(&mut self, delta: isize) {
         if self.palette_items.is_empty() { return; }
         let n = self.palette_items.len() as isize;
+        let prev = self.palette_selected;
         self.palette_selected = ((self.palette_selected as isize + delta).rem_euclid(n)) as usize;
-        self.rebuild_palette_rows();
+        if let Some(old) = self.palette_row_widget(prev) { old.remove_css_class("active"); }
+        if let Some(new) = self.palette_row_widget(self.palette_selected) { new.add_css_class("active"); }
+        self.palette_scroll_into_view();
+    }
+
+    /// Adjust the scroll viewport so the selected row is fully visible.
+    fn palette_scroll_into_view(&self) {
+        let Some(row) = self.palette_row_widget(self.palette_selected) else { return };
+        let Some(alloc) = row.compute_bounds(&self.palette_rows) else { return };
+        let adj = self.palette_scroll.vadjustment();
+        let (value, page) = (adj.value(), adj.page_size());
+        let (top, bottom) = (alloc.y() as f64, (alloc.y() + alloc.height()) as f64);
+        if top < value {
+            adj.set_value(top);
+        } else if bottom > value + page {
+            adj.set_value(bottom - page);
+        }
     }
 
     fn toggle_palette(&mut self) {
@@ -1942,6 +1979,8 @@ fn comment_prefix(ed: &EditorTab) -> String {
 /// callback receives the chosen button index; dismissal (Esc) is
 /// reported as the cancel index.
 fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'static str>, primary: usize, cancel: usize, callback: impl FnOnce(i32) + 'static) {
+    // Button labels carry mnemonics (Alt+letter), VS Code-style:
+    // _Cancel / Do_n't Save / _Save. GtkAlertDialog honors them.
     let dialog = gtk::AlertDialog::builder()
         .message(title)
         .detail(message)
