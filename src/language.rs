@@ -1,13 +1,17 @@
 use std::path::Path;
 
-/// Extension -> GtkSourceView language id. All 15 ids are embedded in
-/// libgtksourceview-5.so (verified, REQUIREMENTS.md §5).
+/// Extension -> GtkSourceView language id. Language specs are bundled
+/// in data/language-specs/ and extracted at startup (Arch's
+/// gtksourceview5 package ships none); see src/main.rs.
 pub fn language_for_path(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "py" => "python3",
         "js" | "mjs" | "cjs" => "js",
-        "ts" | "tsx" | "mts" | "cts" => "typescript",
+        // TypeScript highlights as JavaScript: GtkSourceView 5 dropped
+        // cross-language define-regex refs, so typescript.lang cannot
+        // load. JS highlighting covers the bulk of TS syntax.
+        "ts" | "tsx" | "mts" | "cts" => "js",
         "java" => "java",
         "c" | "h" => "c",
         "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" | "c++" | "h++" => "cpp",
@@ -83,7 +87,7 @@ mod tests {
         assert_eq!(language_for_path(Path::new("a.unknownext")), None);
         // Aliases.
         assert_eq!(language_for_path(Path::new("a.c++")), Some("cpp"));
-        assert_eq!(language_for_path(Path::new("a.tsx")), Some("typescript"));
+        assert_eq!(language_for_path(Path::new("a.tsx")), Some("js"));
         assert_eq!(language_for_path(Path::new("a.md")), Some("markdown"));
         assert_eq!(language_for_path(Path::new("a.markdown")), Some("markdown"));
     }

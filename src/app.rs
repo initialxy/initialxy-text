@@ -31,7 +31,7 @@ impl TabEntry {
     }
     pub fn title(&self) -> String {
         match &self.kind {
-            TabKind::Editor(e) => { let e = e.borrow(); format!("{}{}", e.title(), if e.dirty { " ●" } else { "" }) }
+            TabKind::Editor(e) => e.borrow().title(),
             TabKind::Preview(p) => p.borrow().title(),
         }
     }
@@ -184,7 +184,7 @@ pub struct App {
     pub palette_entry: gtk::Entry,
     pub palette_rows: gtk::Box,
     pub palette_mode: PaletteMode,
-    pub palette_items: Vec<(String, String)>, // (label, id)
+    pub palette_items: Vec<(String, String, String)>, // (name, kbd hint, id)
     pub palette_selected: usize,
     // state
     pub pending_k: bool,
@@ -261,6 +261,14 @@ impl App {
         palette_box.append(&palette_scroll);
         overlay.add_overlay(&palette_box);
 
+        // Drag area: 34 px header bar (DESIGN_SPEC.md §4). Window
+        // controls are drawn by GTK CSD; hint label sits on the left.
+        let headerbar = gtk::HeaderBar::new();
+        headerbar.set_show_title_buttons(true);
+        let hint = gtk::Label::new(Some("initialxy-text"));
+        hint.add_css_class("hint");
+        headerbar.pack_start(&hint);
+        window.set_titlebar(Some(&headerbar));
         window.set_child(Some(&overlay));
 
         let css_provider = gtk::CssProvider::new();
@@ -341,18 +349,49 @@ impl App {
 
     fn apply_css(&self) {
         let t = self.current_theme();
+        // Token-driven stylesheet (DESIGN_SPEC.md §1, §3, §4). Every
+        // surface renders from Theme tokens; no hard-coded colors here.
         let css = format!(r#"
 window {{ background: {bg}; color: {fg}; }}
-.tabbar {{ background: {tab}; min-height: 36px; }}
-.tabbar button {{ background: transparent; color: {muted}; border: none; padding: 6px 14px; }}
-.tabbar button.active {{ color: {fg}; box-shadow: inset 0 2px 0 {fg}; }}
-.findbar {{ background: {bg}; border: 1px solid {muted}; border-radius: 8px; padding: 8px; }}
-.palette {{ background: {bg}; border: 1px solid {muted}; border-radius: 10px; }}
+headerbar {{ background: {tab_bar}; color: {fg}; border-bottom: 1px solid {border}; min-height: 34px; box-shadow: none; padding: 0 10px; }}
+headerbar .hint {{ color: {muted}; font-size: 11px; }}
+headerbar button {{ background: transparent; border: none; box-shadow: none; }}
+.tabbar {{ background: {tab_bar}; border-bottom: 1px solid {border}; min-height: 36px; }}
+.tabbar button {{ background: {tab_inactive}; color: {muted}; border: none; border-right: 1px solid {border}; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
+.tabbar button:hover {{ background: {hover}; color: {fg}; }}
+.tabbar button.active {{ background: {tab_active}; color: {fg}; box-shadow: inset 0 2px 0 {accent}; }}
+.tabbar button.tab-close {{ padding: 0 6px; border-right: none; }}
+.tabbar button.tab-close:hover {{ color: {fg}; }}
+.tabbar .dirty-dot {{ background: {dirty}; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 6px; }}
+paned {{ background: {border}; }}
+paned:hover {{ background: {accent}; }}
+.findbar {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
+.findbar entry {{ background: {input}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 6px 8px; font-size: 13px; box-shadow: none; }}
+.findbar entry:focus {{ border-color: {accent}; box-shadow: none; }}
+.findbar button {{ background: {hover}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 5px 9px; font-size: 12px; box-shadow: none; }}
+.findbar button:hover {{ border-color: {accent}; }}
+.findbar .count {{ color: {muted}; font-size: 12px; }}
+.findbar .toggle {{ font-size: 11px; padding: 3px 7px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
+.findbar .toggle.on {{ color: {fg}; border-color: {accent}; background: {hover}; }}
+.error {{ color: {error}; font-size: 12px; }}
+.palette {{ background: {card}; border: 1px solid {border}; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); padding: 6px; }}
+.palette entry {{ background: transparent; border: none; border-bottom: 1px solid {border}; border-radius: 0; padding: 13px 16px; font-size: 15px; color: {fg}; box-shadow: none; }}
 .palette-blocker {{ background: rgba(0,0,0,0.45); }}
-.error {{ color: #d73a49; }}
-.editor-view {{ font-family: monospace; font-size: {zoom}px; }}
-
-"#, bg = t.background, fg = t.foreground, muted = t.muted, tab = t.tab_bar, zoom = self.zoom);
+.palette-row {{ background: transparent; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13px; color: {fg}; box-shadow: none; }}
+.palette-row:hover {{ background: {hover}; }}
+.palette-row.active {{ background: {accent}; color: #ffffff; }}
+.palette-row.active .kbd {{ color: rgba(255,255,255,0.8); }}
+.palette-row .kbd {{ color: {muted}; font-size: 11px; }}
+.palette-group {{ color: {muted}; font-size: 11px; padding: 8px 10px 2px; }}
+.dialog {{ background: {card}; border: 1px solid {border}; border-radius: 10px; }}
+.dialog button {{ background: {hover}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 5px 12px; font-size: 13px; box-shadow: none; }}
+.dialog button.primary {{ background: {accent}; color: #ffffff; border-color: {accent}; }}
+.editor-view {{ font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: {zoom}px; }}
+.preview-view {{ font-family: system-ui, sans-serif; }}
+"#, bg = t.background, fg = t.foreground, muted = t.muted, border = t.border,
+        accent = t.accent, dirty = t.dirty, card = t.card, input = t.input, hover = t.hover,
+        error = t.error, tab_bar = t.tab_bar, tab_active = t.tab_active, tab_inactive = t.tab_inactive,
+        zoom = self.zoom);
         self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &self.css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -458,13 +497,21 @@ window {{ background: {bg}; color: {fg}; }}
                 btn.connect_clicked(move |_| {
                     if let Some(a) = app.upgrade() { a.borrow_mut().activate_tab(leaf_id, i); }
                 });
-                let close = gtk::Button::with_label("×");
-                let app2 = self_rc();
-                close.connect_clicked(move |_| {
-                    if let Some(a) = app2.upgrade() { a.borrow_mut().close_tab_checked(leaf_id, i); }
-                });
                 leaf.tabbar.append(&btn);
-                leaf.tabbar.append(&close);
+                if tab.is_dirty() {
+                    // Dirty tabs show an amber dot instead of × (§5).
+                    let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                    dot.add_css_class("dirty-dot");
+                    leaf.tabbar.append(&dot);
+                } else {
+                    let close = gtk::Button::with_label("×");
+                    close.add_css_class("tab-close");
+                    let app2 = self_rc();
+                    close.connect_clicked(move |_| {
+                        if let Some(a) = app2.upgrade() { a.borrow_mut().close_tab_checked(leaf_id, i); }
+                    });
+                    leaf.tabbar.append(&close);
+                }
             }
         }
         if let Some(tab) = leaf.tabs.get(leaf.active) {
@@ -712,16 +759,17 @@ window {{ background: {bg}; color: {fg}; }}
     fn prompt_dirty(&self, editor: Rc<RefCell<EditorTab>>, on_save: PendingKind, on_discard: PendingKind) {
         let title = editor.borrow().title();
         let app = self_rc();
-        show_choice(&self.window, "Unsaved changes", &format!("Save changes to {title}?"), vec!["Save", "Don't Save", "Cancel"], move |idx| {
+        // Order: Cancel / Don't Save / Save (accent, default focus).
+        show_choice(&self.window, "Unsaved changes", &format!("Save changes to {title}?"), vec!["Cancel", "Don't Save", "Save"], 2, move |idx| {
             let Some(app) = app.upgrade() else { return };
             match idx {
-                0 => app.borrow_mut().request_save(editor.clone(), on_save),
-                1 => app.borrow_mut().continue_pending(on_discard),
-                _ => {
+                0 => {
                     // Cancel: abort an in-progress quit so future closes
                     // prompt again.
                     if matches!(on_save, PendingKind::QuitContinue) { app.borrow_mut().quitting = false; }
                 }
+                1 => app.borrow_mut().continue_pending(on_discard),
+                _ => app.borrow_mut().request_save(editor.clone(), on_save),
             }
         });
     }
@@ -913,7 +961,7 @@ window {{ background: {bg}; color: {fg}; }}
             // Untitled: ask to Save As first.
             let app = self_rc();
             let ed = editor.clone();
-            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["Save", "Cancel"], move |idx| {
+            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["Save", "Cancel"], 0, move |idx| {
                 if idx == 0 {
                     if let Some(app) = app.upgrade() {
                         app.borrow_mut().save_as_dialog(ed, PendingKind::AfterSaveAs);
@@ -1002,7 +1050,7 @@ window {{ background: {bg}; color: {fg}; }}
                 } else {
                     format!("{} changed on disk.", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                 };
-                show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], move |idx| {
+                show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], 0, move |idx| {
                     let Some(app) = app.upgrade() else { return };
                     app.borrow_mut().external_prompted.remove(&path);
                     // load_file fires `changed`; do it without holding the
@@ -1038,6 +1086,7 @@ window {{ background: {bg}; color: {fg}; }}
             let _ = &btn;
             let app = self_rc();
             btn.connect_toggled(move |b| {
+                if b.is_active() { b.add_css_class("on"); } else { b.remove_css_class("on"); }
                 if let Some(app) = app.upgrade() {
                     let mut app = app.borrow_mut();
                     match field {
@@ -1274,6 +1323,7 @@ window {{ background: {bg}; color: {fg}; }}
         self.palette_entry.set_text("");
         self.palette_blocker.set_visible(true);
         self.palette_box.set_visible(true);
+
         self.refresh_palette();
         self.palette_entry.grab_focus();
     }
@@ -1294,7 +1344,7 @@ window {{ background: {bg}; color: {fg}; }}
             PaletteMode::Commands => {
                 for (name, id, shortcut) in commands() {
                     if words.is_empty() || matches(name) {
-                        self.palette_items.push((format!("{name}    {shortcut}"), id.to_string()));
+                        self.palette_items.push((name.to_string(), shortcut.to_string(), id.to_string()));
                     }
                 }
             }
@@ -1302,14 +1352,17 @@ window {{ background: {bg}; color: {fg}; }}
                 for path in quick_open_files() {
                     let label = path.display().to_string();
                     if words.is_empty() || matches(&label) {
-                        self.palette_items.push((label, format!("file:{path:?}")));
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| label.clone());
+                        let kbd = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                        self.palette_items.push((name, kbd, format!("file:{path:?}")));
                     }
                 }
                 self.palette_items.truncate(100);
             }
             PaletteMode::GoToLine => {
                 // Single pseudo-item; Enter uses the query text directly.
-                self.palette_items.push(("Go to line…".into(), "goto".into()));
+                self.palette_items.push(("Go to line…".into(), String::new(), "goto".into()));
             }
         }
         if self.palette_selected >= self.palette_items.len() { self.palette_selected = 0; }
@@ -1318,9 +1371,35 @@ window {{ background: {bg}; color: {fg}; }}
 
     fn rebuild_palette_rows(&self) {
         while let Some(c) = self.palette_rows.first_child() { self.palette_rows.remove(&c); }
-        for (i, (label, id)) in self.palette_items.iter().enumerate() {
-            let btn = gtk::Button::with_label(label);
+        // Group header (§5: "Commands" / "Files").
+        if !self.palette_items.is_empty() {
+            let header = match self.palette_mode {
+                PaletteMode::Commands => "Commands",
+                PaletteMode::QuickOpen => "Files",
+                PaletteMode::GoToLine => "",
+            };
+            if !header.is_empty() {
+                let h = gtk::Label::new(Some(header));
+                h.set_halign(gtk::Align::Start);
+                h.add_css_class("palette-group");
+                self.palette_rows.append(&h);
+            }
+        }
+        for (i, (name, kbd, id)) in self.palette_items.iter().enumerate() {
+            let btn = gtk::Button::new();
+            btn.add_css_class("palette-row");
             if i == self.palette_selected { btn.add_css_class("active"); }
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let name_label = gtk::Label::new(Some(name));
+            name_label.set_halign(gtk::Align::Start);
+            name_label.set_hexpand(true);
+            row.append(&name_label);
+            if !kbd.is_empty() {
+                let k = gtk::Label::new(Some(kbd));
+                k.add_css_class("kbd");
+                row.append(&k);
+            }
+            btn.set_child(Some(&row));
             let id = id.clone();
             let app = self_rc();
             btn.connect_clicked(move |_| {
@@ -1335,7 +1414,7 @@ window {{ background: {bg}; color: {fg}; }}
     }
 
     fn activate_palette_item(&mut self) {
-        let Some((_, id)) = self.palette_items.get(self.palette_selected).cloned() else { return };
+        let Some((_, _, id)) = self.palette_items.get(self.palette_selected).cloned() else { return };
         let query = self.palette_entry.text().to_string();
         self.close_palette();
         if self.palette_mode == PaletteMode::GoToLine {
@@ -1783,19 +1862,22 @@ fn comment_prefix(ed: &EditorTab) -> String {
 }
 
 /// Small centered choice dialog (Save / Don't Save / Cancel style).
-fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'static str>, callback: impl FnOnce(i32) + 'static) {
+fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'static str>, primary: usize, callback: impl FnOnce(i32) + 'static) {
     let dialog = gtk::Window::builder()
         .title(title).modal(true).transient_for(window).default_width(360).build();
     dialog.set_resizable(false);
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    box_.add_css_class("dialog");
     box_.set_margin_start(18); box_.set_margin_end(18); box_.set_margin_top(18); box_.set_margin_bottom(18);
     let label = gtk::Label::new(Some(message));
     label.set_wrap(true); label.set_xalign(0.0);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     row.set_halign(gtk::Align::End);
     let callback = Rc::new(RefCell::new(Some(callback)));
+    let mut primary_btn: Option<gtk::Button> = None;
     for (i, label_text) in buttons.iter().enumerate() {
         let btn = gtk::Button::with_label(label_text);
+        if i == primary { btn.add_css_class("primary"); primary_btn = Some(btn.clone()); }
         let cb = callback.clone();
         let dlg = dialog.clone();
         btn.connect_clicked(move |_| {
@@ -1808,6 +1890,7 @@ fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'
     box_.append(&row);
     dialog.set_child(Some(&box_));
     dialog.present();
+    if let Some(p) = primary_btn { p.grab_focus(); }
 }
 
 fn commands() -> Vec<(&'static str, &'static str, &'static str)> {

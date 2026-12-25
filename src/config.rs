@@ -11,7 +11,16 @@ pub struct Theme {
     #[serde(default = "def_gutter_bg")] pub gutter_background: String,
     #[serde(default = "def_gutter_fg")] pub gutter_foreground: String,
     #[serde(default = "def_muted")] pub muted: String,
+    #[serde(default = "def_border")] pub border: String,
+    #[serde(default = "def_accent")] pub accent: String,
+    #[serde(default = "def_dirty")] pub dirty: String,
+    #[serde(default = "def_card")] pub card: String,
+    #[serde(default = "def_input")] pub input: String,
+    #[serde(default = "def_hover")] pub hover: String,
+    #[serde(default = "def_link")] pub link: String,
     #[serde(default = "def_tab_bar")] pub tab_bar: String,
+    #[serde(default = "def_tab_active")] pub tab_active: String,
+    #[serde(default = "def_tab_inactive")] pub tab_inactive: String,
     #[serde(default = "def_keyword")] pub keyword: String,
     #[serde(default = "def_string")] pub string: String,
     #[serde(default = "def_comment")] pub comment: String,
@@ -39,7 +48,16 @@ fn def_current_line() -> String { "rgba(31,35,40,0.05)".into() }
 fn def_gutter_bg() -> String { "#ffffff".into() }
 fn def_gutter_fg() -> String { "#9aa4b2".into() }
 fn def_muted() -> String { "#656d76".into() }
+fn def_border() -> String { "#d1d9e0".into() }
+fn def_accent() -> String { "#0969da".into() }
+fn def_dirty() -> String { "#9a6700".into() }
+fn def_card() -> String { "#ffffff".into() }
+fn def_input() -> String { "#ffffff".into() }
+fn def_hover() -> String { "rgba(31,35,40,0.06)".into() }
+fn def_link() -> String { "#0969da".into() }
 fn def_tab_bar() -> String { "#f6f8fa".into() }
+fn def_tab_active() -> String { "#ffffff".into() }
+fn def_tab_inactive() -> String { "#f6f8fa".into() }
 fn def_keyword() -> String { "#d73a49".into() }
 fn def_string() -> String { "#032f62".into() }
 fn def_comment() -> String { "#6a737d".into() }
@@ -62,7 +80,10 @@ impl Theme {
             caret: "#1f2328".into(), selection: "rgba(47,129,247,0.25)".into(),
             current_line: "rgba(31,35,40,0.05)".into(),
             gutter_background: "#ffffff".into(), gutter_foreground: "#9aa4b2".into(),
-            muted: "#656d76".into(), tab_bar: "#f6f8fa".into(),
+            muted: "#656d76".into(), border: "#d1d9e0".into(), accent: "#0969da".into(),
+            dirty: "#9a6700".into(), card: "#ffffff".into(), input: "#ffffff".into(),
+            hover: "rgba(31,35,40,0.06)".into(), link: "#0969da".into(),
+            tab_bar: "#f6f8fa".into(), tab_active: "#ffffff".into(), tab_inactive: "#f6f8fa".into(),
             keyword: "#d73a49".into(), string: "#032f62".into(), comment: "#6a737d".into(),
             number: "#005cc5".into(), type_: "#6f42c1".into(), function: "#8250df".into(),
             operator: "#d73a49".into(), preprocessor: "#d73a49".into(), error: "#d73a49".into(),
@@ -76,7 +97,10 @@ impl Theme {
             caret: "#e6edf3".into(), selection: "rgba(56,139,253,0.35)".into(),
             current_line: "rgba(110,118,129,0.12)".into(),
             gutter_background: "#0d1117".into(), gutter_foreground: "#6e7681".into(),
-            muted: "#8b949e".into(), tab_bar: "#010409".into(),
+            muted: "#8b949e".into(), border: "#30363d".into(), accent: "#1f6feb".into(),
+            dirty: "#d29922".into(), card: "#161b22".into(), input: "#0d1117".into(),
+            hover: "rgba(110,118,129,0.15)".into(), link: "#58a6ff".into(),
+            tab_bar: "#010409".into(), tab_active: "#0d1117".into(), tab_inactive: "#010409".into(),
             keyword: "#ff7b72".into(), string: "#a5d6ff".into(), comment: "#8b949e".into(),
             number: "#79c0ff".into(), type_: "#ffa657".into(), function: "#d2a8ff".into(),
             operator: "#79c0ff".into(), preprocessor: "#ff7b72".into(), error: "#ff7b72".into(),
@@ -97,7 +121,16 @@ impl Theme {
         if let Some(x) = get("gutter_background") { t.gutter_background = x; }
         if let Some(x) = get("gutter_foreground") { t.gutter_foreground = x; }
         if let Some(x) = get("muted") { t.muted = x; }
+        if let Some(x) = get("border") { t.border = x; }
+        if let Some(x) = get("accent") { t.accent = x; }
+        if let Some(x) = get("dirty") { t.dirty = x; }
+        if let Some(x) = get("card") { t.card = x; }
+        if let Some(x) = get("input") { t.input = x; }
+        if let Some(x) = get("hover") { t.hover = x; }
+        if let Some(x) = get("link") { t.link = x; }
         if let Some(x) = get("tab_bar") { t.tab_bar = x; }
+        if let Some(x) = get("tab_active") { t.tab_active = x; }
+        if let Some(x) = get("tab_inactive") { t.tab_inactive = x; }
         if let Some(x) = get("keyword") { t.keyword = x; }
         if let Some(x) = get("string") { t.string = x; }
         if let Some(x) = get("comment") { t.comment = x; }
@@ -176,7 +209,16 @@ current_line = "rgba(31,35,40,0.05)"
 gutter_background = "#ffffff"
 gutter_foreground = "#9aa4b2"
 muted = "#656d76"
+border = "#d1d9e0"
+accent = "#0969da"
+dirty = "#9a6700"
+card = "#ffffff"
+input = "#ffffff"
+hover = "rgba(31,35,40,0.06)"
+link = "#0969da"
 tab_bar = "#f6f8fa"
+tab_active = "#ffffff"
+tab_inactive = "#f6f8fa"
 keyword = "#d73a49"
 string = "#032f62"
 comment = "#6a737d"
@@ -201,7 +243,16 @@ current_line = "rgba(110,118,129,0.12)"
 gutter_background = "#0d1117"
 gutter_foreground = "#6e7681"
 muted = "#8b949e"
+border = "#30363d"
+accent = "#1f6feb"
+dirty = "#d29922"
+card = "#161b22"
+input = "#0d1117"
+hover = "rgba(110,118,129,0.15)"
+link = "#58a6ff"
 tab_bar = "#010409"
+tab_active = "#0d1117"
+tab_inactive = "#010409"
 keyword = "#ff7b72"
 string = "#a5d6ff"
 comment = "#8b949e"
@@ -223,22 +274,27 @@ completion_min_length = 3
 "##.to_string()
 }
 
-/// GtkSourceView style-scheme XML for a theme. Colors must be plain hex for
-/// scheme attributes (rgba() values are stripped to hex where possible).
-fn hex_or_fallback(v: &str, fallback: &str) -> String {
-    if v.starts_with('#') && v.len() >= 7 { v[..7].to_string() } else { fallback.to_string() }
-}
-fn rgba_to_hex(v: &str, fallback: &str) -> String {
-    // rgba(r,g,b,a) -> #rrggbb (alpha ignored; GtkSourceView handles bg separately)
+/// GtkSourceView style-scheme XML for a theme. Style ids must use the
+/// hierarchical `def:*` form — bare names never match a language
+/// definition. Colors pass through as hex or rgba() (GtkSourceView
+/// parses both via GdkRGBA), so selection/current-line keep alpha.
+/// Scheme colors accept hex only (GtkSourceView rejects rgba()); convert
+/// rgba(r,g,b,a) to 8-digit #rrggbbaa so alpha survives.
+fn color(v: &str, fallback: &str) -> String {
     if let Some(inner) = v.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
         let parts: Vec<&str> = inner.split(',').collect();
-        if parts.len() >= 3 {
-            if let (Ok(r), Ok(g), Ok(b)) = (parts[0].trim().parse::<u32>(), parts[1].trim().parse::<u32>(), parts[2].trim().parse::<u32>()) {
-                return format!("#{:02x}{:02x}{:02x}", r & 0xff, g & 0xff, b & 0xff);
+        if parts.len() == 4 {
+            if let (Ok(r), Ok(g), Ok(b), Ok(a)) = (
+                parts[0].trim().parse::<u32>(), parts[1].trim().parse::<u32>(),
+                parts[2].trim().parse::<u32>(), parts[3].trim().parse::<f64>()) {
+                return format!("#{:02x}{:02x}{:02x}{:02x}", r & 0xff, g & 0xff, b & 0xff, (a.clamp(0.0, 1.0) * 255.0).round() as u32);
             }
         }
     }
-    hex_or_fallback(v, fallback)
+    hex(v, fallback)
+}
+fn hex(v: &str, fallback: &str) -> String {
+    if v.starts_with('#') && v.len() >= 7 { v[..7].to_string() } else { fallback.to_string() }
 }
 
 pub fn scheme_xml(id: &str, name: &str, t: &Theme) -> String {
@@ -246,7 +302,6 @@ pub fn scheme_xml(id: &str, name: &str, t: &Theme) -> String {
 <style-scheme id="{id}" _name="{name}" version="1.0">
   <author>initialxy-text</author>
   <description>Generated from initialxy-text.toml</description>
-{s}
     <style name="text" background="{bg}" line-background="{bg}" foreground="{fg}"/>
     <style name="selection" background="{sel}"/>
     <style name="current-line" background="{cl}"/>
@@ -254,52 +309,68 @@ pub fn scheme_xml(id: &str, name: &str, t: &Theme) -> String {
     <style name="line-number" background="{gutter_bg}" foreground="{gutter_fg}"/>
     <style name="right-margin" foreground="{muted}"/>
     <style name="def" foreground="{fg}"/>
-    <style name="comment" foreground="{comment}" italic="true"/>
-    <style name="keyword" foreground="{keyword}" bold="true"/>
-    <style name="string" foreground="{string}"/>
-    <style name="character" foreground="{string}"/>
-    <style name="number" foreground="{number}"/>
-    <style name="type" foreground="{type_}"/>
-    <style name="function" foreground="{function}"/>
-    <style name="operator" foreground="{operator}"/>
-    <style name="preprocessor" foreground="{preprocessor}"/>
-    <style name="error" foreground="{error}" underline="error"/>
-    <style name="tag" foreground="{tag}"/>
-    <style name="attribute" foreground="{attribute}"/>
-    <style name="identifier" foreground="{fg}"/>
-    <style name="base" foreground="{fg}"/>
-    <style name="preproc" foreground="{preprocessor}"/>
-    <style name="symbol" foreground="{number}"/>
-    <style name="annotation" foreground="{muted}" italic="true"/>
-    <style name="escape" foreground="{number}"/>
-    <style name="header" foreground="{markup_heading}" bold="true"/>
-    <style name="markup-heading" foreground="{markup_heading}" bold="true"/>
-    <style name="markup-bold" foreground="{markup_bold}" bold="true"/>
-    <style name="markup-italic" foreground="{markup_italic}" italic="true"/>
-    <style name="markup-list" foreground="{fg}"/>
-    <style name="markup-link" foreground="{tag}" underline="single"/>
-    <style name="bracket-match" background="{sel}"/>
-    <style name="search-match" background="{sel}"/>
-    <style name="spellcheck-error" underline="error"/>
-    <style name="diff-line" foreground="{muted}"/>
+    <style name="def:comment" foreground="{comment}" italic="true"/>
+    <style name="def:keyword" foreground="{keyword}" bold="true"/>
+    <style name="def:statement" foreground="{keyword}" bold="true"/>
+    <style name="def:string" foreground="{string}"/>
+    <style name="def:character" foreground="{string}"/>
+    <style name="def:number" foreground="{number}"/>
+    <style name="def:constant" foreground="{number}"/>
+    <style name="def:type" foreground="{type_}"/>
+    <style name="def:function" foreground="{function}"/>
+    <style name="def:operator" foreground="{operator}"/>
+    <style name="def:preprocessor" foreground="{preprocessor}"/>
+    <style name="def:preproc" foreground="{preprocessor}"/>
+    <style name="def:error" foreground="{error}" underline="error"/>
+    <style name="def:tag" foreground="{tag}"/>
+    <style name="def:attribute" foreground="{attribute}"/>
+    <style name="def:identifier" foreground="{fg}"/>
+    <style name="def:base" foreground="{fg}"/>
+    <style name="def:symbol" foreground="{number}"/>
+    <style name="def:annotation" foreground="{muted}" italic="true"/>
+    <style name="def:escape" foreground="{number}"/>
+    <style name="def:header" foreground="{markup_heading}" bold="true"/>
+    <style name="def:markup-heading" foreground="{markup_heading}" bold="true"/>
+    <style name="def:markup-bold" foreground="{markup_bold}" bold="true"/>
+    <style name="def:markup-italic" foreground="{markup_italic}" italic="true"/>
+    <style name="def:markup-list" foreground="{fg}"/>
+    <style name="def:markup-link" foreground="{link}" underline="single"/>
+    <style name="def:heading" foreground="{markup_heading}" bold="true"/>
+    <style name="def:strong-emphasis" foreground="{markup_bold}" bold="true"/>
+    <style name="def:emphasis" foreground="{markup_italic}" italic="true"/>
+    <style name="def:inline-code" foreground="{string}"/>
+    <style name="def:preformatted-section" foreground="{string}"/>
+    <style name="def:list-marker" foreground="{muted}"/>
+    <style name="def:thematic-break" foreground="{muted}"/>
+    <style name="def:shebang" foreground="{muted}"/>
+    <style name="def:link-destination" foreground="{link}"/>
+    <style name="def:link-text" foreground="{link}" underline="single"/>
+    <style name="def:link-symbol" foreground="{tag}"/>
+    <style name="def:special-char" foreground="{number}"/>
+    <style name="def:note" foreground="{muted}"/>
+    <style name="def:bracket-match" background="{sel}"/>
+    <style name="def:search-match" background="{sel}"/>
+    <style name="def:spellcheck-error" underline="error"/>
+    <style name="def:diff-line" foreground="{muted}"/>
 </style-scheme>
 "#,
-        id = id, name = name, s = "",
-        bg = hex_or_fallback(&t.background, "#ffffff"), fg = hex_or_fallback(&t.foreground, "#000000"),
-        sel = rgba_to_hex(&t.selection, "#cce5ff"), cl = rgba_to_hex(&t.current_line, "#f0f0f0"),
-        caret = hex_or_fallback(&t.caret, "#000000"),
-        gutter_bg = hex_or_fallback(&t.gutter_background, "#ffffff"),
-        gutter_fg = hex_or_fallback(&t.gutter_foreground, "#888888"),
-        muted = hex_or_fallback(&t.muted, "#888888"),
-        comment = hex_or_fallback(&t.comment, "#888888"), keyword = hex_or_fallback(&t.keyword, "#0000ff"),
-        string = hex_or_fallback(&t.string, "#008000"), number = hex_or_fallback(&t.number, "#0000ff"),
-        type_ = hex_or_fallback(&t.type_, "#800080"), function = hex_or_fallback(&t.function, "#000080"),
-        operator = hex_or_fallback(&t.operator, "#000000"), preprocessor = hex_or_fallback(&t.preprocessor, "#000000"),
-        error = hex_or_fallback(&t.error, "#ff0000"), tag = hex_or_fallback(&t.tag, "#008000"),
-        attribute = hex_or_fallback(&t.attribute, "#0000ff"),
-        markup_heading = hex_or_fallback(&t.markup_heading, "#800080"),
-        markup_bold = hex_or_fallback(&t.markup_bold, "#000000"),
-        markup_italic = hex_or_fallback(&t.markup_italic, "#000000"),
+        id = id, name = name,
+        bg = hex(&t.background, "#ffffff"), fg = hex(&t.foreground, "#000000"),
+        sel = color(&t.selection, "rgba(47,129,247,0.25)"), cl = color(&t.current_line, "rgba(31,35,40,0.05)"),
+        caret = hex(&t.caret, "#000000"),
+        gutter_bg = hex(&t.gutter_background, "#ffffff"),
+        gutter_fg = hex(&t.gutter_foreground, "#888888"),
+        muted = hex(&t.muted, "#888888"),
+        link = hex(&t.link, "#0969da"),
+        comment = hex(&t.comment, "#888888"), keyword = hex(&t.keyword, "#0000ff"),
+        string = hex(&t.string, "#008000"), number = hex(&t.number, "#0000ff"),
+        type_ = hex(&t.type_, "#800080"), function = hex(&t.function, "#000080"),
+        operator = hex(&t.operator, "#000000"), preprocessor = hex(&t.preprocessor, "#000000"),
+        error = hex(&t.error, "#ff0000"), tag = hex(&t.tag, "#008000"),
+        attribute = hex(&t.attribute, "#0000ff"),
+        markup_heading = hex(&t.markup_heading, "#800080"),
+        markup_bold = hex(&t.markup_bold, "#000000"),
+        markup_italic = hex(&t.markup_italic, "#000000"),
     )
 }
 

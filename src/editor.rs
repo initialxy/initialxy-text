@@ -33,7 +33,7 @@ pub struct EditorTab {
 impl EditorTab {
     pub fn new(cfg: &Config, dark: bool, scheme: Option<&sourceview5::StyleScheme>) -> Self {
         let buffer = sourceview5::Buffer::new(None);
-        let ghost_tag = buffer.create_tag(Some("ghost"), &[("foreground", &crate::config::Theme::dark().muted.as_str()), ("foreground-set", &true)]).unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
+        let ghost_tag = buffer.create_tag(Some("ghost"), &[("foreground-rgba", &ghost_rgba(&crate::config::Theme::dark().muted)), ("foreground-set", &true)]).unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
         // Tag colors are re-applied on theme change via apply_theme().
         let find_tag = buffer.create_tag(Some("find-match"), &[("background", &"#2f81f7")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
         let current_tag = buffer.create_tag(Some("find-current"), &[("background", &"#f0883e")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
@@ -116,14 +116,18 @@ impl EditorTab {
 
     pub fn apply_theme(&mut self, cfg: &Config, dark: bool) {
         let theme: &Theme = if dark { &cfg.dark } else { &cfg.light };
-        // Ghost tag: muted, semi-transparent feel via foreground only.
-        self.ghost_tag.set_property("foreground", &theme.muted.as_str());
+        // Ghost tag: muted at 70% opacity (DESIGN_SPEC.md §5).
+        self.ghost_tag.set_property("foreground-rgba", &ghost_rgba(&theme.muted));
         self.view.set_show_right_margin(cfg.editor.ruler > 0);
         self.view.set_right_margin_position(cfg.editor.ruler);
     }
 
-    pub fn apply_font(&self, _size: f64) {
-        // Font size is applied via the app-wide CSS provider (.editor-view), see App::apply_css.
+    pub fn apply_font(&self, size: f64) {
+        // Font size comes from the app-wide CSS provider (.editor-view);
+        // line height 1.55 is split evenly above/below each line.
+        let pad = (size * 0.275).round() as i32;
+        self.view.set_pixels_above_lines(pad);
+        self.view.set_pixels_below_lines(pad);
     }
 
     pub fn cursor_offset(&self) -> usize {
@@ -205,6 +209,14 @@ impl EditorTab {
         let start_char = text[..cursor].chars().count();
         self.ghost = Some(Ghost { start: start_char, end: start_char + suffix.chars().count() });
         true
+    }
+}
+
+/// Muted color at 70% alpha for ghost (auto-fill) text.
+fn ghost_rgba(hex: &str) -> gtk::gdk::RGBA {
+    match gtk::gdk::RGBA::parse(hex) {
+        Ok(rgba) => gtk::gdk::RGBA::new(rgba.red(), rgba.green(), rgba.blue(), 0.7),
+        Err(_) => gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 0.7),
     }
 }
 

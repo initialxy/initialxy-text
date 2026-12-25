@@ -31,6 +31,7 @@ impl PreviewTab {
             .child(&view).vexpand(true).hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .max_content_width(640)
             .build();
         Self { view, scrolled, buffer, source_path, tags }
     }
@@ -68,9 +69,9 @@ fn make_tags(buffer: &gtk::TextBuffer, t: &Theme) -> HashMap<String, gtk::TextTa
     m.insert("bold".into(), mk("bold", &[("weight", &700)]));
     m.insert("italic".into(), mk("italic", &[("style", &pango::Style::Italic)]));
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.tab_bar)), ("background-set", &true)]));
-    m.insert("codeblock".into(), mk("codeblock", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
-    m.insert("link".into(), mk("link", &[("foreground-rgba", &rgba(&t.tag)), ("foreground-set", &true), ("underline", &pango::Underline::Single)]));
+    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.hover)), ("background-set", &true)]));
+    m.insert("codeblock".into(), mk("codeblock", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.hover)), ("background-set", &true)]));
+    m.insert("link".into(), mk("link", &[("foreground-rgba", &rgba(&t.link)), ("foreground-set", &true), ("underline", &pango::Underline::Single)]));
     m.insert("quote".into(), mk("quote", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
     m.insert("table".into(), mk("table", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
     m.insert("muted".into(), mk("muted", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
