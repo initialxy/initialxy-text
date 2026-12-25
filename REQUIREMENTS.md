@@ -5,7 +5,7 @@ fast, minimal UI. No release targets beyond "works on this box".
 
 Status: **implemented and working** — tabs/splits, find & replace,
 auto-fill, Markdown preview, command palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme. 49 tests
+join/sort lines, set-language, line wrap, system GTK theme. 50 tests
 passing; pre-commit hook and GitHub Actions CI in place. The only
 remaining planned work is worker-thread offloading of secondary
 work (`TODO.md`); everything else runs synchronously on the main
@@ -47,7 +47,7 @@ Non-goals (explicitly out of scope):
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §4. |
-| Misc | `walkdir` (quick-open), `dirs`, `serde_json` | File walking for Ctrl+P; config paths; JSON pretty-printing. |
+| Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
 
 Rejected alternatives: Electron/Tauri+web UI (heavier, slower);
 WebKitGTK for preview (a full browser engine, ~80–150 MB RAM even
@@ -292,8 +292,11 @@ palette (opens, or closes if already open).
 | Quick open file | `Ctrl+P` |
 | Fullscreen | `F11` |
 
-Quick open searches the current directory recursively (hidden
-directories and `.git` skipped), most-recent files first.
+Quick open (`Ctrl+P`) lists **one directory only** — like `ls`,
+never a recursive walk: directories first, then files, alphabetical
+(hidden entries skipped). Selecting a directory drills into it;
+`..` goes back up. The header shows the current directory. Typing
+filters the names in the current directory only.
 
 Find bar toggles (also clickable small switches, keyboard-first):
 regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.

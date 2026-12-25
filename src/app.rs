@@ -10,7 +10,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 // ---------- Tabs & panes ----------
 
@@ -260,6 +259,9 @@ pub struct App {
     pub palette_mode: PaletteMode,
     pub palette_items: Vec<(String, String, String)>, // (name, kbd hint, id)
     pub palette_selected: usize,
+    /// Directory shown by Quick Open: one level only, navigated by
+    /// drilling into subdirectories (never a recursive walk).
+    pub quick_open_dir: PathBuf,
     // state
     pub pending_k: bool,
     /// Generation counters for one-shot debounce timers. Each schedule
@@ -416,6 +418,7 @@ impl App {
             palette_mode: PaletteMode::Commands,
             palette_items: Vec::new(),
             palette_selected: 0,
+            quick_open_dir: PathBuf::from("."),
             pending_k: false,
             pending_k_gen: 0,
             autofill_gen: 0,
@@ -1897,6 +1900,10 @@ paned:hover {{ background: @accent_color; }}
         }
     }
     fn open_palette(&mut self, mode: PaletteMode) {
+        if mode == PaletteMode::QuickOpen {
+            // Always start at the cwd; drill down from there.
+            self.quick_open_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        }
         self.palette_mode = mode;
         self.palette_entry.set_text("");
         self.palette_blocker.set_visible(true);
@@ -1931,20 +1938,29 @@ paned:hover {{ background: @accent_color; }}
                 }
             }
             PaletteMode::QuickOpen => {
-                for path in quick_open_files() {
-                    let label = path.display().to_string();
-                    if words.is_empty() || matches(&label) {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| label.clone());
-                        let kbd = path
-                            .parent()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default();
-                        self.palette_items
-                            .push((name, kbd, format!("file:{path:?}")));
+                // One level only: `..` to go up, then the entries of
+                // `quick_open_dir` (directories first). Selecting a
+                // directory drills in; a file opens.
+                if self.quick_open_dir.parent().is_some() {
+                    self.palette_items
+                        .push(("..".into(), String::new(), "up:".into()));
+                }
+                for path in list_dir_entries(&self.quick_open_dir) {
+                    let is_dir = path.is_dir();
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if !words.is_empty() && !matches(&name) {
+                        continue;
                     }
+                    let display = if is_dir { format!("{name}/") } else { name };
+                    let id = if is_dir {
+                        format!("dir:{path:?}")
+                    } else {
+                        format!("file:{path:?}")
+                    };
+                    self.palette_items.push((display, String::new(), id));
                 }
                 self.palette_items.truncate(100);
             }
@@ -1975,16 +1991,18 @@ paned:hover {{ background: @accent_color; }}
         while let Some(c) = self.palette_rows.first_child() {
             self.palette_rows.remove(&c);
         }
-        // Group header (§5: "Commands" / "Files").
+        // Group header: "Commands" / current dir for Quick Open.
         if !self.palette_items.is_empty() {
             let header = match self.palette_mode {
-                PaletteMode::Commands => "Commands",
-                PaletteMode::QuickOpen => "Files",
-                PaletteMode::GoToLine => "",
-                PaletteMode::SetLanguage => "Languages",
+                PaletteMode::Commands => "Commands".to_string(),
+                PaletteMode::QuickOpen => {
+                    format!("Files — {}", self.quick_open_dir.display())
+                }
+                PaletteMode::GoToLine => String::new(),
+                PaletteMode::SetLanguage => "Languages".to_string(),
             };
             if !header.is_empty() {
-                let h = gtk::Label::new(Some(header));
+                let h = gtk::Label::new(Some(&header));
                 h.set_halign(gtk::Align::Start);
                 h.add_css_class("palette-group");
                 self.palette_rows.append(&h);
@@ -2012,8 +2030,7 @@ paned:hover {{ background: @accent_color; }}
             btn.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
                     let mut app = app.borrow_mut();
-                    app.close_palette();
-                    app.run_palette_id(&id);
+                    app.activate_palette_id(&id);
                 }
             });
             self.palette_rows.append(&btn);
@@ -2024,15 +2041,38 @@ paned:hover {{ background: @accent_color; }}
         let Some((_, _, id)) = self.palette_items.get(self.palette_selected).cloned() else {
             return;
         };
-        let query = self.palette_entry.text().to_string();
-        self.close_palette();
         if self.palette_mode == PaletteMode::GoToLine {
+            let query = self.palette_entry.text().to_string();
+            self.close_palette();
             if let Ok(n) = query.trim().parse::<i32>() {
                 self.goto_line(n);
             }
             return;
         }
-        self.run_palette_id(&id);
+        self.activate_palette_id(&id);
+    }
+
+    /// Activate a palette row: Quick Open directory navigation stays
+    /// in the palette; everything else closes it and runs the action.
+    fn activate_palette_id(&mut self, id: &str) {
+        if self.palette_mode == PaletteMode::QuickOpen {
+            if id == "up:" {
+                if let Some(parent) = self.quick_open_dir.parent() {
+                    self.quick_open_dir = parent.to_path_buf();
+                    self.palette_entry.set_text("");
+                    self.refresh_palette();
+                }
+                return;
+            }
+            if let Some(rest) = id.strip_prefix("dir:") {
+                self.quick_open_dir = PathBuf::from(rest);
+                self.palette_entry.set_text("");
+                self.refresh_palette();
+                return;
+            }
+        }
+        self.close_palette();
+        self.run_palette_id(id);
     }
 
     fn run_palette_id(&mut self, id: &str) {
@@ -2847,25 +2887,43 @@ fn commands() -> Vec<(&'static str, &'static str, &'static str)> {
     ]
 }
 
-/// Quick open: recursive walk of cwd, skipping hidden dirs and .git, most-recent first.
-fn quick_open_files() -> Vec<PathBuf> {
-    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for entry in walkdir::WalkDir::new(".")
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !name.starts_with('.') || e.depth() == 0
-        })
-        .filter_map(|e| e.ok())
-    {
-        if entry.file_type().is_file() {
-            if let Some(m) = entry.metadata().ok().and_then(|m| m.modified().ok()) {
-                files.push((m, entry.path().to_path_buf()));
-            }
+/// Quick Open: list ONE directory level (like `ls`), never recursive.
+/// Directories first, then files, each alphabetical (case-insensitive).
+/// Hidden entries are skipped. A single `read_dir` is a short job by
+/// design — no walking, no stat-heavy mtime sorting.
+fn list_dir_entries(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            dirs.push(path);
+        } else {
+            files.push(path);
         }
     }
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.into_iter().map(|(_, p)| p).collect()
+    let by_name = |a: &PathBuf, b: &PathBuf| {
+        a.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase()
+            .cmp(
+                &b.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_lowercase(),
+            )
+    };
+    dirs.sort_by(by_name);
+    files.sort_by(by_name);
+    dirs.into_iter().chain(files).collect()
 }
 
 fn byte_from_char(text: &str, char_off: usize) -> usize {
@@ -3171,6 +3229,33 @@ mod tests {
         let _ = std::fs::remove_file(p1);
         let _ = std::fs::remove_file(p2);
     }
+    #[test]
+    fn list_dir_entries_one_level_dirs_first() {
+        let root = std::env::temp_dir().join(format!("initialxy-listdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("zeta")).unwrap();
+        std::fs::create_dir_all(root.join("Alpha")).unwrap();
+        std::fs::create_dir_all(root.join("zeta/nested")).unwrap();
+        std::fs::write(root.join("zeta/nested/deep.rs"), "").unwrap();
+        std::fs::write(root.join("beta.rs"), "").unwrap();
+        std::fs::write(root.join("Alpha.rs"), "").unwrap();
+        std::fs::write(root.join(".hidden"), "").unwrap();
+        std::fs::create_dir_all(root.join(".hdir")).unwrap();
+
+        let names: Vec<String> = list_dir_entries(&root)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        // Dirs first (alpha order, case-insensitive), then files;
+        // nested contents and hidden entries never appear.
+        assert_eq!(names, vec!["Alpha", "zeta", "Alpha.rs", "beta.rs"]);
+        assert_eq!(
+            list_dir_entries(&root.join("missing")),
+            Vec::<PathBuf>::new()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[gtk::test]
     fn open_path_deduplicates() {
         let app = test_app();

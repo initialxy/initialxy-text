@@ -12,7 +12,7 @@ to worker threads without adding weight (see `TODO.md`).
 Implemented and working: tabs/splits, find & replace, auto-fill,
 Markdown preview, palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, pre-commit hook, and
-GitHub Actions CI. 49 tests passing, zero compiler warnings. The
+GitHub Actions CI. 50 tests passing, zero compiler warnings. The
 only remaining planned work is worker-thread offloading (`TODO.md`);
 everything else runs synchronously on the main thread today. Fix
 history is in `git log`.
@@ -21,7 +21,7 @@ history is in `git log`.
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 49 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 50 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —

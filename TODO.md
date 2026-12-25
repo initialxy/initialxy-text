@@ -75,19 +75,6 @@ thread.
   main loop without touching GTK objects off-thread; stale generations
   are dropped.
 
-### P0 — Quick Open file indexing
-
-Currently `refresh_palette()` re-walks the whole cwd with `WalkDir`,
-stats every file, and sorts all results on **every keystroke** in the
-palette (and on `Ctrl+P`).
-
-- [ ] Walk on a worker thread; filter/sort results on the main thread.
-- [ ] Cache the file list; invalidate only when needed (e.g. on
-      palette open or directory change), not per keystroke.
-- [ ] Debounce palette input before dispatching a search.
-- Acceptance: typing in Quick Open never blocks on directory walking;
-  opening `Ctrl+P` in a tree containing `target/` stays responsive.
-
 ### P0 — Find / replace
 
 Currently `refresh_find()` runs per keystroke in both find and
@@ -161,5 +148,5 @@ optimized).
 
 All P0/P1 worker items: no `std::fs` blocking reads/writes or
 full-document scans on the main thread in interactive paths (except
-small config loads), and the 49 tests still passing. P2/P3 are
+small config loads), and the 50 tests still passing. P2/P3 are
 still open work but not part of the strict done criteria.
