@@ -18,7 +18,7 @@ xdg-open ui_design_proposal/index.html
 | 04 | `screens/04-markdown-preview.html` | Source + native styled preview, inline local image, table, task list |
 | 05 | `screens/05-command-palette.html` | `Ctrl+Shift+P` palette overlay |
 | 06 | `screens/06-find-replace.html` | Floating find bar, regex on, `3 / 42` |
-| 07 | `screens/07-completion.html` | Vim-style inline completion (no popup) |
+| 07 | `screens/07-completion.html` | Auto-fill ghost suggestion (Tab accepts, Esc dismisses) |
 | 08 | `screens/08-light-dark.html` | Light vs dark, same layout, one TOML |
 | 09 | `screens/09-dirty-dialog.html` | Save / Don't Save / Cancel |
 

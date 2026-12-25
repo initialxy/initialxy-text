@@ -29,7 +29,7 @@ Non-goals (explicitly out of scope):
 |---|---|---|
 | Language | **Rust** (stable, already installed: 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11, already installed. No Electron/CEF. |
-| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Ships language definitions for *every* required language (§5). Word completion is our own manual, vim-style state machine (§5), not its popup. |
+| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Ships language definitions for *every* required language (§5). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§5). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/text/text.toml` | One file, hand-edited. See §3. |
@@ -52,7 +52,7 @@ Architecture sketch (single crate, modules, no workspace until needed):
 ```
 main.rs            GTK app entry, window, pane tree root
 config.rs          TOML load, theme → GtkSourceStyleScheme + preview tag colors
-editor.rs          one GtkSourceView buffer/view, language detection, completion
+editor.rs          one GtkSourceView buffer/view, language detection, auto-fill
 pane.rs            split tree (GtkPaned nodes) + tab stacks (leaves)
 tabs.rs            Tab enum: Editor { path: Option<PathBuf> } | MarkdownPreview(path)
 find.rs            find/replace bar, regex scanning, $n expansion
@@ -168,24 +168,26 @@ fallback, else plain text. (Kotlin and Bash were runners-up in the
 surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
 
-Completion — word-based only, no language knowledge, **manual and
-vim-style**:
-- **Never auto-triggered.** Typing never pops anything up. Completion
-  starts only on `Ctrl+N` (next) or `Ctrl+P` (previous).
-- `Ctrl+N`: collect words in the current buffer that start with the
-  word prefix before the cursor, longer than the prefix, deduplicated
-  in order of first appearance. The first `Ctrl+N` inserts the first
-  candidate inline, replacing the prefix; further `Ctrl+N` cycles to
-  the next candidate, `Ctrl+P` cycles back. No popup — the candidate
-  is written into the text, exactly like Vim's insert-mode `Ctrl-N`.
-- `Ctrl+E` or `Esc` cancels and restores the original prefix.
-  `Enter` accepts the current candidate. Any other key accepts the
-  current candidate and resumes normal editing.
-- Case-sensitive by default, min word length configurable via
-  `[editor] completion_min_length` (default 3).
-  Implemented as a small state machine in `editor.rs`, not via
-  GtkSourceView's completion popup. This is the *only* completion.
-  No snippets, no signature help.
+Auto-fill — word-based only, no language knowledge, VS Code-style
+inline ghost suggestion:
+- **Debounced auto-trigger**: after each typed character, wait
+  300 ms of no typing, then attempt a suggestion. Only on insertion
+  keystrokes and only when the cursor sits at the end of a word
+  (next character is a non-word character or end of line).
+- **Ranking**: among words in the current buffer that start with the
+  typed prefix, are longer than it, and match case-sensitively, pick
+  the one with the **highest occurrence frequency** in the file;
+  ties go to the earliest first occurrence. Min prefix length
+  configurable via `[editor] completion_min_length` (default 3).
+- The suggestion appears as **ghost text** after the cursor —
+  faded, not yet part of the document (rendered via a non-undoable
+  buffer insert with a dedicated tag). `Tab` accepts it (it becomes
+  real text); `Esc` dismisses it, restoring the typed prefix. Any
+  other key dismisses it and is then processed normally; with no
+  suggestion showing, `Tab` behaves normally (indent). Cursor
+  movement cancels a pending suggestion.
+- One suggestion at a time, no cycling, no popup. This is the *only*
+  completion. No snippets, no signature help.
 
 ## 6. Markdown preview (feature 3)
 
@@ -249,7 +251,7 @@ toggles the command palette (opens, or closes if already open).
 | Move line up / down | `Alt+↑` / `Alt+↓` |
 | Toggle comment | `Ctrl+/` |
 | Select next occurrence | `Ctrl+D` |
-| Completion next / prev / cancel / accept | `Ctrl+N` / `Ctrl+P` / `Ctrl+E` or `Esc` / `Enter` (manual only, never auto-triggered) |
+| Auto-fill accept / dismiss | `Tab` / `Esc` (ghost suggestion, 300 ms debounce after typing) |
 | Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
 | Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
@@ -298,9 +300,9 @@ accepted limitation: find/replace here is intentionally not advanced.
    `Ctrl+K` chords (§7). `Ctrl+/` comment toggle and `Ctrl+D`
    select-next-occurrence are in v1 (they are VS Code defaults).
    `Ctrl+Shift+P` toggles the palette open/closed.
-6. **Completion**: manual, vim-style inline cycling (`Ctrl+N`/`Ctrl+P`
-   insert candidates into the text; `Ctrl+E`/`Esc` cancel; `Enter`
-   accepts). Never auto-triggered, no popup (§5).
+6. **Auto-fill**: VS Code-style ghost suggestion, 300 ms debounce
+   after typing, highest-frequency word with the same prefix,
+   `Tab` accepts, `Esc` dismisses (§5).
 7. **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
    config, `0` disables (§3). Palette command opens the config file.
 8. **Tab moving**: `Ctrl+Shift+←/→/↑/↓` + palette commands; splits
@@ -327,17 +329,9 @@ packages that happen to be installed; they are not used.)
    highlighting for the 15 grammars, theme TOML + light/dark.
 2. **M2 — tabs & splits**: pane tree, tab stacks, hotkeys, dirty prompt,
    tab moving, external-change prompt.
-3. **M3 — find/replace + completion**: regex bar, `$n` expansion,
-   word completion, command palette + quick open.
+3. **M3 — find/replace + auto-fill**: regex bar, `$n` expansion,
+   debounced frequency-ranked auto-fill, command palette + quick open.
 4. **M4 — Markdown preview**: native GtkTextView tab, live render.
 5. **M5 — polish**: zoom, fullscreen, go-to-line, config validation,
    README with install/usage. Manual smoke test on this machine.
 
-## 12. Pending — to revisit
-
-Completion key precedence (§5, §7), deferred by owner: `Ctrl+N` is
-listed both as New Tab and completion-next, `Ctrl+P` both as
-quick-open and completion-previous. Candidates: (a) state-based —
-`Ctrl+N` completes when a word prefix is present, else new tab;
-`Ctrl+P` steps back while cycling, else quick-open; (b) completion
-wins always, new tab via palette only. Revisit before M3.

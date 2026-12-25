@@ -38,9 +38,8 @@ Splits are a binary tree of `GtkPaned` leaves (screen 03). Each leaf
 is an independent tab stack; a leaf with one tab shows no tab bar.
 Closing the last tab of a leaf merges the split. The find/replace bar
 is a floating card docked top-right (screen 06); the palette is a
-centered overlay (screen 05); completion has no UI widget at all —
-the candidate is written inline (screen 07). The only dialog is the
-dirty-tab prompt (09).
+centered overlay (screen 05); auto-fill shows as ghost text inline
+(screen 07). The only dialog is the dirty-tab prompt (09).
 
 ## Typography
 
@@ -102,11 +101,10 @@ REQUIREMENTS.md §3.
   valid pattern highlighted and shows the error inline.
 - **Palette**: single input + grouped list (Commands, Recent files),
   selected row filled with accent. `Ctrl+Shift+P` toggles it.
-- **Completion**: no popup at all. Vim-style inline cycling: `Ctrl+N`
-  writes the next buffer word into the text (the inserted suffix is
-  briefly shown in the accent color in mockups only), `Ctrl+P` steps
-  back, `Ctrl+E`/`Esc` restores the typed prefix, `Enter` accepts.
-  Never auto-triggered while typing.
+- **Auto-fill**: VS Code-style ghost text. After 300 ms of no typing,
+  the highest-frequency word in the file sharing the typed prefix is
+  shown faded after the cursor. `Tab` accepts, `Esc` dismisses, any
+  other key dismisses and types normally. No popup, no cycling.
 - **Preview**: proportional text, scaled headings, blockquote left
   rule, aligned monospace tables, local images inline (downscaled),
   remote images as `[image: alt]` placeholders. Read-only; selection
