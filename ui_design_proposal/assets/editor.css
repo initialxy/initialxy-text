@@ -72,12 +72,15 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 .panes.vertical .divider { width:auto; height:4px; cursor:row-resize; }
 
 /* ---- Floating find / replace bar ---- */
-.findbar { position:relative; margin:10px 12px 0 auto; width:430px; background:var(--card);
-           border:1px solid var(--border); border-radius:8px; padding:8px; display:flex;
-           flex-direction:column; gap:6px; box-shadow:0 8px 24px rgba(0,0,0,.35); }
+.findbar { position:relative; margin:10px 12px 0 auto; width:min(470px, calc(100% - 24px));
+           background:var(--card); border:1px solid var(--border); border-radius:8px;
+           padding:8px; display:flex; flex-direction:column; gap:6px;
+           box-shadow:0 8px 24px rgba(0,0,0,.35); }
 .findbar .row { display:flex; gap:6px; align-items:center; }
-.findbar input { flex:1; background:var(--input); color:var(--fg); border:1px solid var(--border);
-                 border-radius:6px; padding:6px 8px; font:inherit; font-size:13px; }
+.findbar .row > * { flex:none; }
+.findbar input { flex:1 1 auto; min-width:0; background:var(--input); color:var(--fg);
+                 border:1px solid var(--border); border-radius:6px; padding:6px 8px;
+                 font:inherit; font-size:13px; }
 .findbar .count { font-size:12px; color:var(--muted); white-space:nowrap; }
 .toggle { font-size:11px; padding:3px 7px; border-radius:5px; border:1px solid var(--border);
           color:var(--muted); background:transparent; }
@@ -87,7 +90,7 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 
 /* ---- Command palette ---- */
 .overlay { position:relative; }
-.overlay::before { content:""; position:absolute; inset:0; background:rgba(0,0,0,.45); }
+.overlay::before { content:""; position:absolute; inset:0; background:rgba(0,0,0,.45); z-index:1; }
 .palette { position:relative; width:min(620px,90%); margin:12vh auto 0; background:var(--card);
            border:1px solid var(--border); border-radius:10px; overflow:hidden;
            box-shadow:0 20px 50px rgba(0,0,0,.5); }
@@ -132,8 +135,10 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 .preview .hr { border:0; border-top:1px solid var(--border); margin:1.4em 0; }
 
 /* ---- Dialog ---- */
-.dialog { width:360px; margin:16vh auto 0; background:var(--card); border:1px solid var(--border);
-          border-radius:10px; padding:18px; box-shadow:0 20px 50px rgba(0,0,0,.5); position:relative; }
+.dialog { width:360px; max-width:calc(100% - 48px); position:absolute; top:50%; left:50%;
+          transform:translate(-50%,-50%); z-index:2; background:var(--card);
+          border:1px solid var(--border); border-radius:10px; padding:18px;
+          box-shadow:0 20px 50px rgba(0,0,0,.5); }
 .dialog h2 { font-size:15px; margin:0 0 8px; }
 .dialog p { font-size:13px; color:var(--muted); margin:0 0 16px; }
 .dialog .actions { display:flex; justify-content:flex-end; gap:8px; }
