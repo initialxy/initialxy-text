@@ -3,13 +3,16 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
 
-Status: **M1–M5 implemented** (38 tests passing). The bespoke design
+Status: **M1–M5 implemented** (51 tests passing). The bespoke design
 pass (`ui_design_proposal/`, deleted) is superseded: the look-and-feel
 requirement is now system-level GTK theming only (see `DESIGN_SPEC.md`).
-The migration to that design, worker-thread offloading, and the new
-features in `TODO.md` are specified but **not yet implemented** — the
-code still contains the old TOML light/dark theming and synchronous
-main-thread work. Git initialized on `main`, no remote.
+The editor features in `TODO.md` items 1–6, 8, 9 are implemented
+(zoom, JSON/JSONL/YAML/TOML highlighting, set-language, JSON
+formatting, join/sort lines, line wrap, split-pane blank fix); the
+system-theme migration, worker-thread offloading, and commit hook
+remain unimplemented — the code still contains the old TOML
+light/dark theming and synchronous main-thread work. Git initialized
+on `main`, no remote.
 
 ## 1. Goals / non-goals
 
@@ -106,7 +109,14 @@ Example:
 [editor]
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
+wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 ```
+
+**Line wrap** (planned, `TODO.md` item 8): long lines wrap by default
+(`WrapMode::WordChar`); `[editor] wrap = false` switches to horizontal
+scrolling instead. A "View: Toggle Line Wrap" palette command
+(proposed hotkey `Alt+Z`) switches between the two for all open
+editors immediately. Currently the editor is always unwrapped.
 
 **Right-margin ruler**: a subtle vertical guide line at the configured
 column (default **120**), drawn by GtkSourceView's right margin —
@@ -270,6 +280,7 @@ toggles the command palette (opens, or closes if already open).
 | Select next occurrence | `Ctrl+D` |
 | Auto-fill accept / dismiss | `Tab` / `Esc` (ghost suggestion, 300 ms debounce after typing) |
 | Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
+| Toggle line wrap (planned) | `Alt+Z` (proposed) |
 | Set language (planned) | palette only initially; `Ctrl+K` `M` under consideration |
 | Format JSON document (planned) | `Shift+Alt+F` (proposed) |
 | Join lines (planned) | `Ctrl+J` (proposed) |
@@ -352,6 +363,9 @@ accepted limitation: find/replace here is intentionally not advanced.
     exists; verification only.
 15. **Commit hook** (2026-12-25): rustfmt + Clippy + tests via a
     versioned pre-commit hook (`TODO.md` item 7).
+16. **Line wrap** (2026-12-25): wrap long lines by default
+    (`WordChar`), `[editor] wrap` config, toggle command
+    (`Alt+Z` proposed) — `TODO.md` item 8, not yet implemented.
 
 ## 10. Dependencies
 

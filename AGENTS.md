@@ -12,8 +12,9 @@ to worker threads without adding weight (see `TODO.md`).
 M1–M5 implemented; 38 tests passing, zero compiler warnings. The
 code still contains the superseded TOML light/dark theming and
 synchronous main-thread secondary work — the system-theme
-migration, worker offloading, and new features are specified in
-`TODO.md` and not yet implemented. Recent fix history (palette
+migration and worker offloading are specified in `TODO.md` and not
+yet implemented. The editor features in `TODO.md` items 1–6, 8, 9
+are implemented (51 tests). Recent fix history (palette
 crash, ghost cursor jump, find-bar rebuild, native dialogs, bundled
 language specs) is in `git log`.
 

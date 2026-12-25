@@ -70,9 +70,9 @@ Already present: `Ctrl+=` / `Ctrl++`, `Ctrl+-`, `Ctrl+0` in
 `handle_key` (`src/app.rs:1821`), `set_zoom` clamps 8–32 px and
 applies to editor (and preview at `zoom + 2`).
 
-- [ ] Verify interactively: `Ctrl++` (Shift+=) zooms in, `Ctrl+-`
+- [x] Verify interactively: `Ctrl++` (Shift+=) zooms in, `Ctrl+-`
       out, `Ctrl+0` resets, on the editor area at least.
-- [ ] Fix palette shortcut labels if they misstate the keys
+- [x] Fix palette shortcut labels if they misstate the keys
       (currently `Ctrl+=`).
 
 ### 2. JSON / JSONL / YAML / TOML syntax highlighting
@@ -81,9 +81,9 @@ The `.lang` specs are already bundled (`json`, `yaml`, `toml` ids
 in `data/language-specs/`, wired in `src/lang_specs.rs`) — only the
 extension mapping is missing in `src/language.rs`.
 
-- [ ] Map `json`/`jsonl` → `json`, `yaml`/`yml` → `yaml`,
+- [x] Map `json`/`jsonl` → `json`, `yaml`/`yml` → `yaml`,
       `toml` → `toml` in `language_for_path`.
-- [ ] Add `language.rs` tests for the new extensions (incl.
+- [x] Add `language.rs` tests for the new extensions (incl.
       case-insensitivity and `.jsonl`).
 
 ### 3. Explicitly set language
@@ -91,13 +91,13 @@ extension mapping is missing in `src/language.rs`.
 No such command exists today; language is auto-detected on load
 (`EditorTab::detect_language`).
 
-- [ ] Palette picker listing the supported languages (incl. the
+- [x] Palette picker listing the supported languages (incl. the
       new ones from item 2); choosing one sets the focused editor's
       buffer language immediately.
-- [ ] Explicit choice overrides auto-detection for that tab and
+- [x] Explicit choice overrides auto-detection for that tab and
       survives subsequent edits (detection only runs on load).
       Not persisted to disk.
-- [ ] Hotkey decision: palette-only initially; consider the VS Code
+- [x] Hotkey decision: palette-only initially; consider the VS Code
       chord `Ctrl+K M`.
 
 ### 4. JSON auto-format (JSON only)
@@ -105,32 +105,32 @@ No such command exists today; language is auto-detected on load
 No formatter exists. Use `serde_json` (adds only that crate; `serde`
 is already a dependency).
 
-- [ ] Palette command (proposed hotkey `Shift+Alt+F`, VS Code's):
+- [x] Palette command (proposed hotkey `Shift+Alt+F`, VS Code's):
       parse the whole document and pretty-print with 2-space indent.
-- [ ] `.jsonl`: format each non-empty line independently.
-- [ ] Gate on language being `json`/`jsonl` (detected or explicitly
+- [x] `.jsonl`: format each non-empty line independently.
+- [x] Gate on language being `json`/`jsonl` (detected or explicitly
       set). Invalid JSON: leave the buffer untouched, no crash.
-- [ ] Single undo action; mark dirty on change.
+- [x] Single undo action; mark dirty on change.
 
 ### 5. Join lines
 
 New edit command, VS Code-like:
 
-- [ ] For every line touched by the selection: trim each line, then
+- [x] For every line touched by the selection: trim each line, then
       join with a single space into one line, preserving the first
       line's leading indentation.
-- [ ] No selection: join the current line with the next line.
-- [ ] Single undo action; mark dirty. Palette command + proposed
+- [x] No selection: join the current line with the next line.
+- [x] Single undo action; mark dirty. Palette command + proposed
       hotkey `Ctrl+J`.
 
 ### 6. Sort lines (ascending and descending)
 
 Two separate commands, VS Code-like:
 
-- [ ] `Sort Lines Ascending` and `Sort Lines Descending`: sort the
+- [x] `Sort Lines Ascending` and `Sort Lines Descending`: sort the
       lines touched by the selection lexicographically (full line
       text, stable sort). No selection: no-op (decision to confirm).
-- [ ] Single undo action; mark dirty. Palette commands; hotkeys
+- [x] Single undo action; mark dirty. Palette commands; hotkeys
       optional (VS Code has none by default).
 
 ### 7. Commit hook: rustfmt + Clippy + tests
@@ -149,6 +149,46 @@ Rust has both: **rustfmt** (auto-formatter, `cargo fmt`) and
       `git config core.hooksPath .githooks` in `AGENTS.md`.
 - [ ] Hook fails the commit on any check failure; no auto-fix
       inside the hook (use `--check`, fix locally).
+
+### 8. Line wrap by default, configurable, toggleable
+
+Currently `EditorTab::new` sets `WrapMode::None` (horizontal scroll
+only, `src/editor.rs`); `EditorSettings` has only `ruler` and
+`completion_min_length`.
+
+- [x] Default to wrapping long lines (`WrapMode::WordChar`).
+- [x] Configurable via `[editor] wrap = true/false` (default `true`)
+      in the config file, applied on load and on config reload.
+- [x] Palette command "View: Toggle Line Wrap" (proposed hotkey
+      `Alt+Z`, VS Code's) switching between wrap and horizontal
+      scroll for all open editors immediately; horizontal scrollbar
+      only needed in the unwrapped state.
+
+### 9. BUG: blank editor after moving a tab into a split pane
+
+Repro (clean tabs):
+
+1. Open two tabs in one pane (`Ctrl+N` twice).
+2. `Ctrl+Shift+→` — move the active tab into a new right split.
+3. Either `Ctrl+W` (close the moved tab) or `Ctrl+Shift+←`
+   (move it back) — the editor area becomes completely blank.
+4. After `Ctrl+W`, `Ctrl+O` shows the empty-tree hint
+   ("Ctrl+O to open a file") as if no tabs remained.
+
+Expected: closing the moved tab leaves the other tab visible;
+moving it back restores a single pane with both tabs.
+
+Suspected area (not yet diagnosed): `move_tab` /
+`remove_tab_entry` / `rebuild_root` / `add_tab_to_leaf`
+(`src/app.rs`) — ordering around `unparent()` + `rebuild_root()` +
+`refresh_leaf()`, and closed-tab widgets never being removed from
+the old `GtkStack`. Existing `move_tab_*` tests assert tree state
+only, not widget mapping, so they miss this.
+
+- [x] Reproduce, find the root cause, fix it.
+- [x] Add regression tests asserting the remaining leaf's stack
+      visible child and tree leaf count after move-then-close and
+      move-then-move-back.
 
 ## Baseline (audit, 2025-12-25)
 

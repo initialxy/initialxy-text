@@ -31,7 +31,9 @@ light/dark themes) is deleted and superseded by this file.
 ## 2. Surfaces
 
 - **Editor** — default `GtkSourceView` styling; monospace, 13 px
-  base (zoomable with `Ctrl+=`/`-`/`0`), line height 1.55. Ghost
+  base (zoomable with `Ctrl+=`/`-`/`0`), line height 1.55, long
+  lines wrap by default (`WordChar`, toggleable — see
+  `REQUIREMENTS.md` §3). Ghost
   auto-fill text is dimmed only (reduced opacity, no custom hue).
 - **Markdown preview** — default `GtkTextView` colors. Tags carry
   weight, size, and family only (headings 28/21/17/15 px bold, body
@@ -47,7 +49,7 @@ light/dark themes) is deleted and superseded by this file.
 - Bundled language specs (`data/language-specs/`) stay: Arch's
   `gtksourceview5` ships none. TypeScript still highlights as JS.
 - Config, if kept, holds only editor settings (ruler,
-  `completion_min_length`) — no theme keys.
+  `completion_min_length`, `wrap`) — no theme keys.
 
 ## 4. Migration checklist (implementation, not yet done)
 

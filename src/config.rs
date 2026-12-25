@@ -153,9 +153,10 @@ impl Theme {
 pub struct EditorSettings {
     pub ruler: u32,
     pub completion_min_length: usize,
+    pub wrap: bool,
 }
 impl Default for EditorSettings {
-    fn default() -> Self { Self { ruler: 120, completion_min_length: 3 } }
+    fn default() -> Self { Self { ruler: 120, completion_min_length: 3, wrap: true } }
 }
 
 #[derive(Debug, Clone)]
@@ -190,6 +191,7 @@ pub fn load() -> Config {
         if let Some(m) = ed.get("completion_min_length").and_then(|x| x.as_integer()) {
             cfg.editor.completion_min_length = m.max(0) as usize;
         }
+        if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) { cfg.editor.wrap = w; }
     }
     cfg
 }
@@ -271,6 +273,7 @@ markup_italic = "#e6edf3"
 [editor]
 ruler = 120
 completion_min_length = 3
+wrap = true
 "##.to_string()
 }
 
@@ -386,6 +389,7 @@ mod tests {
         let cfg = Config::default();
         assert_eq!(cfg.editor.ruler, 120);
         assert_eq!(cfg.editor.completion_min_length, 3);
+        assert!(cfg.editor.wrap, "line wrap defaults on");
     }
     #[test]
     fn from_table_partial_override() {

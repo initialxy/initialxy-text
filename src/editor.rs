@@ -28,6 +28,9 @@ pub struct EditorTab {
     pub suppress_dirty: bool,
     /// Set when the app is about to move the cursor programmatically (ghost insert).
     pub internal_cursor_move: bool,
+    /// Explicit language override from the set-language picker; when
+    /// set, it wins over extension/shebang detection until changed.
+    pub language_override: Option<String>,
 }
 
 impl EditorTab {
@@ -60,17 +63,16 @@ impl EditorTab {
         view.set_bottom_margin(6);
         view.set_pixels_above_lines(2);
         view.set_pixels_below_lines(2);
-        view.set_wrap_mode(gtk::WrapMode::None);
         let _ = dark;
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view).vexpand(true).hexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .hscrollbar_policy(if cfg.editor.wrap { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic })
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .build();
         let mut tab = Self {
             buffer, view, scrolled, path: None, dirty: false, ghost: None,
             last_mtime: None, ghost_tag, find_tag, current_tag,
-            suppress_dirty: false, internal_cursor_move: false,
+            suppress_dirty: false, internal_cursor_move: false, language_override: None,
         };
         tab.apply_theme(cfg, dark);
         tab
@@ -100,13 +102,20 @@ impl EditorTab {
     }
 
     pub fn detect_language(&self) {
-        if let Some(id) = language::detect_language(self.path.as_deref(), &self.text()) {
-            if let Some(lang) = sourceview5::LanguageManager::default().language(id) {
-                self.buffer.set_language(Some(&lang));
-            }
-        } else {
-            self.buffer.set_language(None);
+        let id = self.language_override.as_deref()
+            .or_else(|| language::detect_language(self.path.as_deref(), &self.text()));
+        match id.and_then(|id| sourceview5::LanguageManager::default().language(id)) {
+            Some(lang) => self.buffer.set_language(Some(&lang)),
+            None => self.buffer.set_language(None),
         }
+    }
+
+    /// Set an explicit language (set-language picker); `None` or an
+    /// unknown id clears highlighting. Persists across edits and
+    /// file loads until changed.
+    pub fn set_language(&mut self, id: Option<&str>) {
+        self.language_override = id.map(str::to_string);
+        self.detect_language();
     }
 
     pub fn mark_dirty(&mut self, dirty: bool) {
@@ -120,6 +129,13 @@ impl EditorTab {
         self.ghost_tag.set_property("foreground-rgba", &ghost_rgba(&theme.muted));
         self.view.set_show_right_margin(cfg.editor.ruler > 0);
         self.view.set_right_margin_position(cfg.editor.ruler);
+        self.set_wrap(cfg.editor.wrap);
+    }
+
+    /// Wrap long lines (WordChar) or scroll horizontally.
+    pub fn set_wrap(&self, wrap: bool) {
+        self.view.set_wrap_mode(if wrap { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
+        self.scrolled.set_hscrollbar_policy(if wrap { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic });
     }
 
     pub fn apply_font(&self, size: f64) {
@@ -137,6 +153,125 @@ impl EditorTab {
     pub fn place_cursor(&self, offset: usize) {
         let iter = self.buffer.iter_at_offset(offset as i32);
         self.buffer.place_cursor(&iter);
+    }
+
+    /// Line range covered by the current selection, or the cursor line
+    /// alone when there is no selection. A selection ending at column 0
+    /// of a line does not include that line.
+    fn line_range(&self) -> (usize, usize) {
+        if let Some((start, end)) = self.buffer.selection_bounds() {
+            let end_line = if end.line_offset() == 0 && end.line() > start.line() {
+                end.line() - 1
+            } else {
+                end.line()
+            };
+            (start.line().max(0) as usize, end_line.max(0) as usize)
+        } else {
+            let line = self.buffer.iter_at_mark(&self.buffer.get_insert()).line().max(0) as usize;
+            (line, line)
+        }
+    }
+
+    /// Read the text of lines `start..=end` (no line terminators).
+    fn read_lines(&self, start: usize, end: usize) -> Vec<String> {
+        (start..=end).filter_map(|line| {
+            let iter = self.buffer.iter_at_line(line as i32)?;
+            let next = self.buffer.iter_at_line(line as i32 + 1).unwrap_or_else(|| self.buffer.end_iter());
+            let text = self.buffer.text(&iter, &next, true).to_string();
+            Some(text.strip_suffix('\n').unwrap_or(&text).to_string())
+        }).collect()
+    }
+
+    /// Replace lines `start..=end` with `replacement` (no trailing newline
+    /// handling: a newline is re-added when a following line exists).
+    /// One user action; cursor lands at the end of the replacement.
+    fn replace_lines(&mut self, start: usize, end: usize, replacement: &str) {
+        let last = (self.buffer.line_count() - 1).max(0) as usize;
+        let mut del_start = self.buffer.iter_at_line(start as i32).unwrap();
+        let mut del_end = self.buffer.iter_at_line(end as i32 + 1).unwrap_or_else(|| self.buffer.end_iter());
+        let keep_newline = end < last;
+        self.suppress_dirty = true;
+        self.buffer.begin_user_action();
+        self.buffer.delete(&mut del_start, &mut del_end);
+        let mut at = self.buffer.iter_at_line(start as i32).unwrap();
+        if keep_newline { self.buffer.insert(&mut at, &format!("{replacement}\n")); } else { self.buffer.insert(&mut at, replacement); }
+        self.buffer.end_user_action();
+        self.suppress_dirty = false;
+        self.internal_cursor_move = true;
+        self.place_cursor(self.buffer.iter_at_line(start as i32).unwrap().offset().max(0) as usize + replacement.chars().count());
+        self.internal_cursor_move = false;
+        self.mark_dirty(true);
+    }
+
+    /// Join the selected lines (or the current line with the next one)
+    /// into one line: each line trimmed, joined with a single space,
+    /// first line's indent preserved.
+    pub fn join_lines(&mut self) {
+        let (start, mut end) = self.line_range();
+        if end == start && end + 1 < self.buffer.line_count().max(0) as usize { end += 1; }
+        if end == start { return; }
+        let lines = self.read_lines(start, end);
+        let indent_len = lines.first().map(|l| l.len() - l.trim_start().len()).unwrap_or(0);
+        let indent = &lines.first().map(|l| &l[..indent_len]).unwrap_or(&"");
+        let joined: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        if joined.is_empty() { return; }
+        self.replace_lines(start, end, &format!("{indent}{}", joined.join(" ")));
+    }
+
+    /// Stable lexicographic sort of the selected lines (current line
+    /// alone when there is no selection, i.e. a no-op).
+    pub fn sort_lines(&mut self, ascending: bool) {
+        let (start, end) = self.line_range();
+        if end == start { return; }
+        let mut lines = self.read_lines(start, end);
+        if ascending { lines.sort(); } else { lines.sort_by(|a, b| b.cmp(a)); }
+        self.replace_lines(start, end, &lines.join("\n"));
+    }
+
+    /// Pretty-print JSON (2-space indent); `.jsonl` files format one
+    /// object per line. Invalid JSON leaves the buffer untouched.
+    /// Returns true when formatting was applied (or already formatted).
+    pub fn format_json(&mut self) -> bool {
+        let text = self.text();
+        let is_jsonl = self.path.as_deref().and_then(|p| p.extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
+        let formatted = if is_jsonl {
+            let mut out = Vec::new();
+            for line in text.lines() {
+                if line.trim().is_empty() { continue; }
+                match serde_json::from_str::<serde_json::Value>(line) {
+                    Ok(v) => out.push(serde_json::to_string_pretty(&v).unwrap_or_default()),
+                    Err(_) => return false,
+                }
+            }
+            let mut joined = out.join("\n");
+            if text.ends_with('\n') { joined.push('\n'); }
+            joined
+        } else {
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(v) => {
+                    let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
+                    if text.ends_with('\n') { s.push('\n'); }
+                    s
+                }
+                Err(_) => return false,
+            }
+        };
+        if formatted == text { return true; }
+        self.suppress_dirty = true;
+        self.buffer.begin_user_action();
+        let mut start = self.buffer.start_iter();
+        let mut end = self.buffer.end_iter();
+        self.buffer.delete(&mut start, &mut end);
+        let mut at = self.buffer.start_iter();
+        self.buffer.insert(&mut at, &formatted);
+        self.buffer.end_user_action();
+        self.suppress_dirty = false;
+        self.internal_cursor_move = true;
+        self.place_cursor(0);
+        self.internal_cursor_move = false;
+        self.mark_dirty(true);
+        true
     }
 
     // ---- ghost (auto-fill) ----
@@ -311,6 +446,81 @@ mod tests {
         let mut tab = tab_with("word word");
         tab.place_cursor(tab.text().len());
         assert!(!tab.maybe_suggest(3));
+    }
+    #[gtk::test]
+    fn join_lines_no_selection_joins_with_next() {
+        let mut tab = tab_with("    hello\nworld\nnext\n");
+        tab.place_cursor(0);
+        tab.join_lines();
+        assert_eq!(tab.text(), "    hello world\nnext\n");
+        assert!(tab.dirty);
+    }
+    #[gtk::test]
+    fn join_lines_selection_trims_and_preserves_indent() {
+        let mut tab = tab_with("  one  \n  two\n\tthree\nfour\n");
+        let s = tab.buffer.iter_at_offset(0);
+        let e = tab.buffer.iter_at_offset("  one  \n  two\n\tthree\n".chars().count() as i32);
+        tab.buffer.select_range(&s, &e);
+        tab.join_lines();
+        assert_eq!(tab.text(), "  one two three\nfour\n");
+    }
+    #[gtk::test]
+    fn join_lines_last_line_is_noop() {
+        let mut tab = tab_with("only");
+        tab.place_cursor(0);
+        tab.join_lines();
+        assert_eq!(tab.text(), "only");
+        assert!(!tab.dirty);
+    }
+    #[gtk::test]
+    fn sort_lines_ascending_and_descending() {
+        let mut tab = tab_with("banana\napple\ncherry\n");
+        let s = tab.buffer.iter_at_offset(0);
+        let e = tab.buffer.end_iter();
+        tab.buffer.select_range(&s, &e);
+        tab.sort_lines(true);
+        assert_eq!(tab.text(), "apple\nbanana\ncherry\n");
+        let s = tab.buffer.iter_at_offset(0);
+        let e = tab.buffer.end_iter();
+        tab.buffer.select_range(&s, &e);
+        tab.sort_lines(false);
+        assert_eq!(tab.text(), "cherry\nbanana\napple\n");
+    }
+    #[gtk::test]
+    fn format_json_pretty_prints() {
+        let mut tab = tab_with("{\"b\":1,\"a\":[1,2]}");
+        assert!(tab.format_json());
+        // Keys are sorted (serde_json::Value uses a BTreeMap).
+        assert_eq!(tab.text(), "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}");
+        assert!(tab.dirty);
+    }
+    #[gtk::test]
+    fn format_json_invalid_leaves_buffer_untouched() {
+        let mut tab = tab_with("{not json");
+        assert!(!tab.format_json());
+        assert_eq!(tab.text(), "{not json");
+        assert!(!tab.dirty);
+    }
+    #[gtk::test]
+    fn format_jsonl_formats_each_line() {
+        let mut tab = tab_with("{\"a\":1}\n{\"b\":2}\n");
+        tab.path = Some(PathBuf::from("data.jsonl"));
+        assert!(tab.format_json());
+        assert_eq!(tab.text(), "{\n  \"a\": 1\n}\n{\n  \"b\": 2\n}\n");
+        let mut bad = tab_with("{\"a\":1}\nnope\n");
+        bad.path = Some(PathBuf::from("data.jsonl"));
+        assert!(!bad.format_json());
+        assert_eq!(bad.text(), "{\"a\":1}\nnope\n");
+    }
+    #[gtk::test]
+    fn language_override_persists_across_edits() {
+        let mut tab = tab_with("fn main() {}");
+        tab.set_language(Some("rust"));
+        assert_eq!(tab.language_override.as_deref(), Some("rust"));
+        tab.set_text("changed");
+        assert_eq!(tab.language_override.as_deref(), Some("rust"), "override survives set_text");
+        tab.set_language(None);
+        assert_eq!(tab.language_override, None);
     }
     #[gtk::test]
     fn tie_breaks_to_earliest_occurrence() {

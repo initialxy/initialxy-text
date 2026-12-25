@@ -147,7 +147,7 @@ pub(crate) enum PendingKind {
 pub enum Dir { Left, Right, Up, Down }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum PaletteMode { Commands, QuickOpen, GoToLine }
+pub(crate) enum PaletteMode { Commands, QuickOpen, GoToLine, SetLanguage }
 
 #[derive(Clone, Copy)]
 enum FindAction { Prev, Next, ReplaceOne, ReplaceAll, Close }
@@ -448,6 +448,18 @@ paned:hover {{ background: {accent}; }}
         self.refresh_all_previews();
     }
 
+    fn toggle_wrap(&mut self) {
+        self.config.editor.wrap = !self.config.editor.wrap;
+        let wrap = self.config.editor.wrap;
+        let mut leaves = Vec::new();
+        self.tree.leaves(&mut leaves);
+        for leaf in leaves {
+            for tab in &leaf.borrow().tabs.clone() {
+                if let TabKind::Editor(e) = &tab.kind { e.borrow().set_wrap(wrap); }
+            }
+        }
+    }
+
     fn toggle_theme(&mut self) {
         self.dark = !self.dark;
         self.apply_css();
@@ -457,9 +469,19 @@ paned:hover {{ background: {accent}; }}
     // ---------- pane tree ----------
 
     fn rebuild_root(&self) {
-        while let Some(child) = self.root_holder.first_child() { self.root_holder.remove(&child); }
+        // Detach every leaf container from its current parent first,
+        // using the parent-appropriate API. Bare unparent() on a
+        // GtkPaned child only clears the parent pointer — the Paned
+        // still stores the container as its start/end child, and when
+        // the old Paned is destroyed it unparents the container again,
+        // stealing it from the fresh tree (blank editor area).
         let mut leaves = Vec::new();
         self.tree.leaves(&mut leaves);
+        for leaf in &leaves {
+            let container = leaf.borrow().container.clone();
+            detach_container(&container.upcast());
+        }
+        while let Some(child) = self.root_holder.first_child() { self.root_holder.remove(&child); }
         if leaves.is_empty() {
             let hint = gtk::Label::new(Some("Ctrl+O to open a file"));
             hint.set_halign(gtk::Align::Center); hint.set_valign(gtk::Align::Center);
@@ -484,8 +506,14 @@ paned:hover {{ background: {accent}; }}
         let widget = entry.widget();
         let name = format!("tab-{}", entry.uid);
         // GtkStack::add_named does not reparent: detach from the old stack
-        // first when moving a tab between leaves.
-        if widget.parent().is_some() { widget.unparent(); }
+        // first when moving a tab between leaves. Use GtkStack::remove
+        // (not bare unparent) so the page leaves the old stack's
+        // name table — otherwise add_named warns about a duplicate
+        // child name when the tab moves back.
+        if let Some(parent) = widget.parent() {
+            if let Some(stack) = parent.downcast_ref::<gtk::Stack>() { stack.remove(&widget); }
+            else { widget.unparent(); }
+        }
         leaf.stack.add_named(&widget, Some(&name));
         leaf.stack.set_visible_child_name(&name);
         // unparent() leaves the visible flag set, so the stack's
@@ -820,6 +848,7 @@ paned:hover {{ background: {accent}; }}
                 let mut leaf = leaf.borrow_mut();
                 if let Some(pos) = leaf.tabs.iter().position(|t| t.uid == tab.uid) {
                     leaf.tabs.remove(pos);
+                    leaf.stack.remove(&tab.widget());
                     if leaf.active >= leaf.tabs.len() { leaf.active = leaf.tabs.len().saturating_sub(1); }
                     true
                 } else { false }
@@ -1414,6 +1443,13 @@ paned:hover {{ background: {accent}; }}
                 // Single pseudo-item; Enter uses the query text directly.
                 self.palette_items.push(("Go to line…".into(), String::new(), "goto".into()));
             }
+            PaletteMode::SetLanguage => {
+                for (name, id) in crate::language::language_names() {
+                    if words.is_empty() || matches(name) {
+                        self.palette_items.push((name.to_string(), String::new(), format!("lang:{id}")));
+                    }
+                }
+            }
         }
         if self.palette_selected >= self.palette_items.len() { self.palette_selected = 0; }
         self.rebuild_palette_rows();
@@ -1427,6 +1463,7 @@ paned:hover {{ background: {accent}; }}
                 PaletteMode::Commands => "Commands",
                 PaletteMode::QuickOpen => "Files",
                 PaletteMode::GoToLine => "",
+                PaletteMode::SetLanguage => "Languages",
             };
             if !header.is_empty() {
                 let h = gtk::Label::new(Some(header));
@@ -1475,6 +1512,12 @@ paned:hover {{ background: {accent}; }}
     }
 
     fn run_palette_id(&mut self, id: &str) {
+        if let Some(rest) = id.strip_prefix("lang:") {
+            if let Some(e) = self.focused_editor() {
+                e.borrow_mut().set_language(if rest.is_empty() { None } else { Some(rest) });
+            }
+            return;
+        }
         if let Some(rest) = id.strip_prefix("file:") {
             let path = rest.parse::<PathBuf>().ok();
             if let Some(path) = path { self.open_path(path); }
@@ -1503,6 +1546,10 @@ paned:hover {{ background: {accent}; }}
             "replace" => self.open_find(true),
             "go_to_line" => self.open_palette(PaletteMode::GoToLine),
             "delete_line" => self.delete_line(),
+            "format_json" => self.format_json(),
+            "join_lines" => self.join_lines(),
+            "sort_lines_asc" => self.sort_lines(true),
+            "sort_lines_desc" => self.sort_lines(false),
             "move_line_up" => self.move_line(-1),
             "move_line_down" => self.move_line(1),
             "toggle_comment" => self.toggle_comment(),
@@ -1510,8 +1557,10 @@ paned:hover {{ background: {accent}; }}
             "preview" => self.open_preview(false),
             "preview_side" => self.open_preview(true),
             "toggle_theme" => self.toggle_theme(),
+            "toggle_wrap" => self.toggle_wrap(),
             "open_config" => self.open_config(),
             "quick_open" => self.open_palette(PaletteMode::QuickOpen),
+            "set_language" => self.open_palette(PaletteMode::SetLanguage),
             "zoom_in" => self.set_zoom(self.zoom + 1.0),
             "zoom_out" => self.set_zoom(self.zoom - 1.0),
             "zoom_reset" => self.set_zoom(13.0),
@@ -1581,6 +1630,15 @@ paned:hover {{ background: {accent}; }}
 
     // ---------- line editing ----------
 
+    fn format_json(&self) {
+        if let Some(ed) = self.focused_editor() { ed.borrow_mut().format_json(); }
+    }
+    fn join_lines(&self) {
+        if let Some(ed) = self.focused_editor() { ed.borrow_mut().join_lines(); }
+    }
+    fn sort_lines(&self, ascending: bool) {
+        if let Some(ed) = self.focused_editor() { ed.borrow_mut().sort_lines(ascending); }
+    }
     fn delete_line(&self) {
         let Some(ed) = self.focused_editor() else { return };
         let mut ed = ed.borrow_mut();
@@ -1817,6 +1875,7 @@ paned:hover {{ background: {accent}; }}
                 }
                 Some('y' | 'Y') => { if let Some(e) = self.focused_editor() { e.borrow().buffer.redo(); } return true; }
                 Some('d' | 'D') => { self.select_next_occurrence(); return true; }
+                Some('j' | 'J') => { self.join_lines(); return true; }
                 Some('/') => { self.toggle_comment(); return true; }
                 Some('=' | '+') => { self.set_zoom(self.zoom + 1.0); return true; }
                 Some('-') => { self.set_zoom(self.zoom - 1.0); return true; }
@@ -1842,6 +1901,8 @@ paned:hover {{ background: {accent}; }}
             if shift && matches!(unicode, Some('v' | 'V')) { self.open_preview(false); return true; }
         }
         if alt && !ctrl {
+            if shift && matches!(unicode, Some('f' | 'F')) { self.format_json(); return true; }
+            if matches!(unicode, Some('z' | 'Z')) { self.toggle_wrap(); return true; }
             if keyval == gtk::gdk::Key::Up { self.move_line(-1); return true; }
             if keyval == gtk::gdk::Key::Down { self.move_line(1); return true; }
             if matches!(unicode, Some('r' | 'R')) { self.find_regex_btn.set_active(!self.find_regex_btn.is_active()); return true; }
@@ -1868,6 +1929,25 @@ paned:hover {{ background: {accent}; }}
 
 fn overlap_1d(a: f64, alen: f64, b: f64, blen: f64) -> f64 {
     (a + alen).min(b + blen) - a.max(b)
+}
+
+/// Detach a widget from its parent using the parent-appropriate API:
+/// clearing a GtkPaned child slot (bare unparent() leaves the Paned
+/// holding a stale reference that steals the widget back when the
+/// Paned is destroyed) or GtkBox::remove for box parents.
+fn detach_container(container: &gtk::Widget) {
+    let Some(parent) = container.parent() else { return };
+    if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
+        if paned.start_child().is_some_and(|c| c.as_ptr() == container.as_ptr()) {
+            paned.set_start_child(None::<&gtk::Widget>);
+        } else if paned.end_child().is_some_and(|c| c.as_ptr() == container.as_ptr()) {
+            paned.set_end_child(None::<&gtk::Widget>);
+        }
+    } else if let Some(box_) = parent.downcast_ref::<gtk::Box>() {
+        box_.remove(container);
+    } else {
+        container.unparent();
+    }
 }
 
 fn build_tree_widget(tree: &Tree) -> gtk::Widget {
@@ -1954,6 +2034,10 @@ fn commands() -> Vec<(&'static str, &'static str, &'static str)> {
         ("Find: Replace", "replace", "Ctrl+H"),
         ("Go to Line…", "go_to_line", "Ctrl+G"),
         ("Edit: Delete Line", "delete_line", "Ctrl+Shift+K"),
+        ("Edit: Format JSON Document", "format_json", "Shift+Alt+F"),
+        ("Edit: Join Lines", "join_lines", "Ctrl+J"),
+        ("Edit: Sort Lines Ascending", "sort_lines_asc", ""),
+        ("Edit: Sort Lines Descending", "sort_lines_desc", ""),
         ("Edit: Move Line Up", "move_line_up", "Alt+↑"),
         ("Edit: Move Line Down", "move_line_down", "Alt+↓"),
         ("Edit: Toggle Comment", "toggle_comment", "Ctrl+/"),
@@ -1961,8 +2045,10 @@ fn commands() -> Vec<(&'static str, &'static str, &'static str)> {
         ("Markdown: Open Preview", "preview", "Ctrl+Shift+V"),
         ("Markdown: Open Preview to the Side", "preview_side", "Ctrl+K V"),
         ("View: Toggle Light/Dark Theme", "toggle_theme", "Ctrl+K Ctrl+T"),
+        ("View: Toggle Line Wrap", "toggle_wrap", "Alt+Z"),
         ("Preferences: Open Config File", "open_config", ""),
         ("File: Quick Open…", "quick_open", "Ctrl+P"),
+        ("File: Set Language…", "set_language", ""),
         ("View: Zoom In", "zoom_in", "Ctrl+="),
         ("View: Zoom Out", "zoom_out", "Ctrl+-"),
         ("View: Reset Zoom", "zoom_reset", "Ctrl+0"),
@@ -2117,6 +2203,101 @@ mod tests {
         // The focused leaf should be the new (first) one holding the moved tab.
         let focused = app.borrow().focused_leaf;
         assert_eq!(app.borrow().leaf_by_id(focused).unwrap().borrow().tabs.len(), 1);
+    }
+    fn stack_visible_uid(leaf: &Rc<RefCell<Leaf>>) -> Option<String> {
+        let l = leaf.borrow();
+        l.stack.visible_child_name().map(|n| n.to_string())
+    }
+    #[gtk::test]
+    fn move_then_close_keeps_remaining_tab_visible() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Right);
+        assert_eq!(all_leaves(&app.borrow()).len(), 2, "split must create two leaves");
+        // Close the moved (focused) tab: the other leaf must stay visible.
+        let leaf_id = app.borrow().focused_leaf;
+        let idx = app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active;
+        app.borrow_mut().close_tab_checked(leaf_id, idx);
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Leaf(_)), "closing the moved tab must collapse the split");
+        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        assert_eq!(leaf.borrow().tabs.len(), 1);
+        let uid = leaf.borrow().tabs[0].uid;
+        assert_eq!(stack_visible_uid(&leaf), Some(format!("tab-{uid}")),
+            "remaining leaf's stack must show its tab, not blank");
+        assert!(leaf.borrow().container.parent().is_some(), "remaining leaf must be attached to the window tree");
+    }
+    #[gtk::test]
+    fn move_then_move_back_restores_single_pane() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Right);
+        assert_eq!(all_leaves(&app.borrow()).len(), 2);
+        app.borrow_mut().move_tab(Dir::Left);
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Leaf(_)), "moving back must collapse the split");
+        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        assert_eq!(leaf.borrow().tabs.len(), 2, "both tabs back in one pane");
+        let uid = leaf.borrow().tabs[leaf.borrow().active].uid;
+        assert_eq!(stack_visible_uid(&leaf), Some(format!("tab-{uid}")),
+            "stack must show the active tab after moving back");
+    }
+    fn pump() {
+        let ctx = glib::MainContext::default();
+        for _ in 0..20 { ctx.iteration(false); }
+    }
+    #[gtk::test]
+    fn move_then_close_maps_remaining_leaf() {
+        let window = gtk::Window::new();
+        let app = App::new(window.clone());
+        window.present();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().move_tab(Dir::Right);
+        pump();
+        let leaf_id = app.borrow().focused_leaf;
+        let idx = app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active;
+        app.borrow_mut().close_tab_checked(leaf_id, idx);
+        pump();
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Leaf(_)));
+        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let container = leaf.borrow().container.clone();
+        eprintln!("container visible={} mapped={} parent={:?}", container.is_visible(), container.is_mapped(), container.parent().map(|p| p.type_().name().to_string()));
+        assert!(container.is_mapped(), "remaining leaf container must be mapped after move+close");
+    }
+    #[gtk::test]
+    fn move_then_close_maps_remaining_leaf_with_files() {
+        let window = gtk::Window::new();
+        let app = App::new(window.clone());
+        window.present();
+        let p1 = tmp_file("mv1.rs", "fn a() {}\n");
+        let p2 = tmp_file("mv2.rs", "fn b() {}\n");
+        app.borrow_mut().new_tab(); // activate creates an untitled tab first
+        app.borrow_mut().open_path(p1.clone());
+        app.borrow_mut().open_path(p2.clone());
+        pump();
+        app.borrow_mut().move_tab(Dir::Right);
+        pump();
+        let leaf_id = app.borrow().focused_leaf;
+        let idx = app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active;
+        app.borrow_mut().close_tab_checked(leaf_id, idx);
+        pump();
+        let a = app.borrow();
+        assert!(matches!(a.tree, Tree::Leaf(_)), "split must collapse");
+        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let lb = leaf.borrow();
+        let container = lb.container.clone();
+        let visible = lb.stack.visible_child_name().map(|n| n.to_string());
+        let expected = format!("tab-{}", lb.tabs[lb.active].uid);
+        eprintln!("after close: tabs={} container visible={} mapped={} stack_visible={:?} expected={}",
+            lb.tabs.len(), container.is_visible(), container.is_mapped(), visible, expected);
+        assert!(container.is_mapped(), "remaining leaf container must be mapped");
+        assert_eq!(visible.as_deref(), Some(expected.as_str()), "stack must show the active tab");
+        let _ = std::fs::remove_file(p1);
+        let _ = std::fs::remove_file(p2);
     }
     #[gtk::test]
     fn open_path_deduplicates() {

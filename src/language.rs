@@ -24,6 +24,9 @@ pub fn language_for_path(path: &Path) -> Option<&'static str> {
         "sql" => "sql",
         "xml" | "xsd" | "xsl" => "xml",
         "md" | "markdown" => "markdown",
+        "json" | "jsonl" => "json",
+        "yaml" | "yml" => "yaml",
+        "toml" => "toml",
         _ => return None,
     })
 }
@@ -60,6 +63,33 @@ pub fn detect_language(path: Option<&Path>, text: &str) -> Option<&'static str> 
     language_for_shebang(text)
 }
 
+/// All languages the editor can highlight, as (display name, language id),
+/// for the set-language picker. "Plain Text" (id "") clears highlighting.
+/// Order follows the extension table; TypeScript maps to the js grammar.
+pub fn language_names() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("Plain Text", ""),
+        ("Python", "python3"),
+        ("JavaScript", "js"),
+        ("TypeScript", "js"),
+        ("Java", "java"),
+        ("C", "c"),
+        ("C++", "cpp"),
+        ("C#", "c-sharp"),
+        ("Go", "go"),
+        ("Rust", "rust"),
+        ("Shell", "sh"),
+        ("Kotlin", "kotlin"),
+        ("HTML", "html"),
+        ("SQL", "sql"),
+        ("XML", "xml"),
+        ("Markdown", "markdown"),
+        ("JSON", "json"),
+        ("YAML", "yaml"),
+        ("TOML", "toml"),
+    ]
+}
+
 pub fn is_markdown(path: Option<&Path>) -> bool {
     matches!(path.and_then(language_for_path), Some("markdown"))
 }
@@ -72,6 +102,13 @@ mod tests {
         assert_eq!(language_for_path(Path::new("a.kt")), Some("kotlin"));
         assert_eq!(language_for_path(Path::new("a.rs")), Some("rust"));
         assert_eq!(language_for_path(Path::new("a.txt")), None);
+    }
+    #[test] fn language_names_covers_new_languages() {
+        let names = language_names();
+        assert!(names.contains(&("JSON", "json")));
+        assert!(names.contains(&("YAML", "yaml")));
+        assert!(names.contains(&("TOML", "toml")));
+        assert_eq!(names[0], ("Plain Text", ""));
     }
     #[test] fn shebang() {
         assert_eq!(language_for_shebang("#!/usr/bin/env python3\n"), Some("python3"));
@@ -90,6 +127,12 @@ mod tests {
         assert_eq!(language_for_path(Path::new("a.tsx")), Some("js"));
         assert_eq!(language_for_path(Path::new("a.md")), Some("markdown"));
         assert_eq!(language_for_path(Path::new("a.markdown")), Some("markdown"));
+        assert_eq!(language_for_path(Path::new("a.json")), Some("json"));
+        assert_eq!(language_for_path(Path::new("a.jsonl")), Some("json"));
+        assert_eq!(language_for_path(Path::new("a.yaml")), Some("yaml"));
+        assert_eq!(language_for_path(Path::new("a.yml")), Some("yaml"));
+        assert_eq!(language_for_path(Path::new("a.toml")), Some("toml"));
+        assert_eq!(language_for_path(Path::new("A.JSONL")), Some("json"));
     }
     #[test] fn filename_and_shebang_edge_cases() {
         assert_eq!(language_for_filename("Makefile"), Some("sh"));

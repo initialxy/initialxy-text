@@ -29,7 +29,8 @@ xvfb-run -a cargo test --release
 ```
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
-settings only — ruler, auto-fill threshold; no theme keys). Open it
+settings only — ruler, auto-fill threshold, line wrap; no theme
+keys). Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
 immediately. (The current build still has the old TOML light/dark
@@ -54,6 +55,7 @@ Language specs are bundled in `data/language-specs/` (Arch's
 files highlight as JavaScript. Auto-fill shows a ghost suggestion
 after 300 ms of typing — `Tab` accepts, `Esc` dismisses.
 
-Planned (see [TODO.md](TODO.md)): explicit set-language command, JSON
-formatting, join lines, sort lines ascending/descending, and
-worker-thread offloading of search/indexing/preview work.
+Planned (see [TODO.md](TODO.md)): line wrap by default (configurable,
+`Alt+Z` toggle), explicit set-language command, JSON formatting,
+join lines, sort lines ascending/descending, and worker-thread
+offloading of search/indexing/preview work.
