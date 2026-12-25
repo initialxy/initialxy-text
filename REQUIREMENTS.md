@@ -122,7 +122,9 @@ opacity.
   by moving the current tab: `Ctrl+Shift+←` / `→` / `↑` / `↓` moves
   it into the pane on that side, creating a split in that direction
   if none exists (the tab leaves its old pane; if that empties the
-  pane, the split merges). Palette commands "Move Tab to
+  pane, the split merges). Moving a pane's only tab into a side with
+  no existing pane is a no-op — create a new tab first (`Ctrl+N`)
+  if you want a second pane. Palette commands "Move Tab to
   Left/Right/Up/Down Split" do the same. A tab can be a Markdown
   preview (§6); previews move like any other tab. Dragging tabs
   between panes is deferred (GTK4 drag on a custom tab bar +
@@ -197,7 +199,9 @@ inline ghost suggestion:
   existing preview tab instead of duplicating. `Ctrl+K V` opens the
   preview in a new right split instead of a tab.
 - Preview tab is a normal tab: can be kept on top or moved to a split
-  pane with the split hotkeys. Source and preview stay in sync: live
+  pane with the move hotkeys. Preview requires a saved file; on an
+  untitled buffer, `Ctrl+Shift+V` asks to Save As first. Source and
+  preview stay in sync: live
   re-render, debounced 300 ms while typing (also on save).
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
   emits events that we translate into a `GtkTextBuffer` with text tags.
@@ -256,9 +260,12 @@ toggles the command palette (opens, or closes if already open).
 | Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | palette → "Preferences: Open Config File" (no hotkey) |
-| Quick open file | `Ctrl+P` (when not cycling completion) |
+| Quick open file | `Ctrl+P` |
 | Zoom font in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Fullscreen | `F11` |
+
+Quick open searches the current directory recursively (hidden
+directories and `.git` skipped), most-recent files first.
 
 Find bar toggles (also clickable small switches, keyboard-first):
 regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.
@@ -312,9 +319,9 @@ accepted limitation: find/replace here is intentionally not advanced.
 10. **External file changes**: prompt and confirm (Reload / Keep
     Editing) (§4).
 11. **Design defaults**: tab overflow scrolls horizontally; preview
-    H2 weight 700; no "find in selection" scope (§7, DESIGN.md).
+    H2 weight 700; no "find in selection" scope (DESIGN.md).
 
-## 10. Packages to install (owner action)
+## 10. Dependencies
 
 No action needed: `gtksourceview5` 5.22.1, `gtk4` 4.24.2, `rust`/
 `cargo` 1.100, and `gcc` are already installed and verified
