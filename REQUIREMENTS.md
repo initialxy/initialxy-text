@@ -3,7 +3,8 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
 
-Status: requirements finalized; all decisions resolved (§9).
+Status: **implemented** — M1–M5 complete, plus a design pass against
+`ui_design_proposal/` (see `DESIGN_SPEC.md`). 38 tests passing.
 Git initialized on `main`, no remote.
 
 ## 1. Goals / non-goals
@@ -29,7 +30,7 @@ Non-goals (explicitly out of scope):
 |---|---|---|
 | Language | **Rust** (stable, already installed: 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11, already installed. No Electron/CEF. |
-| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Ships language definitions for *every* required language (§5). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§5). |
+| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and extracted at startup (§5). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§5). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited. See §3. |
@@ -48,17 +49,18 @@ Rejected alternatives:
 - **tree-sitter**: unnecessary — GtkSourceView's built-in language specs
   cover all 15 grammars; no incremental parsing needed for a plain editor.
 
-Architecture sketch (single crate, modules, no workspace until needed):
+Architecture (single crate; the pane tree, tab stacks, palette, and
+key handling live in `app.rs` rather than separate modules):
 ```
-main.rs            GTK app entry, window, pane tree root
+main.rs            GTK app entry, window, language-spec extraction
 config.rs          TOML load, theme → GtkSourceStyleScheme + preview tag colors
-editor.rs          one GtkSourceView buffer/view, language detection, auto-fill
-pane.rs            split tree (GtkPaned nodes) + tab stacks (leaves)
-tabs.rs            Tab enum: Editor { path: Option<PathBuf> } | MarkdownPreview(path)
-find.rs            find/replace bar, regex scanning, $n expansion
-palette.rs         Ctrl+Shift+P command palette, Ctrl+P quick open
+editor.rs          one GtkSourceView buffer/view, language detection, auto-fill (ghost)
+app.rs             pane tree (GtkPaned), tab stacks, palette, quick open,
+                   find bar, hotkeys (§7), dialogs, theme application
+find.rs            find/replace regex scanning, $n expansion
+language.rs        extension/shebang → GtkSourceView language id
 preview.rs         pulldown-cmark events → GtkTextBuffer tags (native preview tab)
-keymap.rs          hotkey table (§7), single place to change bindings
+lang_specs.rs      generated: embedded language specs (see data/language-specs/)
 ```
 
 ## 3. Theming (feature 1)
@@ -76,9 +78,11 @@ keymap.rs          hotkey table (§7), single place to change bindings
   below); theme settings in `[theme.light]` / `[theme.dark]`.
 - Per-theme keys: `background`, `foreground`, `caret`, `selection`,
   `current_line`, `gutter_background`, `gutter_foreground`, `muted`, `tab_bar`,
-  plus syntax roles: `keyword`, `string`, `comment`, `number`, `type`,
-  `function`, `operator`, `preprocessor`, `error`, `tag`, `attribute`,
-  `markup_heading`, `markup_bold`, `markup_italic`.
+  `tab_active`, `tab_inactive`, `border`, `accent`, `dirty`, `card`,
+  `input`, `hover`, `link`, plus syntax roles: `keyword`, `string`,
+  `comment`, `number`, `type`, `function`, `operator`, `preprocessor`,
+  `error`, `tag`, `attribute`, `markup_heading`, `markup_bold`,
+  `markup_italic`.
 - Implementation: generate a `GtkSourceStyleScheme` (XML) from the TOML
   at startup and apply it to every buffer; preview text tags use the same
   values so preview matches the editor. Fallback: bundled
@@ -110,8 +114,8 @@ completion_min_length = 3   # min prefix length for auto-fill
 column (default **120**), drawn by GtkSourceView's right margin —
 visual only: no wrapping, no error highlighting, no enforcement.
 Changing `ruler` and saving the config file applies immediately to
-all open editors. The guide uses the theme's `muted` color at low
-opacity.
+all open editors. The guide is drawn by GtkSourceView's right
+margin, colored with the theme's `muted`.
 
 ## 4. Tabs & split panes (feature 2)
 
@@ -160,12 +164,17 @@ languages):
 
 Plus the requested extras: **HTML, SQL, XML**, and **Markdown** itself
 (headings, bold/italic, code spans/blocks, links highlighted in the
-source view). All 15 are shipped by GtkSourceView 5 — **embedded as
-GResources inside `libgtksourceview-5.so`**, not installed as `.lang`
-files on disk (verified: all 15 language ids — `python3`, `js`,
-`typescript`, `java`, `c`, `cpp`, `c-sharp`, `go`, `rust`, `sh`,
-`kotlin`, `html`, `sql`, `xml`, `markdown` — are present in the
-library). No bundling needed. Detection by file extension, shebang
+source view). **Language definitions are bundled**: Arch's
+`gtksourceview5` package ships no `.lang` files at all, so the 169
+upstream specs (LGPL) live in `data/language-specs/`, are embedded
+via `src/lang_specs.rs`, and are extracted to the cache dir at
+startup before the `LanguageManager` search path is set. The vendored
+files were patched for GtkSourceView 5: chained `map-to` values
+resolved to direct `def:*` ids, exotic character classes simplified
+for its regex engine, short `\x{..}` escapes normalized. 14 of the
+15 ids load directly; **TypeScript falls back to the `js` language**
+(`typescript.lang` uses cross-language define-regex references that
+GtkSourceView 5 dropped). Detection by file extension, shebang
 fallback, else plain text. (Kotlin and Bash were runners-up in the
 surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
@@ -211,13 +220,14 @@ inline ghost suggestion:
   blockquote indent, horizontal rules, and clickable links (open in
   the default browser). Only code spans/blocks and tables use
   monospace (tables as aligned columns). **Local images are rendered
-  inline** (embedded via `GtkTextChildAnchor` + `GdkPixbuf`): relative
-  paths resolve against the Markdown file's directory, and images are
-  downscaled to fit the preview width. Remote `http(s)` images are
-  **not** fetched — they render as a placeholder (`[image: alt text]`),
-  as do missing or undecodable local files. Selection and copy work in
-  the preview; it is read-only otherwise. Cost: one more `GtkTextView`
-  in the same process — no browser engine, no extra process.
+  inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +
+  `Image::from_paintable`, capped at 560 px wide): relative paths
+  resolve against the Markdown file's directory. Remote `http(s)`
+  images are **not** fetched — they render as a placeholder
+  (`[image: alt text]`), as do missing or undecodable local files.
+  Selection and copy work in the preview; it is read-only otherwise.
+  Cost: one more `GtkTextView` in the same process — no browser
+  engine, no extra process.
 - **Only Markdown gets a preview.** HTML files are edited as source
   with syntax highlighting only — no HTML preview.
 - Preview is not editable; `Ctrl+W` closes it, source buffer untouched.
@@ -326,19 +336,25 @@ accepted limitation: find/replace here is intentionally not advanced.
 No action needed: `gtksourceview5` 5.22.1, `gtk4` 4.24.2, `rust`/
 `cargo` 1.100, and `gcc` are already installed and verified
 (`pkg-config --modversion gtksourceview-5` → 5.22.1). No AUR packages,
-no WebKit — the language specs are embedded in the library and the
-preview is native. (`gtksourceview4` / `webkit2gtk-4.1` are GTK3-era
+no WebKit — language specs are bundled in the repo and the preview
+is native. (`gtksourceview4` / `webkit2gtk-4.1` are GTK3-era
 packages that happen to be installed; they are not used.)
 
-## 11. Milestones
+## 11. Milestones (all complete)
 
 1. **M1 — core editor**: window, one GtkSourceView, open/save/new,
-   highlighting for the 15 grammars, theme TOML + light/dark.
+   highlighting for the 15 grammars, theme TOML + light/dark. ✓
 2. **M2 — tabs & splits**: pane tree, tab stacks, hotkeys, dirty prompt,
-   tab moving, external-change prompt.
+   tab moving, external-change prompt. ✓
 3. **M3 — find/replace + auto-fill**: regex bar, `$n` expansion,
-   debounced frequency-ranked auto-fill, command palette + quick open.
-4. **M4 — Markdown preview**: native GtkTextView tab, live render.
+   debounced frequency-ranked auto-fill, command palette + quick open. ✓
+4. **M4 — Markdown preview**: native GtkTextView tab, live render. ✓
 5. **M5 — polish**: zoom, fullscreen, go-to-line, config validation,
-   README with install/usage. Manual smoke test on this machine.
+   README with install/usage. ✓
+6. **Design pass**: look-and-feel implemented against
+   `ui_design_proposal/` per `DESIGN_SPEC.md` (tokens, `def:*` scheme,
+   tab bar, palette, find bar, native dialogs). ✓
+
+Tests: 38 headless tests (`xvfb-run -a cargo test`), plus interactive
+Wayland verification with `wtype` + `grimshot`. See `AGENTS.md`.
 

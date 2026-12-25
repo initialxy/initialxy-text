@@ -1,7 +1,15 @@
 # UI design proposal
 
 Rough frontend proposal for `initialxy-text` (see `../REQUIREMENTS.md` for the
-functional spec). Static HTML/CSS mockups — open them in any browser:
+functional spec). Static HTML/CSS mockups — open them in any browser.
+
+> **Status:** implemented against this proposal per `../DESIGN_SPEC.md`,
+> with three owner-directed divergences: the title drag area was
+> removed (window goes straight to the tab bar), dialogs are native
+> `gtk::AlertDialog`s instead of custom cards, and the find bar uses
+> system-themed entries/buttons with square `ToggleButton`s.
+> `../DESIGN_SPEC.md` is the implementation contract; this folder is
+> the original intent.
 
 ```sh
 xdg-open ui_design_proposal/index.html

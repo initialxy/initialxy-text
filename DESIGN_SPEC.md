@@ -36,6 +36,7 @@ they are never flattened to hex (see §6, bug 2).
 | `caret` | `#1f2328` | `#e6edf3` | text cursor |
 | `dirty` | `#9a6700` | `#d29922` | unsaved-tab dot |
 | `error` | `#d73a49` | `#ff7b72` | find error text, invalid input |
+| `link` | `#0969da` | `#58a6ff` | preview links, `def:markup-link` |
 
 ### 1.2 Syntax tokens (scheme generation)
 
@@ -49,7 +50,8 @@ they are never flattened to hex (see §6, bug 2).
 | `function` | `#8250df` | `#d2a8ff` | `def:function` |
 | `operator` | `#d73a49` | `#79c0ff` | `def:operator` |
 | `preprocessor` | `#d73a49` | `#ff7b72` | `def:preprocessor` |
-| `tag` | `#22863a` | `#7ee787` | `def:tag`, `def:markup-link` |
+| `tag` | `#22863a` | `#7ee787` | `def:tag`, `def:link-symbol` |
+| `link` | `#0969da` | `#58a6ff` | `def:markup-link`, `def:link-destination`, preview links |
 | `attribute` | `#005cc5` | `#79c0ff` | `def:attribute` |
 | `identifier` | `foreground` | `foreground` | `def:identifier` |
 | `markup_heading` | `#6f42c1` | `#ffa657` | `def:markup-heading`, preview headings |
@@ -67,11 +69,12 @@ nearest matching token.
 ### 1.3 Preview tokens
 
 Preview reuses core tokens: body `foreground`/`background`; headings
-`markup_heading` weight 700; links `tag` (green) — mockup uses
-`--link` (`#0969da` / `#58a6ff`): **add a `link` theme key** with those
-values and use it for preview links (not `tag`); quotes `muted` with a
-3 px `border` left rule; inline code / code blocks / table headers:
-`hover` background, monospace; table cells 1 px `border`.
+`markup_heading` weight 700; links `link` (`#0969da` / `#58a6ff`);
+quotes `muted` (a 3 px `border` left rule is not expressible with
+`GtkTextTag`s, so quotes render as indented muted text); inline code /
+code blocks / table headers: `hover` background, monospace; tables
+render as aligned text columns (cell borders are not expressible
+with `GtkTextTag`s).
 
 ## 2. Typography
 
@@ -103,23 +106,22 @@ only — no ad-hoc values:
 | Gutter padding | 10 px vertical, 10 px right, 16 px left |
 | Preview padding | 28 px top, 36 px sides, 32 px bottom |
 | Palette row padding | 8 px vertical, 10 px horizontal |
-| Find bar offset from top-right | 12 px (top 44 px incl. titlebar) |
+| Find bar offset from top-right | 12 px all sides |
 
 ## 4. Sizing
 
 | Element | Size |
 |---|---|
-| Title drag area | 34 px, no title text, hint label left (muted, 11 px) |
-| Tab bar | min-height 36 px, 1 px bottom `border` |
+| Tab bar | min-height 36 px, 1 px bottom `border` (no title/drag bar — the window goes straight to the tab bar) |
 | Split divider | 4 px, `border`, accent on hover |
 | Gutter | min-width 52 px, right-aligned numbers |
 | Palette | 620 px wide (90% max), rows max-height 320 px scroll |
 | Find bar | 470 px wide max |
-| Dialog | 360 px wide, max `100% − 48 px` |
+| Dialog | native `gtk::AlertDialog` (system-sized, system-themed) |
 | Corner radii | inputs/chips 5–6 px · cards 8–10 px · window 10 px |
 | Shadows | card: `0 8px 24px rgba(0,0,0,.35)`; palette/dialog: `0 20px 50px rgba(0,0,0,.5)` |
 | Dirty dot | 8 px circle |
-| Window controls (mockup dots) | 12 px — GTK CSD handles these; do not draw our own |
+| Window controls | Sway/WM handles these; do not draw our own |
 
 ## 5. Component rules (per screen)
 
@@ -143,18 +145,18 @@ only — no ad-hoc values:
   input 15 px, bottom `border` only; rows 13 px, selected row filled
   `accent` with white text; kbd hint right-aligned `muted` (white at
   80% on selection); group headers 11 px uppercase `muted`.
-- **06 Find/replace** — Floating card top-right; two inputs
-  (`input` bg, 1 px `border`, 6 px radius); count `n / total` 12 px
-  `muted`; prev/next + Replace / Replace All buttons; toggle chips
-  `.*` / `Aa` / `ab` — on-state: `accent` border + `hover` fill +
-  `foreground` text; invalid regex: `error` text inline, last valid
-  pattern stays highlighted.
+- **06 Find/replace** — Floating card top-right; two system-themed
+  inputs; count `n / total` 12 px `muted` (placeholder "No results",
+  fixed 78 px width so the bar never resizes); prev/next + Replace /
+  Replace All buttons; toggle chips `.*` / `Aa` / `ab` are square
+  30 px `ToggleButton`s — on-state: `accent` border + `hover` fill +
+  `foreground` text; invalid regex: `error` text inline (row hidden
+  otherwise), last valid pattern stays highlighted.
 - **07 Auto-fill** — Ghost suffix in `muted` at 70% opacity, no popup.
 - **08 Light/dark** — Same layout; every surface from §1 tokens.
   Preview and editor share the palette.
-- **09 Dirty dialog** — 360 px card, title 15 px, body 13 px `muted`,
-  actions right-aligned with 8 px gap; order Cancel / Don't Save /
-  **Save** (accent-filled, default focus).
+- **09 Dirty dialog** — native `gtk::AlertDialog`; order Cancel /
+  Don't Save / **Save** (Save is the default button).
 
 ## 6. Known gaps (resolved in the design implementation)
 
@@ -165,12 +167,14 @@ All items below were implemented against this spec:
    `rgba()` in scheme attributes).
 2. `Theme` extended with `border`, `accent`, `dirty`, `card`,
    `input`, `hover`, `link`, `tab_active`/`tab_inactive`.
-3. 34 px `HeaderBar` drag area with muted hint.
+3. ~~34 px `HeaderBar` drag area~~ — removed at the owner's request;
+   the window goes straight to the tab bar.
 4. Tab bar restyled: separators, accent underline, amber dirty dot
    replacing × on dirty tabs.
 5. Palette rows: accent selection, group headers, kbd hints,
    dim blocker.
-6. Find-bar chips with `.on` state; error styling.
+6. Find-bar chips with `.on` state; error styling; dialogs switched
+   to native `gtk::AlertDialog`.
 7. Preview: 640 px max width, 36/28 px padding, `hover` code chips,
    `link` colors. (Blockquote rules / table borders are not
    expressible with `GtkTextTag`s — text-only rendering remains.)
@@ -188,19 +192,11 @@ Remaining known limitations:
   cross-language define-regex references, so `typescript.lang`
   cannot load; `.ts/.tsx` map to the `js` language.
 
-## 7. Implementation order
+## 7. Implementation status
 
-1. Extend `Theme` with the missing tokens (§1.1, §1.3 `link`);
-   update `from_table`, defaults, and the bundled config text.
-2. Rewrite `scheme_xml` with `def:*` ids and alpha-preserving
-   `selection`/`current-line`.
-3. Rewrite `apply_css` as a full token-driven stylesheet (classes:
-   `.tabbar`, `.tab`, `.tab-close`, `.findbar`, `.toggle`,
-   `.palette`, `.palette-row`, `.palette-row.selected`,
-   `.dialog`, `.editor-view`, `.preview-view`, split handle).
-4. Add the 34 px drag area; restyle tabs (underline, dot, × on hover).
-5. Restyle palette rows + groups, find bar chips, dialog.
-6. Preview: padding/max-width, `hover` code, `link` color,
-   blockquote rule, table borders.
-7. Ghost opacity 70%; editor font stack + line height.
-8. Screenshot every screen 01–09 against the mockups; re-run tests.
+All steps implemented (commits `2dae625` and follow-ups). The
+implementation then diverged from this spec in three owner-directed
+ways: the drag area was removed, dialogs became native
+`gtk::AlertDialog`s, and the find bar moved to system-themed
+entries/buttons with square `ToggleButton`s. This section is kept
+as the record of the order used.
