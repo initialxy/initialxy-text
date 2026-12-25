@@ -5,11 +5,10 @@ fast, minimal UI. No release targets beyond "works on this box".
 
 Status: **implemented and working** — tabs/splits, find & replace,
 auto-fill, Markdown preview, command palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme. 57 tests
-passing; pre-commit hook and GitHub Actions CI in place. The only
-remaining planned work is worker-thread offloading of secondary
-work (`TODO.md`); everything else runs synchronously on the main
-thread today.
+join/sort lines, set-language, line wrap, system GTK theme, and
+worker-thread offloading (find, replace-all, auto-fill, preview
+parsing, and file open). 57 tests passing; pre-commit hook and
+GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
 
@@ -23,7 +22,7 @@ Goals:
   Secondary work (search, parsing, file I/O) is offloaded to a
   single worker thread on owned snapshots — with a `std::thread`
   worker and a Mutex queue only, no async runtimes or persistent
-  indexes (`TODO.md`).
+  indexes (design detail in `AGENTS.md`).
 - **No long-running jobs, by design.** Every job in this app is
   short and bounded: one directory listing, one document snapshot,
   one selection. There is no recursive directory walking, no
@@ -201,8 +200,9 @@ plain text. A palette command ("File: Set Language…") overrides
 detection for the focused tab (not persisted).
 
 Auto-fill — word-based only, no language knowledge, VS Code-style
-inline ghost suggestion. (Planned: the word index moves off the
-main thread or becomes incremental — see `TODO.md` P1.)
+inline ghost suggestion. The word-frequency scan runs on the
+worker thread over a snapshot; only the chosen suffix is inserted
+on the main thread.
 - **Debounced auto-trigger**: after each typed character, wait
   300 ms of no typing, then attempt a suggestion. Only on insertion
   keystrokes and only when the cursor sits at the end of a word
@@ -325,8 +325,8 @@ advanced. `$1` expansion is our own code either way.
   Plain-text mode when toggled off. (The replacement string always
   uses `$n` expansion in both modes.) Invalid regex: bar shows the
   error, no crash, last valid pattern retained for highlighting.
-- Search scans the whole buffer with the `regex` crate (planned:
-  scan off the main thread — see `TODO.md` P0). Matches
+- Search scans the whole buffer with the `regex` crate on the
+  worker thread. Matches
   highlighted, current match scrolled into view, count shown
   (`3/42`). `Enter`/`Shift+Enter` walk matches.
 - Replacement expansion, VS Code-style: `$1`–`$9`, `${1}`, `$0`
@@ -364,8 +364,8 @@ advanced. `$1` expansion is our own code either way.
   generated schemes, no light/dark toggle; follow the system GTK
   theme like gedit (§3).
 - **Snappy is an additional goal**: the main thread must never
-  block on secondary work; offload with `std::thread` only —
-  lightweight goal unchanged (`TODO.md`).
+  block on secondary work; offload with a single `std::thread`
+  worker only — lightweight goal unchanged.
 
 ## 11. Dependencies
 

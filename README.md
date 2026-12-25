@@ -8,8 +8,8 @@ status bar. Follows the system GTK theme (no built-in themes, no
 light/dark toggle).
 
 See [REQUIREMENTS.md](REQUIREMENTS.md) for the full spec, look-and-feel
-contract, and hotkey table, [TODO.md](TODO.md) for planned work, and
-[AGENTS.md](AGENTS.md) for architecture and contributor notes.
+contract, and hotkey table, and [AGENTS.md](AGENTS.md) for
+architecture and contributor notes.
 
 ## Build
 
@@ -55,9 +55,6 @@ Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
 accepts, `Esc` dismisses. Long lines wrap by default (configurable,
 `Alt+Z` toggle); the command palette also offers set-language,
 JSON formatting, join lines, and sort lines.
-
-Planned (see [TODO.md](TODO.md)): worker-thread offloading of
-search/indexing/preview work.
 
 ## License
 

@@ -5,7 +5,8 @@ GtkSourceView 5. Hotkeys + command palette only: no menus, sidebar,
 status bar, LSP, or extensions. Single machine, no packaging goals.
 Second, additional goal: the editing experience must be as snappy as
 possible — never block the main thread on secondary work; offload it
-to a single worker thread without adding weight (see `TODO.md`).
+to a single worker thread without adding weight (see Worker design
+below).
 Every job is short and bounded by design (one directory, one
 snapshot, one selection): no recursive walks, no indexing, no
 long-running work of any kind. If a job looks long-running, redesign
@@ -13,13 +14,13 @@ it away — do not chunk or prioritize it.
 
 ## Current state
 
-Implemented and working: tabs/splits, find & replace, auto-fill,
-Markdown preview, palette, JSON formatting, join/sort lines,
-set-language, line wrap, system GTK theme, pre-commit hook, and
-GitHub Actions CI. 57 tests passing, zero compiler warnings. The
-only remaining planned work is worker-thread offloading (`TODO.md`);
-everything else runs synchronously on the main thread today. Fix
-history is in `git log`.
+All planned work is implemented: tabs/splits, find & replace,
+auto-fill, Markdown preview, palette, JSON formatting, join/sort
+lines, set-language, line wrap, system GTK theme, pre-commit hook,
+GitHub Actions CI, and worker-thread offloading (find, replace-all,
+auto-fill, preview parsing, and file open run on the single worker
+thread; saves are atomic temp-file + rename). 57 tests passing,
+zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
@@ -57,7 +58,26 @@ language specs; `src/config.rs` owns TOML editor settings only
 is the native Markdown preview; `src/find.rs` is regex scanning and
 `$n` expansion; `src/language.rs` maps extensions/shebangs to
 language ids; `src/lang_specs.rs` is generated from
-`data/language-specs/`.
+`data/language-specs/`; `src/worker.rs` is the single background
+worker thread.
+
+### Worker design
+
+One worker thread fed by a `Mutex<VecDeque<Job>>` + `Condvar`
+queue (not `mpsc`): submitting a latest-wins job (Find, Autofill,
+Preview) replaces any pending job of the same kind — only the
+latest survives. Discrete actions (ReplaceAll, Load) are never
+coalesced. Jobs take immutable `Arc<str>` snapshots plus owned
+`Send` data (pattern, path); GTK objects are never touched
+off-thread, and results post back via `MainContext::invoke` +
+`deliver_worker_result`. Every job carries a generation
+(`Arc<AtomicU64>`); stale jobs are discarded before computing and
+again on apply. No chunking, no priority queues — jobs are short
+and bounded by design; a job that looks long-running gets
+redesigned away. Saves stay synchronous (quit/close flows must
+complete before proceeding) but atomic (temp file + rename);
+preview image decode stays on the main thread but is cached by
+path + mtime.
 
 ## Invariants (learned the hard way — do not regress)
 
@@ -131,5 +151,3 @@ language ids; `src/lang_specs.rs` is generated from
 - `REQUIREMENTS.md` — functional spec, look-and-feel contract
   (system GTK theme only), hotkey table, decisions.
 - `README.md` — user-facing summary.
-- `TODO.md` — current state + the remaining worker-offload work
-  (W0–P3) only; completed work is not tracked here.
