@@ -31,39 +31,54 @@ pub enum JobKind {
     Load,
 }
 
+/// A job's generation stamp: the value submitted plus the shared
+/// counter it was drawn from. Current iff no newer job bumped it.
+#[derive(Clone, Debug)]
+pub struct Generation {
+    pub value: u64,
+    pub counter: Arc<AtomicU64>,
+}
+impl Generation {
+    pub fn new(counter: Arc<AtomicU64>, value: u64) -> Self {
+        Self { value, counter }
+    }
+    pub fn is_current(&self) -> bool {
+        self.value == self.counter.load(Ordering::SeqCst)
+    }
+}
+
+/// Find/replace search parameters shared by Find and ReplaceAll.
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub pattern: String,
+    pub use_regex: bool,
+    pub case: bool,
+    pub word: bool,
+}
+
 pub enum Job {
     Find {
-        generation: u64,
-        counter: Arc<AtomicU64>,
+        gen: Generation,
         tab_uid: u64,
         text: Arc<str>,
-        pattern: String,
-        use_regex: bool,
-        case: bool,
-        word: bool,
+        search: Search,
     },
     ReplaceAll {
-        generation: u64,
-        counter: Arc<AtomicU64>,
+        gen: Generation,
         tab_uid: u64,
         text: Arc<str>,
-        pattern: String,
+        search: Search,
         template: String,
-        use_regex: bool,
-        case: bool,
-        word: bool,
     },
     Autofill {
-        generation: u64,
-        counter: Arc<AtomicU64>,
+        gen: Generation,
         tab_uid: u64,
         text: Arc<str>,
         cursor: usize,
         min_length: usize,
     },
     Preview {
-        generation: u64,
-        counter: Arc<AtomicU64>,
+        gen: Generation,
         source_path: std::path::PathBuf,
         text: Arc<str>,
     },
@@ -97,30 +112,13 @@ impl Job {
     /// True while this job's generation is still the latest submitted.
     /// Discrete jobs (Load) have no generation and are always current.
     fn is_current(&self) -> bool {
-        let (generation, counter) = match self {
-            Job::Find {
-                generation,
-                counter,
-                ..
-            }
-            | Job::ReplaceAll {
-                generation,
-                counter,
-                ..
-            }
-            | Job::Autofill {
-                generation,
-                counter,
-                ..
-            }
-            | Job::Preview {
-                generation,
-                counter,
-                ..
-            } => (*generation, counter),
-            Job::Load { .. } => return true,
-        };
-        generation == counter.load(Ordering::SeqCst)
+        match self {
+            Job::Find { gen, .. }
+            | Job::ReplaceAll { gen, .. }
+            | Job::Autofill { gen, .. }
+            | Job::Preview { gen, .. } => gen.is_current(),
+            Job::Load { .. } => true,
+        }
     }
 }
 
@@ -243,54 +241,48 @@ fn worker_loop(queue: Arc<JobQueue>) {
 fn run_job(job: Job) -> WorkerResult {
     match job {
         Job::Find {
-            generation,
+            gen,
             tab_uid,
             text,
-            pattern,
-            use_regex,
-            case,
-            word,
+            search,
             ..
         } => WorkerResult::Find {
-            generation,
+            generation: gen.value,
             tab_uid,
-            outcome: compute_find(&text, &pattern, use_regex, case, word),
+            outcome: compute_find(&text, &search),
         },
         Job::ReplaceAll {
-            generation,
+            gen,
             tab_uid,
             text,
-            pattern,
+            search,
             template,
-            use_regex,
-            case,
-            word,
             ..
         } => WorkerResult::ReplaceAll {
-            generation,
+            generation: gen.value,
             tab_uid,
-            outcome: compute_replace_all(&text, &pattern, &template, use_regex, case, word),
+            outcome: compute_replace_all(&text, &search, &template),
         },
         Job::Autofill {
-            generation,
+            gen,
             tab_uid,
             text,
             cursor,
             min_length,
             ..
         } => WorkerResult::Autofill {
-            generation,
+            generation: gen.value,
             tab_uid,
             cursor,
             suggestion: crate::editor::suggest_suffix(&text, cursor, min_length),
         },
         Job::Preview {
-            generation,
+            gen,
             source_path,
             text,
             ..
         } => WorkerResult::Preview {
-            generation,
+            generation: gen.value,
             source_path,
             ops: crate::preview::parse(&text),
         },
@@ -303,14 +295,8 @@ fn run_job(job: Job) -> WorkerResult {
 
 /// Scan `text` for `pattern`, returning char-offset matches in a
 /// single pass (no per-match `char_from_byte` rescans).
-pub fn compute_find(
-    text: &str,
-    pattern: &str,
-    use_regex: bool,
-    case: bool,
-    word: bool,
-) -> Result<Vec<(usize, usize)>, String> {
-    let re = crate::find::build_regex(pattern, use_regex, case, word)?;
+pub fn compute_find(text: &str, search: &Search) -> Result<Vec<(usize, usize)>, String> {
+    let re = crate::find::build_regex(&search.pattern, search.use_regex, search.case, search.word)?;
     let mut matches = Vec::new();
     let mut last_byte = 0usize;
     let mut char_off = 0usize;
@@ -326,15 +312,8 @@ pub fn compute_find(
 
 /// Replace every match of `pattern` in `text` with the `$n`-expanded
 /// `template`, returning the whole new document.
-pub fn compute_replace_all(
-    text: &str,
-    pattern: &str,
-    template: &str,
-    use_regex: bool,
-    case: bool,
-    word: bool,
-) -> Result<String, String> {
-    let re = crate::find::build_regex(pattern, use_regex, case, word)?;
+pub fn compute_replace_all(text: &str, search: &Search, template: &str) -> Result<String, String> {
+    let re = crate::find::build_regex(&search.pattern, search.use_regex, search.case, search.word)?;
     Ok(re
         .replace_all(text, |caps: &regex::Captures| {
             crate::find::expand_replacement(template, caps)
@@ -350,16 +329,21 @@ mod tests {
         Arc::new(AtomicU64::new(1))
     }
 
-    fn find_job(counter: &Arc<AtomicU64>, generation: u64) -> Job {
-        Job::Find {
-            generation,
-            counter: counter.clone(),
-            tab_uid: 7,
-            text: Arc::from("hello"),
-            pattern: "ell".into(),
-            use_regex: false,
+    fn search(pattern: &str, use_regex: bool) -> Search {
+        Search {
+            pattern: pattern.into(),
+            use_regex,
             case: false,
             word: false,
+        }
+    }
+
+    fn find_job(counter: &Arc<AtomicU64>, generation: u64) -> Job {
+        Job::Find {
+            gen: Generation::new(counter.clone(), generation),
+            tab_uid: 7,
+            text: Arc::from("hello"),
+            search: search("ell", false),
         }
     }
 
@@ -367,35 +351,35 @@ mod tests {
     fn compute_find_returns_char_offsets() {
         // Non-ASCII: byte offsets would land past the second match.
         assert_eq!(
-            compute_find("héllo héllo", "héllo", false, false, false).unwrap(),
+            compute_find("héllo héllo", &search("héllo", false)).unwrap(),
             vec![(0, 5), (6, 11)]
         );
         assert_eq!(
-            compute_find("aaa bbb", "a+", true, false, false).unwrap(),
+            compute_find("aaa bbb", &search("a+", true)).unwrap(),
             vec![(0, 3)]
         );
         assert_eq!(
-            compute_find("no match", "zzz", false, false, false).unwrap(),
+            compute_find("no match", &search("zzz", false)).unwrap(),
             Vec::<(usize, usize)>::new()
         );
     }
 
     #[test]
     fn compute_find_invalid_regex_is_error() {
-        assert!(compute_find("text", "(", true, false, false).is_err());
+        assert!(compute_find("text", &search("(", true)).is_err());
     }
 
     #[test]
     fn compute_replace_all_expands_groups() {
         assert_eq!(
-            compute_replace_all("foo 1 bar 2", r"\d", "$0!", true, false, false).unwrap(),
+            compute_replace_all("foo 1 bar 2", &search(r"\d", true), "$0!").unwrap(),
             "foo 1! bar 2!"
         );
         assert_eq!(
-            compute_replace_all("a1 b2", r"(\w)(\d)", "$2$1", true, false, false).unwrap(),
+            compute_replace_all("a1 b2", &search(r"(\w)(\d)", true), "$2$1").unwrap(),
             "1a 2b"
         );
-        assert!(compute_replace_all("x", "(", "", true, false, false).is_err());
+        assert!(compute_replace_all("x", &search("(", true), "").is_err());
     }
 
     #[test]

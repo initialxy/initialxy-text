@@ -20,7 +20,13 @@ thread_local! {
 /// point the default LanguageManager at them. Arch's gtksourceview5
 /// package ships no .lang files, so without this syntax highlighting
 /// never engages. Runs once per process, before any language lookup.
-fn install_language_specs() {
+pub(crate) fn install_language_specs() {
+    // Once only: set_search_path asserts if any lookup already ran.
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(install_language_specs_once);
+}
+
+fn install_language_specs_once() {
     let Some(cache) = dirs::cache_dir() else {
         return;
     };
@@ -48,7 +54,6 @@ fn ensure_window(app: &gtk::Application) -> Rc<RefCell<app::App>> {
     if let Some(existing) = EDITOR_APP.with(|w| w.borrow().clone()) {
         return existing;
     }
-    install_language_specs();
     let window = gtk::Window::builder()
         .application(app)
         .title("initialxy-text")
@@ -88,6 +93,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generated_specs_are_unique_and_complete() {
+        // build.rs generates SPECS from data/language-specs/: no
+        // duplicates, and every bundled file is present.
+        let mut names: Vec<&str> = lang_specs::SPECS.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), 169, "one entry per bundled .lang file");
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), 169, "spec names must be unique");
+        assert!(lang_specs::SPECS
+            .iter()
+            .all(|(_, contents)| !contents.is_empty()));
+    }
     #[gtk::test]
     fn language_specs_load() {
         super::install_language_specs();

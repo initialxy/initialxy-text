@@ -22,7 +22,7 @@ pub struct PreviewTab {
 }
 
 impl PreviewTab {
-    pub fn new(source_path: PathBuf, font_size: f64) -> Self {
+    pub fn new(source_path: PathBuf) -> Self {
         let buffer = gtk::TextBuffer::new(None);
         // Create the tag table in the buffer (apply inserts by name).
         let _ = make_tags(&buffer);
@@ -39,7 +39,6 @@ impl PreviewTab {
             .hexpand(true)
             .build();
         view.add_css_class("preview-view");
-        let _ = font_size;
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
@@ -64,10 +63,6 @@ impl PreviewTab {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         format!("{name} — Preview")
-    }
-
-    pub fn apply_font(&self, _size: f64) {
-        // Font size via app-wide CSS provider (.preview-view).
     }
 }
 
@@ -153,13 +148,9 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
     let mut ops: Vec<RenderOp> = Vec::new();
     // Stack of active tag names (innermost last) plus list context.
     let mut active: Vec<String> = vec!["body".into()];
-    let mut in_code_block = false;
     let mut list_depth: usize = 0;
-    let mut list_counter: usize = 0;
     let mut in_table = false;
     let mut table_cells: Vec<String> = Vec::new();
-    let mut table_aligns: Vec<pulldown_cmark::Alignment> = Vec::new();
-    let mut quote_depth: usize = 0;
     let mut link_url: Option<String> = None;
     let mut at_line_start = true;
 
@@ -195,27 +186,16 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                         .into(),
                     );
                 }
-                Tag::Paragraph => {
-                    if in_table { /* handled via cells */ }
-                }
                 Tag::Emphasis => active.push("italic".into()),
                 Tag::Strong => active.push("bold".into()),
                 Tag::Strikethrough => active.push("strike".into()),
                 Tag::CodeBlock(_) => {
-                    in_code_block = true;
                     active.push("codeblock".into());
                 }
-                Tag::List(start) => {
+                Tag::List(_) => {
                     list_depth += 1;
-                    if start.is_none() {
-                        list_counter = 0;
-                    }
-                }
-                Tag::Item => {
-                    if list_counter > 0 || true { /* marker emitted on first text via counter */ }
                 }
                 Tag::BlockQuote(_) => {
-                    quote_depth += 1;
                     active.push("quote".into());
                 }
                 Tag::Link { dest_url, .. } => {
@@ -228,9 +208,8 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     active.push("__image__".into());
                     link_url = Some(dest_url.to_string());
                 }
-                Tag::Table(aligns) => {
+                Tag::Table(_) => {
                     in_table = true;
-                    table_aligns = aligns;
                     table_cells.clear();
                 }
                 Tag::TableHead => {}
@@ -263,7 +242,6 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     active.pop();
                 }
                 TagEnd::CodeBlock => {
-                    in_code_block = false;
                     active.pop();
                     push_text!("\n", vec!["body".into()]);
                 }
@@ -275,7 +253,6 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     push_text!("\n", vec!["body".into()]);
                 }
                 TagEnd::BlockQuote(_) => {
-                    quote_depth = quote_depth.saturating_sub(1);
                     active.pop();
                     push_text!("\n\n", vec!["body".into()]);
                 }
@@ -342,7 +319,6 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             _ => {}
         }
     }
-    let _ = (in_code_block, table_aligns, quote_depth);
     ops
 }
 
@@ -457,9 +433,43 @@ fn insert_image_or_placeholder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Pure parse() tests: no GTK needed, so they run without a display.
+    fn texts(ops: &[RenderOp]) -> Vec<(&str, &[String])> {
+        ops.iter()
+            .filter_map(|op| match op {
+                RenderOp::Text { text, tags } => Some((text.as_str(), tags.as_slice())),
+                RenderOp::Image { .. } => None,
+            })
+            .collect()
+    }
+    #[test]
+    fn parse_heading_and_emphasis_tags() {
+        let ops = parse("# Title\n\nHello **bold** and *italic*.\n");
+        assert!(
+            texts(&ops).contains(&("Title", &["body".to_string(), "h1".to_string()])),
+            "ops: {ops:?}"
+        );
+        assert!(texts(&ops).contains(&("bold", &["body".to_string(), "bold".to_string()])));
+        assert!(texts(&ops).contains(&("italic", &["body".to_string(), "italic".to_string()])));
+    }
+    #[test]
+    fn parse_list_table_and_image() {
+        let ops = parse("- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](pic.png)\n");
+        let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
+        assert!(joined.contains("one") && joined.contains("two"), "{joined}");
+        assert!(
+            texts(&ops)
+                .iter()
+                .any(|(_, tags)| *tags == ["table".to_string()]),
+            "ops: {ops:?}"
+        );
+        assert!(ops
+            .iter()
+            .any(|op| matches!(op, RenderOp::Image { url } if url == "pic.png")));
+    }
     #[gtk::test]
     fn render_basic() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
         let start = tab.buffer.start_iter();
         let end = tab.buffer.end_iter();
@@ -490,7 +500,7 @@ mod tests {
     }
     #[gtk::test]
     fn heading_levels_get_tags() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(&tab, "# H1\n\n## H2\n\n### H3\n");
         assert!(
             tag_names_at(&tab, 0).contains(&"h1".to_string()),
@@ -512,7 +522,7 @@ mod tests {
     }
     #[gtk::test]
     fn code_blocks_and_inline() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
         let t = rendered_text(&tab);
         assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
@@ -532,7 +542,7 @@ mod tests {
     }
     #[gtk::test]
     fn quote_link_and_emphasis() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(
             &tab,
             "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
@@ -556,7 +566,7 @@ mod tests {
     }
     #[gtk::test]
     fn empty_and_missing_image() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(&tab, "");
         assert_eq!(rendered_text(&tab), "", "empty input should render empty");
         render(&tab, "![alt](missing-image-xyz.png)\n");
@@ -568,7 +578,7 @@ mod tests {
     }
     #[gtk::test]
     fn ordered_list_and_table_cells() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
         render(
             &tab,
             "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",

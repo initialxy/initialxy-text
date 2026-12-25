@@ -197,6 +197,7 @@ impl Tree {
 pub(crate) enum PendingKind {
     CloseTab(TabEntry),
     AfterSaveAs, // plain Ctrl+S on untitled: nothing further
+    OpenPreview, // untitled preview: open the preview after Save As
     QuitContinue,
     CloseTabThenCloseAll(TabEntry),
 }
@@ -257,7 +258,6 @@ pub struct App {
     pub find_word: bool,
     pub find_matches: Vec<(usize, usize)>,
     pub find_current: usize,
-    pub find_last_valid: String,
     /// Single background worker (see `worker.rs`); find scans run
     /// off-thread over an `Arc<str>` snapshot of the buffer.
     pub worker: crate::worker::Worker,
@@ -297,6 +297,9 @@ pub struct App {
 
 impl App {
     pub fn new(window: gtk::Window) -> Rc<RefCell<Self>> {
+        // Before any language lookup (once-only; ensure_window already
+        // called it in production, tests go straight to App::new).
+        crate::install_language_specs();
         let config = config::load();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let overlay = gtk::Overlay::new();
@@ -425,7 +428,6 @@ impl App {
             find_word: false,
             find_matches: Vec::new(),
             find_current: 0,
-            find_last_valid: String::new(),
             worker: crate::worker::Worker::spawn(),
             find_gen: Arc::new(AtomicU64::new(0)),
             palette_blocker,
@@ -571,37 +573,20 @@ paned:hover {{ background: @accent_color; }}
     pub fn apply_editor_settings(&self) {
         let cfg = self.config.clone();
         let zoom = self.zoom;
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for leaf in leaves {
-            for tab in &leaf.borrow().tabs.clone() {
-                match &tab.kind {
-                    TabKind::Editor(e) => {
-                        let mut e = e.borrow_mut();
-                        if let Some(s) = Self::system_scheme() {
-                            e.buffer.set_style_scheme(Some(&s));
-                        }
-                        e.apply_settings(&cfg);
-                        e.apply_font(zoom);
-                    }
-                    TabKind::Preview(p) => p.borrow().apply_font(zoom + 2.0),
-                }
+        self.each_editor(|e| {
+            let mut e = e.borrow_mut();
+            if let Some(s) = Self::system_scheme() {
+                e.buffer.set_style_scheme(Some(&s));
             }
-        }
+            e.apply_settings(&cfg);
+            e.apply_font(zoom);
+        });
     }
 
     fn toggle_wrap(&mut self) {
         self.config.editor.wrap = !self.config.editor.wrap;
         let wrap = self.config.editor.wrap;
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for leaf in leaves {
-            for tab in &leaf.borrow().tabs.clone() {
-                if let TabKind::Editor(e) = &tab.kind {
-                    e.borrow().set_wrap(wrap);
-                }
-            }
-        }
+        self.each_editor(|e| e.borrow().set_wrap(wrap));
     }
 
     // ---------- pane tree ----------
@@ -793,12 +778,15 @@ paned:hover {{ background: @accent_color; }}
         self.focused_leaf_rc()?.borrow().active_tab()
     }
 
-    pub fn new_tab(&mut self) {
+    /// Build a fresh editor tab entry (wired, font applied) for
+    /// `path` (None = untitled). Shared by new_tab and open_path.
+    fn new_editor_entry(&mut self, path: Option<PathBuf>) -> TabEntry {
         let cfg = self.config.clone();
         let zoom = self.zoom;
         let scheme = Self::system_scheme();
-        let editor = EditorTab::new(&cfg, scheme.as_ref());
+        let mut editor = EditorTab::new(&cfg, scheme.as_ref());
         editor.apply_font(zoom);
+        editor.path = path;
         let editor = Rc::new(RefCell::new(editor));
         self.wire_editor(&editor);
         let entry = TabEntry {
@@ -806,24 +794,35 @@ paned:hover {{ background: @accent_color; }}
             uid: self.next_uid,
         };
         self.next_uid += 1;
-        match self.focused_leaf_rc() {
-            Some(leaf) => {
-                self.add_tab_to_leaf(&leaf, entry);
-                self.refresh_leaf(&leaf);
-                self.focused_leaf = leaf.borrow().id;
-                self.focus_active_view(self.focused_leaf);
-            }
-            None => {
-                let leaf = self.make_leaf();
-                let id = leaf.borrow().id;
-                self.tree = Tree::Leaf(leaf.clone());
-                self.add_tab_to_leaf(&leaf, entry);
-                self.focused_leaf = id;
-                self.rebuild_root();
-                self.refresh_leaf(&leaf);
-                self.focus_active_view(id);
-            }
+        entry
+    }
+
+    /// The focused leaf, creating a root leaf when the tree is empty.
+    /// Returns (leaf, created) — the caller rebuilds the root only
+    /// when a new leaf entered the tree.
+    fn root_or_focused_leaf(&mut self) -> (Rc<RefCell<Leaf>>, bool) {
+        if let Some(leaf) = self.focused_leaf_rc() {
+            return (leaf, false);
         }
+        let leaf = self.make_leaf();
+        if matches!(self.tree, Tree::Empty) {
+            self.tree = Tree::Leaf(leaf.clone());
+        }
+        self.focused_leaf = leaf.borrow().id;
+        (leaf, true)
+    }
+
+    pub fn new_tab(&mut self) {
+        let entry = self.new_editor_entry(None);
+        let (leaf, created) = self.root_or_focused_leaf();
+        let id = leaf.borrow().id;
+        self.add_tab_to_leaf(&leaf, entry);
+        self.focused_leaf = id;
+        if created {
+            self.rebuild_root();
+        }
+        self.refresh_leaf(&leaf);
+        self.focus_active_view(id);
     }
 
     fn wire_editor(&self, editor: &Rc<RefCell<EditorTab>>) {
@@ -837,7 +836,7 @@ paned:hover {{ background: @accent_color; }}
             // hold an App or editor borrow. Bail instead of panicking;
             // the outer operation completes the bookkeeping itself.
             let Ok(app_b) = app.try_borrow() else { return };
-            let leaf_id = app_b.leaf_id_of_editor(&ed);
+            let leaf_id = app_b.locate_editor(&ed).map(|(leaf_id, _)| leaf_id);
             drop(app_b);
             let Ok(mut ed) = ed.try_borrow_mut() else {
                 return;
@@ -883,42 +882,47 @@ paned:hover {{ background: @accent_color; }}
         });
     }
 
-    fn tab_entry_by_uid(&self, uid: u64) -> Option<TabEntry> {
+    /// Every leaf in the tree, left-to-right.
+    fn all_leaves(&self) -> Vec<Rc<RefCell<Leaf>>> {
         let mut leaves = Vec::new();
         self.tree.leaves(&mut leaves);
-        for l in leaves {
-            for t in &l.borrow().tabs {
-                if t.uid == uid {
-                    return Some(t.clone());
-                }
-            }
-        }
-        None
+        leaves
     }
 
-    fn tab_uid_of_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<u64> {
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for l in leaves {
-            for t in &l.borrow().tabs {
-                if let TabKind::Editor(e) = &t.kind {
-                    if Rc::ptr_eq(e, editor) {
-                        return Some(t.uid);
-                    }
-                }
+    /// Visit every tab (tabs are cloned out first, so the callback
+    /// may freely borrow the tree/leaves).
+    fn each_tab(&self, mut f: impl FnMut(&TabEntry)) {
+        for leaf in self.all_leaves() {
+            for tab in &leaf.borrow().tabs.clone() {
+                f(tab);
             }
         }
-        None
     }
 
-    fn leaf_id_of_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<u64> {
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for l in leaves {
-            for t in &l.borrow().tabs {
-                if let TabKind::Editor(e) = &t.kind {
+    /// Visit every editor tab, in tree order.
+    fn each_editor(&self, mut f: impl FnMut(Rc<RefCell<EditorTab>>)) {
+        self.each_tab(|tab| {
+            if let Some(e) = tab.editor() {
+                f(e);
+            }
+        });
+    }
+
+    fn find_tab_by_uid(&self, uid: u64) -> Option<TabEntry> {
+        self.all_leaves()
+            .into_iter()
+            .flat_map(|l| l.borrow().tabs.clone())
+            .find(|t| t.uid == uid)
+    }
+
+    /// Locate an editor by identity: (leaf id, tab uid), if it is
+    /// still open.
+    fn locate_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<(u64, u64)> {
+        for leaf in self.all_leaves() {
+            for tab in &leaf.borrow().tabs {
+                if let TabKind::Editor(e) = &tab.kind {
                     if Rc::ptr_eq(e, editor) {
-                        return Some(l.borrow().id);
+                        return Some((leaf.borrow().id, tab.uid));
                     }
                 }
             }
@@ -957,31 +961,11 @@ paned:hover {{ background: @accent_color; }}
             self.activate_tab(leaf_id, i);
             return;
         }
-        let cfg = self.config.clone();
-        let zoom = self.zoom;
-        let scheme = Self::system_scheme();
-        let mut editor = EditorTab::new(&cfg, scheme.as_ref());
-        editor.apply_font(zoom);
         // Tab appears immediately; the file is read on the worker and
         // filled in by `apply_worker_result` (Load). On failure the
         // tab is removed there.
-        editor.path = Some(path.clone());
-        let editor = Rc::new(RefCell::new(editor));
-        self.wire_editor(&editor);
-        let entry = TabEntry {
-            kind: TabKind::Editor(editor),
-            uid: self.next_uid,
-        };
-        self.next_uid += 1;
-        let leaf = self.focused_leaf_rc().unwrap_or_else(|| {
-            let l = self.make_leaf();
-            let id = l.borrow().id;
-            if matches!(self.tree, Tree::Empty) {
-                self.tree = Tree::Leaf(l.clone());
-            }
-            self.focused_leaf = id;
-            l
-        });
+        let entry = self.new_editor_entry(Some(path.clone()));
+        let (leaf, _created) = self.root_or_focused_leaf();
         let uid = entry.uid;
         self.add_tab_to_leaf(&leaf, entry);
         self.refresh_leaf(&leaf);
@@ -1014,7 +998,7 @@ paned:hover {{ background: @accent_color; }}
         if ed.path.is_none() {
             return false;
         }
-        let is_config = ed.path.as_deref() == Some(config::config_path().as_path());
+        let is_config = is_config_path(ed.path.as_deref());
         let ok = editor::save_file(&mut ed).is_ok();
         drop(ed);
         if ok && is_config {
@@ -1048,8 +1032,7 @@ paned:hover {{ background: @accent_color; }}
                         ed.path = Some(path);
                         let _ = editor::save_file(&mut ed);
                         drop(ed);
-                        let is_config = editor.borrow().path.as_deref()
-                            == Some(config::config_path().as_path());
+                        let is_config = is_config_path(editor.borrow().path.as_deref());
                         let after = app
                             .borrow_mut()
                             .pending_after_save_as
@@ -1079,6 +1062,7 @@ paned:hover {{ background: @accent_color; }}
         match kind {
             PendingKind::CloseTab(tab) => self.remove_tab_entry(&tab),
             PendingKind::AfterSaveAs => {}
+            PendingKind::OpenPreview => self.open_preview(false),
             PendingKind::QuitContinue => self.process_quit_queue(),
             PendingKind::CloseTabThenCloseAll(tab) => {
                 self.remove_tab_entry(&tab);
@@ -1121,6 +1105,24 @@ paned:hover {{ background: @accent_color; }}
         );
     }
 
+    /// If `tab` is a dirty editor, prompt Save / Don't Save / Cancel
+    /// and return true (the caller must stop). `on_save` runs after a
+    /// successful save, `on_discard` when the user discards.
+    fn prompt_if_dirty(
+        &mut self,
+        tab: &TabEntry,
+        on_save: PendingKind,
+        on_discard: PendingKind,
+    ) -> bool {
+        if let TabKind::Editor(e) = &tab.kind {
+            if e.borrow().dirty {
+                self.prompt_dirty(e.clone(), on_save, on_discard);
+                return true;
+            }
+        }
+        false
+    }
+
     fn close_tab_checked(&mut self, leaf_id: u64, index: usize) {
         let Some(leaf) = self.leaf_by_id(leaf_id) else {
             return;
@@ -1128,15 +1130,12 @@ paned:hover {{ background: @accent_color; }}
         let Some(tab) = leaf.borrow().tabs.get(index).cloned() else {
             return;
         };
-        if let TabKind::Editor(e) = &tab.kind {
-            if e.borrow().dirty {
-                self.prompt_dirty(
-                    e.clone(),
-                    PendingKind::CloseTab(tab.clone()),
-                    PendingKind::CloseTab(tab),
-                );
-                return;
-            }
+        if self.prompt_if_dirty(
+            &tab,
+            PendingKind::CloseTab(tab.clone()),
+            PendingKind::CloseTab(tab.clone()),
+        ) {
+            return;
         }
         self.remove_tab_entry(&tab);
     }
@@ -1180,10 +1179,6 @@ paned:hover {{ background: @accent_color; }}
             }
         }
     }
-    fn leaf_is_empty(&self, leaf: &Rc<RefCell<Leaf>>) -> bool {
-        leaf.borrow().tabs.is_empty()
-    }
-
     fn close_all_checked(&mut self, leaf_id: u64) {
         let Some(leaf) = self.leaf_by_id(leaf_id) else {
             return;
@@ -1196,39 +1191,31 @@ paned:hover {{ background: @accent_color; }}
         let Some(tab) = self.close_all_queue.pop() else {
             return;
         };
-        if let TabKind::Editor(e) = &tab.kind {
-            if e.borrow().dirty {
-                self.prompt_dirty(
-                    e.clone(),
-                    PendingKind::CloseTabThenCloseAll(tab.clone()),
-                    PendingKind::CloseTabThenCloseAll(tab),
-                );
-                return;
-            }
+        if self.prompt_if_dirty(
+            &tab,
+            PendingKind::CloseTabThenCloseAll(tab.clone()),
+            PendingKind::CloseTabThenCloseAll(tab.clone()),
+        ) {
+            return;
         }
         self.remove_tab_entry(&tab);
         self.process_close_all_queue();
     }
 
     fn any_dirty(&self) -> bool {
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        leaves
+        self.all_leaves()
             .iter()
             .any(|l| l.borrow().tabs.iter().any(|t| t.is_dirty()))
     }
     fn begin_quit(&mut self) {
         self.quitting = true;
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        self.quit_queue = Vec::new();
-        for l in &leaves {
-            for t in &l.borrow().tabs {
-                if t.is_dirty() {
-                    self.quit_queue.push(t.clone());
-                }
+        let mut queue = Vec::new();
+        self.each_tab(|t| {
+            if t.is_dirty() {
+                queue.push(t.clone());
             }
-        }
+        });
+        self.quit_queue = queue;
         self.process_quit_queue();
     }
     fn process_quit_queue(&mut self) {
@@ -1236,15 +1223,8 @@ paned:hover {{ background: @accent_color; }}
             self.window.close();
             return;
         };
-        if let TabKind::Editor(e) = &tab.kind {
-            if e.borrow().dirty {
-                self.prompt_dirty(
-                    e.clone(),
-                    PendingKind::QuitContinue,
-                    PendingKind::QuitContinue,
-                );
-                return;
-            }
+        if self.prompt_if_dirty(&tab, PendingKind::QuitContinue, PendingKind::QuitContinue) {
+            return;
         }
         self.process_quit_queue();
     }
@@ -1308,7 +1288,7 @@ paned:hover {{ background: @accent_color; }}
                 src.active = src.tabs.len().saturating_sub(1);
             }
             drop(src);
-            if self.leaf_is_empty(&source) {
+            if source.borrow().tabs.is_empty() {
                 self.tree.remove_leaf(source_id);
                 self.rebuild_root();
             } else {
@@ -1382,10 +1362,10 @@ paned:hover {{ background: @accent_color; }}
                 move |idx| {
                     if idx == 0 {
                         if let Some(app) = app.upgrade() {
+                            // continue_pending(OpenPreview) re-enters
+                            // open_preview once the file has a path.
                             app.borrow_mut()
-                                .save_as_dialog(ed, PendingKind::AfterSaveAs);
-                            // After saving, preview opens via continue? Re-trigger manually:
-                            // Poll: the save-as callback only continues pending; open preview then.
+                                .save_as_dialog(ed, PendingKind::OpenPreview);
                         }
                     }
                 },
@@ -1418,7 +1398,7 @@ paned:hover {{ background: @accent_color; }}
             self.activate_tab(leaf_id, i);
             return;
         }
-        let preview = PreviewTab::new(path.clone(), self.zoom + 2.0);
+        let preview = PreviewTab::new(path.clone());
         preview::render(&preview, &editor.borrow().text());
         let preview = Rc::new(RefCell::new(preview));
         let entry = TabEntry {
@@ -1445,8 +1425,7 @@ paned:hover {{ background: @accent_color; }}
         };
         let generation = self.preview_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.worker.submit(crate::worker::Job::Preview {
-            generation,
-            counter: self.preview_gen.clone(),
+            gen: crate::worker::Generation::new(self.preview_gen.clone(), generation),
             source_path: path,
             text: Arc::from(editor.borrow().text()),
         });
@@ -1454,16 +1433,8 @@ paned:hover {{ background: @accent_color; }}
     // ---------- external changes ----------
 
     fn check_external_changes(&mut self) {
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
         let mut editors: Vec<Rc<RefCell<EditorTab>>> = Vec::new();
-        for leaf in &leaves {
-            for tab in &leaf.borrow().tabs {
-                if let Some(e) = tab.editor() {
-                    editors.push(e);
-                }
-            }
-        }
+        self.each_editor(|e| editors.push(e));
         for ed in editors {
             let (path, last) = {
                 let b = ed.borrow();
@@ -1514,7 +1485,7 @@ paned:hover {{ background: @accent_color; }}
                             // Reload off-thread; preview refresh follows
                             // from the Load result.
                             if let Ok(a) = app.try_borrow() {
-                                if let Some(uid) = a.tab_uid_of_editor(&ed2) {
+                                if let Some((_, uid)) = a.locate_editor(&ed2) {
                                     a.worker.submit(crate::worker::Job::Load { uid, path });
                                 }
                             }
@@ -1552,7 +1523,6 @@ paned:hover {{ background: @accent_color; }}
             (self.find_case_btn.clone(), "case"),
             (self.find_word_btn.clone(), "word"),
         ] {
-            let _ = &btn;
             let app = self_rc();
             btn.connect_toggled(move |b| {
                 if b.is_active() {
@@ -1683,17 +1653,17 @@ paned:hover {{ background: @accent_color; }}
             ed.buffer.remove_tag(&ed.current_tag, &s, &e);
             return;
         }
-        self.find_last_valid = pattern.clone();
         let generation = self.find_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.worker.submit(crate::worker::Job::Find {
-            generation,
-            counter: self.find_gen.clone(),
+            gen: crate::worker::Generation::new(self.find_gen.clone(), generation),
             tab_uid: self.focused_tab().map(|t| t.uid).unwrap_or(0),
             text: Arc::from(ed.borrow().text()),
-            pattern,
-            use_regex: self.find_use_regex,
-            case: self.find_case,
-            word: self.find_word,
+            search: crate::worker::Search {
+                pattern,
+                use_regex: self.find_use_regex,
+                case: self.find_case,
+                word: self.find_word,
+            },
         });
     }
 
@@ -1804,7 +1774,7 @@ paned:hover {{ background: @accent_color; }}
                 }
             }
             crate::worker::WorkerResult::Load { uid, outcome } => {
-                let Some(entry) = self.tab_entry_by_uid(uid) else {
+                let Some(entry) = self.find_tab_by_uid(uid) else {
                     return;
                 };
                 match outcome {
@@ -1928,7 +1898,7 @@ paned:hover {{ background: @accent_color; }}
         };
         let template = self.replace_entry.text().to_string();
         let text = ed.borrow().text();
-        let (ba, bb) = byte_range_from_chars(&text, a, b);
+        let (ba, bb) = editor::byte_range_from_chars(&text, a, b);
         let replacement = if self.find_use_regex {
             match find::build_regex(
                 self.find_entry.text().as_ref(),
@@ -1943,12 +1913,7 @@ paned:hover {{ background: @accent_color; }}
                 Err(_) => template.clone(),
             }
         } else {
-            let caps_re = regex::Regex::new("(?s).*").unwrap();
-            if let Some(c) = caps_re.captures(&text[ba..bb]) {
-                find::expand_replacement(&template, &c)
-            } else {
-                template.clone()
-            }
+            find::expand_literal(&template, &text[ba..bb])
         };
         {
             let mut ed = ed.borrow_mut();
@@ -1976,15 +1941,16 @@ paned:hover {{ background: @accent_color; }}
         }
         let generation = self.replace_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.worker.submit(crate::worker::Job::ReplaceAll {
-            generation,
-            counter: self.replace_gen.clone(),
+            gen: crate::worker::Generation::new(self.replace_gen.clone(), generation),
             tab_uid: self.focused_tab().map(|t| t.uid).unwrap_or(0),
             text: Arc::from(ed.borrow().text()),
-            pattern,
+            search: crate::worker::Search {
+                pattern,
+                use_regex: self.find_use_regex,
+                case: self.find_case,
+                word: self.find_word,
+            },
             template: self.replace_entry.text().to_string(),
-            use_regex: self.find_use_regex,
-            case: self.find_case,
-            word: self.find_word,
         });
     }
 
@@ -2350,17 +2316,11 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn save_all(&self) {
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for leaf in leaves {
-            for tab in &leaf.borrow().tabs.clone() {
-                if let Some(e) = tab.editor() {
-                    if e.borrow().dirty && e.borrow().path.is_some() {
-                        self.save_tab(&e);
-                    }
-                }
+        self.each_editor(|e| {
+            if e.borrow().dirty && e.borrow().path.is_some() {
+                self.save_tab(&e);
             }
-        }
+        });
     }
 
     fn open_config(&mut self) {
@@ -2402,16 +2362,8 @@ paned:hover {{ background: @accent_color; }}
     fn set_zoom(&mut self, size: f64) {
         self.zoom = size.clamp(8.0, 32.0);
         self.apply_css();
-        let mut leaves = Vec::new();
-        self.tree.leaves(&mut leaves);
-        for leaf in leaves {
-            for tab in &leaf.borrow().tabs.clone() {
-                match &tab.kind {
-                    TabKind::Editor(e) => e.borrow().apply_font(self.zoom),
-                    TabKind::Preview(p) => p.borrow().apply_font(self.zoom + 2.0),
-                }
-            }
-        }
+        let zoom = self.zoom;
+        self.each_editor(|e| e.borrow().apply_font(zoom));
     }
     fn toggle_fullscreen(&self) {
         if self.window.is_fullscreen() {
@@ -2439,174 +2391,23 @@ paned:hover {{ background: @accent_color; }}
         }
     }
     fn delete_line(&self) {
-        let Some(ed) = self.focused_editor() else {
-            return;
-        };
-        let mut ed = ed.borrow_mut();
-        let iter = ed.buffer.iter_at_mark(&ed.buffer.get_insert());
-        let line = iter.line();
-        let mut start = ed.buffer.iter_at_line(line).unwrap();
-        let mut end = if line + 1 < ed.buffer.line_count() {
-            ed.buffer.iter_at_line(line + 1).unwrap()
-        } else {
-            ed.buffer.end_iter()
-        };
-        ed.buffer.begin_user_action();
-        ed.buffer.delete(&mut start, &mut end);
-        ed.buffer.end_user_action();
-        ed.mark_dirty(true);
+        if let Some(ed) = self.focused_editor() {
+            ed.borrow_mut().delete_line();
+        }
     }
     fn move_line(&self, delta: i32) {
-        let Some(ed) = self.focused_editor() else {
-            return;
-        };
-        let mut ed = ed.borrow_mut();
-        let iter = ed.buffer.iter_at_mark(&ed.buffer.get_insert());
-        let line = iter.line();
-        let target = line + delta;
-        if target < 0 || target >= ed.buffer.line_count() {
-            return;
+        if let Some(ed) = self.focused_editor() {
+            ed.borrow_mut().move_line(delta);
         }
-        let start = ed.buffer.iter_at_line(line).unwrap();
-        let end = ed.buffer.iter_at_line(line + 1).unwrap();
-        let text = ed.buffer.text(&start, &end, true);
-        let (swap_start, swap_end) = if delta < 0 {
-            (ed.buffer.iter_at_line(line - 1).unwrap(), end)
-        } else {
-            (
-                start,
-                ed.buffer
-                    .iter_at_line(line + 2)
-                    .unwrap_or_else(|| ed.buffer.end_iter()),
-            )
-        };
-        let swapped = ed.buffer.text(&swap_start, &swap_end, true);
-        let other = if delta < 0 {
-            // swapped = prev_line + current_line; new order = current + prev
-            let mut parts = swapped.splitn(2, '\n');
-            let prev = parts.next().unwrap_or("");
-            let cur = parts.next().unwrap_or("");
-            format!("{cur}\n{prev}\n")
-        } else {
-            let mut parts = swapped.splitn(2, '\n');
-            let cur = parts.next().unwrap_or("");
-            let nxt = parts.next().unwrap_or("");
-            format!("{nxt}\n{cur}\n")
-        };
-        let _ = text;
-        ed.buffer.begin_user_action();
-        let mut swap_start = swap_start;
-        let mut swap_end = swap_end;
-        ed.buffer.delete(&mut swap_start, &mut swap_end);
-        let mut at = swap_start;
-        ed.buffer.insert(&mut at, &other);
-        ed.buffer.end_user_action();
-        ed.mark_dirty(true);
     }
     fn toggle_comment(&self) {
-        let Some(ed) = self.focused_editor() else {
-            return;
-        };
-        let mut ed = ed.borrow_mut();
-        let (bs, be) = ed.buffer.bounds();
-        let (start_line, end_line) = if ed.buffer.has_selection() {
-            (bs.line(), be.line())
-        } else {
-            let iter = ed.buffer.iter_at_mark(&ed.buffer.get_insert());
-            (iter.line(), iter.line())
-        };
-        let prefix = comment_prefix(&ed);
-        let mut all_commented = true;
-        for line in start_line..=end_line {
-            if let Some(iter) = ed.buffer.iter_at_line(line) {
-                let line_text = ed.buffer.text(
-                    &iter,
-                    &ed.buffer
-                        .iter_at_line(line + 1)
-                        .unwrap_or_else(|| ed.buffer.end_iter()),
-                    true,
-                );
-                if !line_text.trim_start().starts_with(&prefix) {
-                    all_commented = false;
-                }
-            }
+        if let Some(ed) = self.focused_editor() {
+            ed.borrow_mut().toggle_comment();
         }
-        for line in (start_line..=end_line).rev() {
-            if let Some(iter) = ed.buffer.iter_at_line(line) {
-                let line_end = ed
-                    .buffer
-                    .iter_at_line(line + 1)
-                    .unwrap_or_else(|| ed.buffer.end_iter());
-                let line_text = ed.buffer.text(&iter, &line_end, true);
-                if all_commented {
-                    if let Some(pos) = line_text.find(&prefix) {
-                        let mut del_start =
-                            ed.buffer.iter_at_line_offset(line, pos as i32).unwrap();
-                        let mut del_end = ed
-                            .buffer
-                            .iter_at_line_offset(line, (pos + prefix.len()) as i32)
-                            .unwrap();
-                        ed.buffer.delete(&mut del_start, &mut del_end);
-                    }
-                } else {
-                    // Insert after leading whitespace.
-                    let indent = line_text.len() - line_text.trim_start().len();
-                    let mut at = ed.buffer.iter_at_line_offset(line, indent as i32).unwrap();
-                    ed.buffer.insert(&mut at, &prefix);
-                }
-            }
-        }
-        ed.mark_dirty(true);
     }
     fn select_next_occurrence(&self) {
-        let Some(ed) = self.focused_editor() else {
-            return;
-        };
-        let ed = ed.borrow_mut();
-        let (start_char, end_char) = if ed.buffer.has_selection() {
-            let (s, e) = ed.buffer.bounds();
-            (s.offset().max(0) as usize, e.offset().max(0) as usize)
-        } else {
-            let iter = ed.buffer.iter_at_mark(&ed.buffer.get_insert());
-            let line_start = ed.buffer.iter_at_line_offset(iter.line(), 0).unwrap();
-            let line_end = ed
-                .buffer
-                .iter_at_line_offset(iter.line(), iter.line_offset())
-                .unwrap();
-            let text = ed.buffer.text(&line_start, &line_end, true);
-            let word: String = text
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            if word.is_empty() {
-                return;
-            }
-            (
-                (iter.offset() - word.chars().count() as i32).max(0) as usize,
-                iter.offset().max(0) as usize,
-            )
-        };
-        let text = ed.text();
-        let (ba, bb) = byte_range_from_chars(&text, start_char, end_char);
-        let needle = &text[ba..bb];
-        if needle.is_empty() {
-            return;
-        }
-        let search_from = bb.min(text.len());
-        let found = text[search_from..]
-            .find(needle)
-            .map(|i| (search_from + i, search_from + i + needle.len()))
-            .or_else(|| text[..ba].rfind(needle).map(|i| (i, i + needle.len())));
-        if let Some((fa, fb)) = found {
-            let (ca, cb) = char_range_from_bytes(&text, fa, fb);
-            let s = ed.buffer.iter_at_offset(ca as i32);
-            let mut e = ed.buffer.iter_at_offset(cb as i32);
-            ed.buffer.select_range(&s, &e);
-            ed.view.scroll_to_iter(&mut e, 0.25, false, 0.0, 0.0);
+        if let Some(ed) = self.focused_editor() {
+            ed.borrow_mut().select_next_occurrence();
         }
     }
 
@@ -2647,8 +2448,7 @@ paned:hover {{ background: @accent_color; }}
             };
             if let Ok(a) = app.try_borrow() {
                 a.worker.submit(crate::worker::Job::Autofill {
-                    generation: gen,
-                    counter: counter.clone(),
+                    gen: crate::worker::Generation::new(counter.clone(), gen),
                     tab_uid,
                     text: snapshot.0,
                     cursor: snapshot.1,
@@ -2993,20 +2793,6 @@ fn build_tree_widget(tree: &Tree) -> gtk::Widget {
     }
 }
 
-fn comment_prefix(ed: &EditorTab) -> String {
-    let lang = ed
-        .buffer
-        .language()
-        .map(|l| l.id().to_string())
-        .unwrap_or_default();
-    match lang.as_str() {
-        "python3" | "sh" | "ruby" => "# ".into(),
-        "sql" => "-- ".into(),
-        "html" | "xml" => "<!-- ".into(), // imperfect toggle; acceptable v1
-        _ => "// ".into(),
-    }
-}
-
 /// Small centered choice dialog (Save / Don't Save / Cancel style).
 /// Native system-themed choice dialog (gtk::AlertDialog). The
 /// callback receives the chosen button index; dismissal (Esc) is
@@ -3040,8 +2826,9 @@ fn show_choice(
     );
 }
 
-fn commands() -> Vec<(&'static str, &'static str, &'static str)> {
-    vec![
+/// (name, id, shortcut). `run_palette_id` dispatches by id.
+fn commands() -> &'static [(&'static str, &'static str, &'static str)] {
+    &[
         ("File: New Tab", "new", "Ctrl+N"),
         ("File: Open File…", "open", "Ctrl+O"),
         ("File: Save", "save", "Ctrl+S"),
@@ -3136,43 +2923,8 @@ fn list_dir_entries(dir: &std::path::Path) -> Vec<PathBuf> {
     dirs.into_iter().chain(files).collect()
 }
 
-/// Byte offsets for a char-offset range in one pass (no rescanning
-/// from the start for each endpoint).
-fn byte_range_from_chars(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
-    let mut start_byte = text.len();
-    let mut end_byte = text.len();
-    let mut found_start = false;
-    for (char_idx, (byte_idx, _)) in text.char_indices().enumerate() {
-        if char_idx == start_char {
-            start_byte = byte_idx;
-            found_start = true;
-        }
-        if char_idx == end_char {
-            end_byte = byte_idx;
-            break;
-        }
-    }
-    if !found_start && start_char > 0 {
-        // start_char past the last char: both offsets clamp to len.
-        start_byte = text.len();
-    }
-    (start_byte, end_byte)
-}
-
-/// Char offsets for a byte-offset range in one pass.
-fn char_range_from_bytes(text: &str, start_byte: usize, end_byte: usize) -> (usize, usize) {
-    let mut start_char = 0usize;
-    let mut end_char = 0usize;
-    for (byte_idx, _) in text.char_indices() {
-        if byte_idx == start_byte {
-            start_char = end_char;
-        }
-        if byte_idx >= end_byte {
-            break;
-        }
-        end_char += 1;
-    }
-    (start_char, end_char)
+fn is_config_path(path: Option<&std::path::Path>) -> bool {
+    path == Some(config::config_path().as_path())
 }
 
 // Self-reference via a thread-local Weak, set once in main.rs.
@@ -3203,13 +2955,8 @@ mod tests {
     fn test_app() -> Rc<RefCell<App>> {
         App::new(gtk::Window::new())
     }
-    fn all_leaves(app: &App) -> Vec<Rc<RefCell<Leaf>>> {
-        let mut v = Vec::new();
-        app.tree.leaves(&mut v);
-        v
-    }
     fn tab_counts(app: &App) -> Vec<usize> {
-        all_leaves(app)
+        app.all_leaves()
             .iter()
             .map(|l| l.borrow().tabs.len())
             .collect()
@@ -3227,7 +2974,7 @@ mod tests {
         app.borrow_mut().new_tab();
         let a = app.borrow();
         assert_eq!(tab_counts(&a), vec![1]);
-        assert_eq!(a.focused_leaf, all_leaves(&a)[0].borrow().id);
+        assert_eq!(a.focused_leaf, a.all_leaves()[0].borrow().id);
     }
     #[gtk::test]
     fn activate_tab_switches_and_clamps() {
@@ -3309,7 +3056,7 @@ mod tests {
         let mut counts = tab_counts(&a);
         counts.sort();
         assert_eq!(counts, vec![1, 1], "each leaf gets one tab");
-        assert_eq!(all_leaves(&a).len(), 2);
+        assert_eq!(a.all_leaves().len(), 2);
     }
     #[gtk::test]
     fn move_tab_sole_tab_is_noop() {
@@ -3353,7 +3100,7 @@ mod tests {
         app.borrow_mut().new_tab();
         app.borrow_mut().move_tab(Dir::Right);
         assert_eq!(
-            all_leaves(&app.borrow()).len(),
+            app.borrow().all_leaves().len(),
             2,
             "split must create two leaves"
         );
@@ -3366,7 +3113,7 @@ mod tests {
             matches!(a.tree, Tree::Leaf(_)),
             "closing the moved tab must collapse the split"
         );
-        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let leaf = a.all_leaves().into_iter().next().unwrap();
         assert_eq!(leaf.borrow().tabs.len(), 1);
         let uid = leaf.borrow().tabs[0].uid;
         assert_eq!(
@@ -3385,14 +3132,14 @@ mod tests {
         app.borrow_mut().new_tab();
         app.borrow_mut().new_tab();
         app.borrow_mut().move_tab(Dir::Right);
-        assert_eq!(all_leaves(&app.borrow()).len(), 2);
+        assert_eq!(app.borrow().all_leaves().len(), 2);
         app.borrow_mut().move_tab(Dir::Left);
         let a = app.borrow();
         assert!(
             matches!(a.tree, Tree::Leaf(_)),
             "moving back must collapse the split"
         );
-        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let leaf = a.all_leaves().into_iter().next().unwrap();
         assert_eq!(leaf.borrow().tabs.len(), 2, "both tabs back in one pane");
         let uid = leaf.borrow().tabs[leaf.borrow().active].uid;
         assert_eq!(
@@ -3422,7 +3169,7 @@ mod tests {
         pump();
         let a = app.borrow();
         assert!(matches!(a.tree, Tree::Leaf(_)));
-        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let leaf = a.all_leaves().into_iter().next().unwrap();
         let container = leaf.borrow().container.clone();
         eprintln!(
             "container visible={} mapped={} parent={:?}",
@@ -3454,7 +3201,7 @@ mod tests {
         pump();
         let a = app.borrow();
         assert!(matches!(a.tree, Tree::Leaf(_)), "split must collapse");
-        let leaf = all_leaves(&a).into_iter().next().unwrap();
+        let leaf = a.all_leaves().into_iter().next().unwrap();
         let lb = leaf.borrow();
         let container = lb.container.clone();
         let visible = lb.stack.visible_child_name().map(|n| n.to_string());
@@ -3551,6 +3298,32 @@ mod tests {
         app.borrow_mut().open_path(p2);
         assert_eq!(tab_counts(&app.borrow()), vec![2]);
         let _ = std::fs::remove_file(p1);
+    }
+    #[test]
+    fn commands_have_unique_ids() {
+        let mut ids: Vec<&str> = commands().iter().map(|(_, id, _)| *id).collect();
+        ids.sort_unstable();
+        let unique = ids.len();
+        ids.dedup();
+        assert_eq!(ids.len(), unique, "palette command ids must be unique");
+        assert!(!commands().is_empty());
+    }
+    #[gtk::test]
+    fn handle_key_ctrl_n_and_tab_cycle() {
+        let app = test_app();
+        let ctrl = gtk::gdk::ModifierType::CONTROL_MASK;
+        assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, ctrl));
+        assert_eq!(tab_counts(&app.borrow()), vec![1]);
+        assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, ctrl));
+        assert_eq!(tab_counts(&app.borrow()), vec![2]);
+        // Ctrl+Tab moves to the next tab (wraps).
+        assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Tab, ctrl));
+        let leaf_id = app.borrow().focused_leaf;
+        assert_eq!(
+            app.borrow().leaf_by_id(leaf_id).unwrap().borrow().active,
+            0,
+            "Ctrl+Tab from last tab wraps to first"
+        );
     }
     #[gtk::test]
     fn save_tab_roundtrip() {

@@ -19,14 +19,14 @@ auto-fill, Markdown preview, palette, JSON formatting, join/sort
 lines, set-language, line wrap, system GTK theme, pre-commit hook,
 GitHub Actions CI, and worker-thread offloading (find, replace-all,
 auto-fill, preview parsing, and file open run on the single worker
-thread; saves are atomic temp-file + rename). 57 tests passing,
+thread; saves are atomic temp-file + rename). 66 tests passing,
 zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 57 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 66 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —

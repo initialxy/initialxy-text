@@ -83,6 +83,17 @@ pub fn expand_replacement(template: &str, caps: &regex::Captures) -> String {
     out
 }
 
+/// Expand a replacement template for a plain (non-regex) match: `$0`
+/// is the matched text itself, every other group is empty.
+/// Used by Replace One, whose match range is already known.
+pub fn expand_literal(template: &str, matched: &str) -> String {
+    let re = Regex::new("(?s).*").unwrap(); // no capture group: $0 only
+    match re.captures(matched) {
+        Some(caps) => expand_replacement(template, &caps),
+        None => template.to_string(),
+    }
+}
+
 fn capture_value(caps: &regex::Captures, key: &str) -> String {
     if let Ok(n) = key.parse::<usize>() {
         caps.get(n).map(|m| m.as_str()).unwrap_or("").to_string()
@@ -112,41 +123,34 @@ mod tests {
         assert_eq!(expand_replacement("${host}", &caps), "b");
     }
     #[test]
-    fn build_plain_and_flags() {
-        assert!(build_regex("a.b", false, true, false)
-            .unwrap()
-            .is_match("a.b"));
-        assert!(!build_regex("a.b", false, true, false)
-            .unwrap()
-            .is_match("axb"));
-        assert!(build_regex("A", true, false, false).unwrap().is_match("a"));
-        assert!(build_regex("cat", true, true, true)
-            .unwrap()
-            .is_match(" cat "));
-        assert!(!build_regex("cat", true, true, true)
-            .unwrap()
-            .is_match("cats"));
-        assert!(build_regex("(", true, true, false).is_err());
-    }
-    #[test]
-    fn build_edge_cases() {
-        assert!(
-            build_regex("", true, true, false).is_err(),
-            "empty pattern rejected"
-        );
+    fn build_regex_cases() {
+        // (pattern, use_regex, case_sensitive, whole_word, text, matches?)
+        for (pattern, use_regex, case, word, text, matches) in [
+            ("a.b", false, true, false, "a.b", true),
+            ("a.b", false, true, false, "axb", false), // plain mode escapes
+            ("a*b+c?", false, true, false, "a*b+c?", true),
+            ("a*b+c?", false, true, false, "aaabc", false),
+            ("A", true, false, false, "a", true), // case-insensitive
+            ("cat", true, true, true, " cat ", true),
+            ("cat", true, true, true, "cats", false), // whole word
+            ("Cat", true, false, true, "the CAT sat", true),
+            ("Cat", true, false, true, "catalog", false),
+        ] {
+            let re = build_regex(pattern, use_regex, case, word).unwrap();
+            assert_eq!(re.is_match(text), matches, "{pattern:?} vs {text:?}");
+        }
+        // Empty pattern and invalid regex are rejected in both modes.
+        assert!(build_regex("", true, true, false).is_err());
         assert!(build_regex("", false, true, false).is_err());
-        // Plain mode escapes regex metacharacters.
-        let re = build_regex("a*b+c?", false, true, false).unwrap();
-        assert!(re.is_match("a*b+c?"));
-        assert!(!re.is_match("aaabc"));
-        // Case-insensitive + whole word combined.
-        let re = build_regex("Cat", true, false, true).unwrap();
-        assert!(re.is_match("the CAT sat"));
-        assert!(!re.is_match("catalog"));
+        assert!(build_regex("(", true, true, false).is_err());
         // Regex mode keeps user groups; whole-word wraps non-capturing.
         let re = build_regex(r"(\d+)", true, true, true).unwrap();
-        let caps = re.captures("x 42 y").unwrap();
-        assert_eq!(&caps[1], "42");
+        assert_eq!(&re.captures("x 42 y").unwrap()[1], "42");
+    }
+    #[test]
+    fn expand_literal_uses_whole_match_only() {
+        assert_eq!(expand_literal("<$0>", "foo"), "<foo>");
+        assert_eq!(expand_literal("$1", "foo"), "", "no groups in plain mode");
     }
     #[test]
     fn expand_edge_cases() {
