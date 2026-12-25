@@ -149,6 +149,9 @@ pub enum Dir { Left, Right, Up, Down }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum PaletteMode { Commands, QuickOpen, GoToLine }
 
+#[derive(Clone, Copy)]
+enum FindAction { Prev, Next, ReplaceOne, ReplaceAll, Close }
+
 // ---------- App ----------
 
 pub struct App {
@@ -172,6 +175,11 @@ pub struct App {
     pub find_regex_btn: gtk::CheckButton,
     pub find_case_btn: gtk::CheckButton,
     pub find_word_btn: gtk::CheckButton,
+    pub find_prev_btn: gtk::Button,
+    pub find_next_btn: gtk::Button,
+    pub find_close_btn: gtk::Button,
+    pub find_replace_btn: gtk::Button,
+    pub find_replace_all_btn: gtk::Button,
     pub find_use_regex: bool,
     pub find_case: bool,
     pub find_word: bool,
@@ -233,13 +241,23 @@ impl App {
         let find_regex_btn = mk_toggle(".*", true);
         let find_case_btn = mk_toggle("Aa", false);
         let find_word_btn = mk_toggle("ab", false);
+        // Mockup 06: row 1 = find, count, ↑ ↓, toggles, ✕;
+        // row 2 = replace, Replace, Replace All.
+        find_entry.set_hexpand(true);
+        replace_entry.set_hexpand(true);
+        count_label.set_valign(gtk::Align::Center);
+        let find_prev_btn = gtk::Button::with_label("↑");
+        let find_next_btn = gtk::Button::with_label("↓");
+        let find_close_btn = gtk::Button::with_label("✕");
         let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row1.append(&find_entry); row1.append(&find_regex_btn); row1.append(&find_case_btn); row1.append(&find_word_btn);
-        row1.append(&count_label);
-        let prev_btn = gtk::Button::with_label("↑");
-        let next_btn = gtk::Button::with_label("↓");
+        row1.append(&find_entry); row1.append(&count_label);
+        row1.append(&find_prev_btn); row1.append(&find_next_btn);
+        row1.append(&find_regex_btn); row1.append(&find_case_btn); row1.append(&find_word_btn);
+        row1.append(&find_close_btn);
+        let find_replace_btn = gtk::Button::with_label("Replace");
+        let find_replace_all_btn = gtk::Button::with_label("Replace All");
         let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row2.append(&replace_entry); row2.append(&prev_btn); row2.append(&next_btn);
+        row2.append(&replace_entry); row2.append(&find_replace_btn); row2.append(&find_replace_all_btn);
         find_box.append(&row1); find_box.append(&row2); find_box.append(&error_label);
         find_box.set_visible(false);
         overlay.add_overlay(&find_box);
@@ -261,14 +279,6 @@ impl App {
         palette_box.append(&palette_scroll);
         overlay.add_overlay(&palette_box);
 
-        // Drag area: 34 px header bar (DESIGN_SPEC.md §4). Window
-        // controls are drawn by GTK CSD; hint label sits on the left.
-        let headerbar = gtk::HeaderBar::new();
-        headerbar.set_show_title_buttons(true);
-        let hint = gtk::Label::new(Some("initialxy-text"));
-        hint.add_css_class("hint");
-        headerbar.pack_start(&hint);
-        window.set_titlebar(Some(&headerbar));
         window.set_child(Some(&overlay));
 
         let css_provider = gtk::CssProvider::new();
@@ -278,6 +288,7 @@ impl App {
             config, dark, schemes: HashMap::new(), zoom: 13.0, css_provider,
             find_box, find_entry, replace_entry, count_label, error_label,
             find_regex_btn, find_case_btn, find_word_btn,
+            find_prev_btn, find_next_btn, find_close_btn, find_replace_btn, find_replace_all_btn,
             find_use_regex: true, find_case: false, find_word: false,
             find_matches: Vec::new(), find_current: 0, find_last_valid: String::new(),
             palette_blocker, palette_box, palette_entry, palette_rows,
@@ -353,23 +364,17 @@ impl App {
         // surface renders from Theme tokens; no hard-coded colors here.
         let css = format!(r#"
 window {{ background: {bg}; color: {fg}; }}
-headerbar {{ background: {tab_bar}; color: {fg}; border-bottom: 1px solid {border}; min-height: 34px; box-shadow: none; padding: 0 10px; }}
-headerbar .hint {{ color: {muted}; font-size: 11px; }}
-headerbar button {{ background: transparent; border: none; box-shadow: none; }}
 .tabbar {{ background: {tab_bar}; border-bottom: 1px solid {border}; min-height: 36px; }}
-.tabbar button {{ background: {tab_inactive}; color: {muted}; border: none; border-right: 1px solid {border}; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
-.tabbar button:hover {{ background: {hover}; color: {fg}; }}
-.tabbar button.active {{ background: {tab_active}; color: {fg}; box-shadow: inset 0 2px 0 {accent}; }}
-.tabbar button.tab-close {{ padding: 0 6px; border-right: none; }}
-.tabbar button.tab-close:hover {{ color: {fg}; }}
-.tabbar .dirty-dot {{ background: {dirty}; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 6px; }}
+.tabbar .tab {{ background: {tab_inactive}; border-right: 1px solid {border}; }}
+.tabbar .tab.active {{ background: {tab_active}; box-shadow: inset 0 2px 0 {accent}; }}
+.tabbar .tab button {{ background: transparent; color: {muted}; border: none; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
+.tabbar .tab button:hover {{ color: {fg}; }}
+.tabbar .tab.active button {{ color: {fg}; }}
+.tabbar .tab button.tab-close {{ padding: 0 8px; }}
+.tabbar .dirty-dot {{ background: {dirty}; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }}
 paned {{ background: {border}; }}
 paned:hover {{ background: {accent}; }}
 .findbar {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
-.findbar entry {{ background: {input}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 6px 8px; font-size: 13px; box-shadow: none; }}
-.findbar entry:focus {{ border-color: {accent}; box-shadow: none; }}
-.findbar button {{ background: {hover}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 5px 9px; font-size: 12px; box-shadow: none; }}
-.findbar button:hover {{ border-color: {accent}; }}
 .findbar .count {{ color: {muted}; font-size: 12px; }}
 .findbar .toggle {{ font-size: 11px; padding: 3px 7px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
 .findbar .toggle.on {{ color: {fg}; border-color: {accent}; background: {hover}; }}
@@ -383,13 +388,10 @@ paned:hover {{ background: {accent}; }}
 .palette-row.active .kbd {{ color: rgba(255,255,255,0.8); }}
 .palette-row .kbd {{ color: {muted}; font-size: 11px; }}
 .palette-group {{ color: {muted}; font-size: 11px; padding: 8px 10px 2px; }}
-.dialog {{ background: {card}; border: 1px solid {border}; border-radius: 10px; }}
-.dialog button {{ background: {hover}; color: {fg}; border: 1px solid {border}; border-radius: 6px; padding: 5px 12px; font-size: 13px; box-shadow: none; }}
-.dialog button.primary {{ background: {accent}; color: #ffffff; border-color: {accent}; }}
 .editor-view {{ font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: {zoom}px; }}
 .preview-view {{ font-family: system-ui, sans-serif; }}
 "#, bg = t.background, fg = t.foreground, muted = t.muted, border = t.border,
-        accent = t.accent, dirty = t.dirty, card = t.card, input = t.input, hover = t.hover,
+        accent = t.accent, dirty = t.dirty, card = t.card, hover = t.hover,
         error = t.error, tab_bar = t.tab_bar, tab_active = t.tab_active, tab_inactive = t.tab_inactive,
         zoom = self.zoom);
         self.css_provider.load_from_string(&css);
@@ -447,6 +449,7 @@ paned:hover {{ background: {accent}; }}
         if leaves.is_empty() {
             let hint = gtk::Label::new(Some("Ctrl+O to open a file"));
             hint.set_halign(gtk::Align::Center); hint.set_valign(gtk::Align::Center);
+            hint.set_margin_top(36);
             self.root_holder.append(&hint);
             return;
         }
@@ -490,19 +493,28 @@ paned:hover {{ background: {accent}; }}
         } else {
             leaf.tabbar.set_visible(true);
             for (i, tab) in leaf.tabs.iter().enumerate() {
+                // One container per tab so the × / dirty dot sit inside
+                // the tab's background, not beside it.
+                let tab_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                tab_box.add_css_class("tab");
+                if i == leaf.active { tab_box.add_css_class("active"); }
                 let btn = gtk::Button::with_label(&tab.title());
-                if i == leaf.active { btn.add_css_class("active"); }
+                btn.set_hexpand(true);
                 let leaf_id = leaf.id;
                 let app = self_rc();
                 btn.connect_clicked(move |_| {
                     if let Some(a) = app.upgrade() { a.borrow_mut().activate_tab(leaf_id, i); }
                 });
-                leaf.tabbar.append(&btn);
+                tab_box.append(&btn);
                 if tab.is_dirty() {
                     // Dirty tabs show an amber dot instead of × (§5).
+                    // Fixed 8×8, vertically centered — a plain Box
+                    // would stretch to the tab bar height.
                     let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
                     dot.add_css_class("dirty-dot");
-                    leaf.tabbar.append(&dot);
+                    dot.set_size_request(8, 8);
+                    dot.set_valign(gtk::Align::Center);
+                    tab_box.append(&dot);
                 } else {
                     let close = gtk::Button::with_label("×");
                     close.add_css_class("tab-close");
@@ -510,8 +522,9 @@ paned:hover {{ background: {accent}; }}
                     close.connect_clicked(move |_| {
                         if let Some(a) = app2.upgrade() { a.borrow_mut().close_tab_checked(leaf_id, i); }
                     });
-                    leaf.tabbar.append(&close);
+                    tab_box.append(&close);
                 }
+                leaf.tabbar.append(&tab_box);
             }
         }
         if let Some(tab) = leaf.tabs.get(leaf.active) {
@@ -760,7 +773,7 @@ paned:hover {{ background: {accent}; }}
         let title = editor.borrow().title();
         let app = self_rc();
         // Order: Cancel / Don't Save / Save (accent, default focus).
-        show_choice(&self.window, "Unsaved changes", &format!("Save changes to {title}?"), vec!["Cancel", "Don't Save", "Save"], 2, move |idx| {
+        show_choice(&self.window, "Unsaved changes", &format!("Save changes to {title}?"), vec!["Cancel", "Don't Save", "Save"], 2, 0, move |idx| {
             let Some(app) = app.upgrade() else { return };
             match idx {
                 0 => {
@@ -961,7 +974,7 @@ paned:hover {{ background: {accent}; }}
             // Untitled: ask to Save As first.
             let app = self_rc();
             let ed = editor.clone();
-            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["Save", "Cancel"], 0, move |idx| {
+            show_choice(&self.window, "Save required", "Markdown preview requires a saved file. Save now?", vec!["Save", "Cancel"], 0, 1, move |idx| {
                 if idx == 0 {
                     if let Some(app) = app.upgrade() {
                         app.borrow_mut().save_as_dialog(ed, PendingKind::AfterSaveAs);
@@ -1050,7 +1063,7 @@ paned:hover {{ background: {accent}; }}
                 } else {
                     format!("{} changed on disk.", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
                 };
-                show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], 0, move |idx| {
+                show_choice(&self.window, "File changed on disk", &msg, vec!["Reload", "Keep Editing"], 0, 1, move |idx| {
                     let Some(app) = app.upgrade() else { return };
                     app.borrow_mut().external_prompted.remove(&path);
                     // load_file fires `changed`; do it without holding the
@@ -1129,10 +1142,27 @@ paned:hover {{ background: {accent}; }}
             });
             entry.add_controller(ctrl2);
         }
-        let app = self_rc();
-        // Prev/next buttons via row children: re-fetch from find_box? Store buttons locally is complex;
-        // use keyboard only (spec) — buttons are decorative duplicates handled below by name lookup.
-        let _ = app;
+        for (btn, action) in [
+            (self.find_prev_btn.clone(), FindAction::Prev),
+            (self.find_next_btn.clone(), FindAction::Next),
+            (self.find_replace_btn.clone(), FindAction::ReplaceOne),
+            (self.find_replace_all_btn.clone(), FindAction::ReplaceAll),
+            (self.find_close_btn.clone(), FindAction::Close),
+        ] {
+            let app = self_rc();
+            btn.connect_clicked(move |_| {
+                if let Some(app) = app.upgrade() {
+                    let mut app = app.borrow_mut();
+                    match action {
+                        FindAction::Prev => app.find_prev(),
+                        FindAction::Next => app.find_next(),
+                        FindAction::ReplaceOne => app.replace_one(),
+                        FindAction::ReplaceAll => app.replace_all(),
+                        FindAction::Close => app.close_find(),
+                    }
+                }
+            });
+        }
     }
 
     fn open_find(&mut self, replace: bool) {
@@ -1289,7 +1319,12 @@ paned:hover {{ background: {accent}; }}
     fn wire_palette(&self) {
         let app = self_rc();
         self.palette_entry.connect_changed(move |_| {
-            if let Some(app) = app.upgrade() { app.borrow_mut().refresh_palette(); }
+            // try_borrow_mut: opening the palette calls set_text("")
+            // while handle_key holds a borrow; open_palette refreshes
+            // explicitly right after, so skipping here is safe.
+            if let Some(app) = app.upgrade() {
+                if let Ok(mut app) = app.try_borrow_mut() { app.refresh_palette(); }
+            }
         });
         let app = self_rc();
         let ctrl = gtk::EventControllerKey::new();
@@ -1862,35 +1897,22 @@ fn comment_prefix(ed: &EditorTab) -> String {
 }
 
 /// Small centered choice dialog (Save / Don't Save / Cancel style).
-fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'static str>, primary: usize, callback: impl FnOnce(i32) + 'static) {
-    let dialog = gtk::Window::builder()
-        .title(title).modal(true).transient_for(window).default_width(360).build();
-    dialog.set_resizable(false);
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    box_.add_css_class("dialog");
-    box_.set_margin_start(18); box_.set_margin_end(18); box_.set_margin_top(18); box_.set_margin_bottom(18);
-    let label = gtk::Label::new(Some(message));
-    label.set_wrap(true); label.set_xalign(0.0);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.set_halign(gtk::Align::End);
-    let callback = Rc::new(RefCell::new(Some(callback)));
-    let mut primary_btn: Option<gtk::Button> = None;
-    for (i, label_text) in buttons.iter().enumerate() {
-        let btn = gtk::Button::with_label(label_text);
-        if i == primary { btn.add_css_class("primary"); primary_btn = Some(btn.clone()); }
-        let cb = callback.clone();
-        let dlg = dialog.clone();
-        btn.connect_clicked(move |_| {
-            dlg.close();
-            if let Some(f) = cb.borrow_mut().take() { f(i as i32); }
-        });
-        row.append(&btn);
-    }
-    box_.append(&label);
-    box_.append(&row);
-    dialog.set_child(Some(&box_));
-    dialog.present();
-    if let Some(p) = primary_btn { p.grab_focus(); }
+/// Native system-themed choice dialog (gtk::AlertDialog). The
+/// callback receives the chosen button index; dismissal (Esc) is
+/// reported as the cancel index.
+fn show_choice(window: &gtk::Window, title: &str, message: &str, buttons: Vec<&'static str>, primary: usize, cancel: usize, callback: impl FnOnce(i32) + 'static) {
+    let dialog = gtk::AlertDialog::builder()
+        .message(title)
+        .detail(message)
+        .buttons(buttons)
+        .default_button(primary as i32)
+        .cancel_button(cancel as i32)
+        .modal(true)
+        .build();
+    dialog.choose(Some(window), None::<&gtk::gio::Cancellable>, move |result| {
+        let idx = result.unwrap_or(cancel as i32);
+        callback(idx);
+    });
 }
 
 fn commands() -> Vec<(&'static str, &'static str, &'static str)> {

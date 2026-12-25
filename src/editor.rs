@@ -172,15 +172,19 @@ impl EditorTab {
     pub fn maybe_suggest(&mut self, min_length: usize) -> bool {
         if self.ghost.is_some() { return false; }
         let text = self.text();
-        let cursor = self.cursor_offset(); // char offset
-        let cursor = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
+        // Char offset for buffer operations (iter_at_offset/place_cursor
+        // take character offsets); byte offset only for string slicing.
+        // Mixing them up made the ghost land lines away in files with
+        // any non-ASCII text before the cursor.
+        let cursor = self.cursor_offset();
+        let cursor_byte = text.char_indices().nth(cursor).map(|(b, _)| b).unwrap_or(text.len());
         // Prefix: word chars immediately before cursor.
-        let before = &text[..cursor];
+        let before = &text[..cursor_byte];
         let prefix_start = before.rfind(|c: char| !is_word_char(c)).map(|i| i + 1).unwrap_or(0);
         let prefix = &before[prefix_start..];
         if prefix.len() < min_length || prefix.is_empty() { return false; }
         // Cursor must sit at end of a word.
-        if let Some(next) = text[cursor..].chars().next() {
+        if let Some(next) = text[cursor_byte..].chars().next() {
             if is_word_char(next) { return false; }
         }
         let mut counts: HashMap<&str, (usize, usize)> = HashMap::new(); // word -> (count, first byte idx)
@@ -205,9 +209,7 @@ impl EditorTab {
         self.internal_cursor_move = true;
         self.place_cursor(cursor);
         self.internal_cursor_move = false;
-        // cursor is a byte offset here; convert ghost bounds to char offsets for iter_at_offset.
-        let start_char = text[..cursor].chars().count();
-        self.ghost = Some(Ghost { start: start_char, end: start_char + suffix.chars().count() });
+        self.ghost = Some(Ghost { start: cursor, end: cursor + suffix.chars().count() });
         true
     }
 }
