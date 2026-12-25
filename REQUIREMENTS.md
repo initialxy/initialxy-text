@@ -103,7 +103,7 @@ comment = "#8b949e"
 
 [editor]
 ruler = 120          # right-margin guide column; 0 disables it
-completion_min_length = 3   # min word length for Ctrl+N completion
+completion_min_length = 3   # min prefix length for auto-fill
 ```
 
 **Right-margin ruler**: a subtle vertical guide line at the configured
