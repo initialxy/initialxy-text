@@ -91,8 +91,11 @@ implementation of the token names.
   valid pattern highlighted and shows the error inline.
 - **Palette**: single input + grouped list (Commands, Recent files),
   selected row filled with accent. `Ctrl+Shift+P` toggles it.
-- **Completion**: small floating list at the cursor, word candidates
-  only, selected row filled with accent, kind label muted.
+- **Completion**: no popup at all. Vim-style inline cycling: `Ctrl+N`
+  writes the next buffer word into the text (the inserted suffix is
+  briefly shown in the accent color in mockups only), `Ctrl+P` steps
+  back, `Ctrl+E`/`Esc` restores the typed prefix, `Enter` accepts.
+  Never auto-triggered while typing.
 - **Preview**: proportional text, scaled headings, blockquote left
   rule, aligned monospace tables, local images inline (downscaled),
   remote images as `[image: alt]` placeholders. Read-only; selection

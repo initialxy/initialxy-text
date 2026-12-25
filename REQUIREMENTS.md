@@ -29,7 +29,7 @@ Non-goals (explicitly out of scope):
 |---|---|---|
 | Language | **Rust** (stable, already installed: 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11, already installed. No Electron/CEF. |
-| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, indent, regex search, and word completion for free. Ships language definitions for *every* required language (§5). |
+| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Ships language definitions for *every* required language (§5). Word completion is our own manual, vim-style state machine (§5), not its popup. |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§6). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/text/text.toml` | One file, hand-edited. See §3. |
@@ -139,12 +139,23 @@ fallback, else plain text. (Kotlin and Bash were runners-up in the
 surveys; owner chose them over PHP. R was the other runner-up and can
 be added later — one line in the extension map.)
 
-Completion — word-based only, no language knowledge:
-- `Ctrl+N` / `Ctrl+P` cycle through candidates (vim-style), `Ctrl+Space`
-  triggers the popup manually, `Esc` dismisses. Candidates are words
-  already present in the current buffer (GtkSourceCompletionWords),
-  case-sensitive by default, min word length configurable (default 3).
-  This is the *only* completion. No snippets, no signature help.
+Completion — word-based only, no language knowledge, **manual and
+vim-style**:
+- **Never auto-triggered.** Typing never pops anything up. Completion
+  starts only on `Ctrl+N` (next) or `Ctrl+P` (previous).
+- `Ctrl+N`: collect words in the current buffer that start with the
+  word prefix before the cursor, longer than the prefix, deduplicated
+  in order of first appearance. The first `Ctrl+N` inserts the first
+  candidate inline, replacing the prefix; further `Ctrl+N` cycles to
+  the next candidate, `Ctrl+P` cycles back. No popup — the candidate
+  is written into the text, exactly like Vim's insert-mode `Ctrl-N`.
+- `Ctrl+E` or `Esc` cancels and restores the original prefix.
+  `Enter` accepts the current candidate. Any other key accepts the
+  current candidate and resumes normal editing.
+- Case-sensitive by default, min word length configurable (default 3).
+  Implemented as a small state machine in `editor.rs`, not via
+  GtkSourceView's completion popup. This is the *only* completion.
+  No snippets, no signature help.
 
 ## 6. Markdown preview (feature 3)
 
@@ -206,7 +217,7 @@ toggles the command palette (opens, or closes if already open).
 | Move line up / down | `Alt+↑` / `Alt+↓` |
 | Toggle comment | `Ctrl+/` |
 | Select next occurrence | `Ctrl+D` |
-| Completion next / prev / trigger | `Ctrl+N` / `Ctrl+P` / `Ctrl+Space` |
+| Completion next / prev / cancel / accept | `Ctrl+N` / `Ctrl+P` / `Ctrl+E` or `Esc` / `Enter` (manual only, never auto-triggered) |
 | Markdown preview | `Ctrl+Shift+V` |
 | Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
@@ -253,6 +264,9 @@ accepted limitation: find/replace here is intentionally not advanced.
    `Ctrl+K` chords (§7). `Ctrl+/` comment toggle and `Ctrl+D`
    select-next-occurrence are in v1 (they are VS Code defaults).
    `Ctrl+Shift+P` toggles the palette open/closed.
+6. **Completion**: manual, vim-style inline cycling (`Ctrl+N`/`Ctrl+P`
+   insert candidates into the text; `Ctrl+E`/`Esc` cancel; `Enter`
+   accepts). Never auto-triggered, no popup (§5).
 
 ## 10. Packages to install (owner action)
 
