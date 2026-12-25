@@ -1,10 +1,10 @@
 # TODO — initialxy-text
 
-> **Current state:** everything except worker-thread offloading is
-> implemented — tabs/splits, find & replace, auto-fill, Markdown
-> preview, palette, JSON formatting, join/sort lines, set-language,
-> line wrap, system GTK theme, pre-commit hook, and GitHub Actions
-> CI. The only remaining work is the worker-offload program below.
+> **Current state:** everything is implemented except the remaining
+> worker-offload items below — tabs/splits, find & replace (scan
+> off-thread via `src/worker.rs`), auto-fill, Markdown preview,
+> palette, JSON formatting, join/sort lines, set-language, line
+> wrap, system GTK theme, pre-commit hook, and GitHub Actions CI.
 > See `REQUIREMENTS.md` for the spec and `AGENTS.md` for how to work
 > in this codebase.
 
@@ -27,13 +27,12 @@ replacement for the first:
 2. **As snappy as possible — the GTK main thread must never block
    user interaction.** Typing, cursor movement, rendering, and GTK
    widget mutation happen on the main thread. Every secondary,
-   non-interactive action — searching, indexing, parsing, file
-   walking, file I/O, image decoding — must be offloaded to a worker
-   thread, operating on owned snapshots of the data and posting
-   results back to the main loop. Debouncing alone is not enough: a
-   debounced full-document scan still freezes the UI when it fires.
-   If a secondary action takes time proportional to document or
-   directory size, it belongs off the main thread.
+   non-interactive action — searching, parsing, file I/O — must be
+   offloaded to a worker thread, operating on owned snapshots of the
+   data and posting results back to the main loop. Debouncing alone
+   is not enough: a debounced full-document scan still freezes the
+   UI when it fires. If a secondary action takes time proportional
+   to document size, it belongs off the main thread.
 
 Within those constraints, a feature that blocks the main thread on
 large inputs is not finished, even if it works on small ones.
@@ -75,11 +74,11 @@ Decided design:
 
 ## Baseline
 
-No secondary process is offloaded today: no `std::thread::spawn`,
-`rayon`, `tokio`, or `gio::Task` anywhere in `src/`. Only main-loop
-deferral exists (300 ms debounces, 2 s poll, async file/choice
-dialogs). All items below are currently synchronous on the main
-thread.
+W0 is done: one worker thread (`src/worker.rs`) and the find scan
+run off-thread. Everything else below is still synchronous on the
+main thread: auto-fill, Markdown preview, file open/save, and
+startup language-spec loading. No `rayon`, `tokio`, or `gio::Task`
+anywhere in `src/`.
 
 ## Work items
 
