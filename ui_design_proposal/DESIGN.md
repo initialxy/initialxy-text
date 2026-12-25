@@ -16,8 +16,7 @@ GtkSourceView 5; these screens map 1:1 onto those widgets.
 3. **One palette, two modes.** Light and dark come from the same
    `~/.config/text/text.toml` keys (§3 of REQUIREMENTS.md). Preview
    and editor share tokens so a split source/preview view never clashes.
-4. **No chrome motion.** No animations, no shadows beyond a subtle
-   window edge. Fast and quiet beats pretty.
+4. **No chrome motion.** No animations. Fast and quiet beats pretty.
 5. **Density over whitespace.** 13 px editor font, 36 px tab bar,
    34 px title drag area. The app should feel like a terminal, not a
    website.
@@ -78,6 +77,10 @@ implementation of the token names.
 | `function` | `#8250df` | `#d2a8ff` | function names |
 | `link` | `#0969da` | `#58a6ff` | preview links |
 | `dirty` | `#9a6700` | `#d29922` | unsaved-tab dot |
+
+Core tokens only — the full per-theme key list (`caret`,
+`preprocessor`, `error`, `tag`, `attribute`, `markup_*`, …) is in
+REQUIREMENTS.md §3.
 
 ## Components
 

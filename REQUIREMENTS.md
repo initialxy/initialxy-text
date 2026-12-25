@@ -3,7 +3,7 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No upstream, no release targets beyond "works on this box".
 
-Status: requirements draft, awaiting owner confirmation on open questions (§9).
+Status: requirements finalized; all decisions resolved (§9).
 Git initialized on `main`, no remote.
 
 ## 1. Goals / non-goals
@@ -51,10 +51,10 @@ Rejected alternatives:
 Architecture sketch (single crate, modules, no workspace until needed):
 ```
 main.rs            GTK app entry, window, pane tree root
-config.rs          TOML load, theme → GtkSourceStyleScheme + CSS generation
+config.rs          TOML load, theme → GtkSourceStyleScheme + preview tag colors
 editor.rs          one GtkSourceView buffer/view, language detection, completion
 pane.rs            split tree (GtkPaned nodes) + tab stacks (leaves)
-tabs.rs            Tab enum: Editor(path) | MarkdownPreview(path)
+tabs.rs            Tab enum: Editor { path: Option<PathBuf> } | MarkdownPreview(path)
 find.rs            find/replace bar, regex scanning, $n expansion
 palette.rs         Ctrl+Shift+P command palette, Ctrl+P quick open
 preview.rs         pulldown-cmark events → GtkTextBuffer tags (native preview tab)
@@ -75,7 +75,7 @@ keymap.rs          hotkey table (§7), single place to change bindings
 - Editor settings live in an `[editor]` table (see right-margin ruler
   below); theme settings in `[theme.light]` / `[theme.dark]`.
 - Per-theme keys: `background`, `foreground`, `caret`, `selection`,
-  `current_line`, `gutter_background`, `gutter_foreground`, `tab_bar`,
+  `current_line`, `gutter_background`, `gutter_foreground`, `muted`, `tab_bar`,
   plus syntax roles: `keyword`, `string`, `comment`, `number`, `type`,
   `function`, `operator`, `preprocessor`, `error`, `tag`, `attribute`,
   `markup_heading`, `markup_bold`, `markup_italic`.
@@ -103,6 +103,7 @@ comment = "#8b949e"
 
 [editor]
 ruler = 120          # right-margin guide column; 0 disables it
+completion_min_length = 3   # min word length for Ctrl+N completion
 ```
 
 **Right-margin ruler**: a subtle vertical guide line at the configured
@@ -122,8 +123,9 @@ opacity.
 - A tab can be a Markdown preview (§6); previews are ordinary tabs and
   can be split / moved like any other tab.
 - Closing the last tab of a leaf closes the leaf (merge the split).
-  Closing a dirty tab prompts (Save / Discard / Cancel) — via a small
-  dialog, not a modal menu bar.
+  Closing a dirty tab prompts (Save / Don't Save / Cancel) — via a small
+  dialog, not a modal menu bar. `Ctrl+Q` / closing the window prompts
+  for each dirty tab in turn; Cancel aborts the quit.
 - No drag-and-drop tab reordering in v1 (hotkeys only, per feature 5);
   add later only if wanted.
 
@@ -168,7 +170,8 @@ vim-style**:
 - `Ctrl+E` or `Esc` cancels and restores the original prefix.
   `Enter` accepts the current candidate. Any other key accepts the
   current candidate and resumes normal editing.
-- Case-sensitive by default, min word length configurable (default 3).
+- Case-sensitive by default, min word length configurable via
+  `[editor] completion_min_length` (default 3).
   Implemented as a small state machine in `editor.rs`, not via
   GtkSourceView's completion popup. This is the *only* completion.
   No snippets, no signature help.
@@ -176,8 +179,10 @@ vim-style**:
 ## 6. Markdown preview (feature 3)
 
 - `Ctrl+Shift+V` (or palette: "Markdown: Open Preview") opens a preview
-  tab for the current `.md` file, linked to its source buffer. Re-opening
-  for the same file focuses the existing preview tab instead of duplicating.
+  tab (titled `<filename> — Preview`) for the current `.md` file, linked
+  to its source buffer. Re-opening for the same file focuses the
+  existing preview tab instead of duplicating. `Ctrl+K V` opens the
+  preview in a new right split instead of a tab.
 - Preview tab is a normal tab: can be kept on top or moved to a split
   pane with the split hotkeys. Source and preview stay in sync: live
   re-render, debounced 300 ms while typing (also on save).
@@ -234,11 +239,11 @@ toggles the command palette (opens, or closes if already open).
 | Toggle comment | `Ctrl+/` |
 | Select next occurrence | `Ctrl+D` |
 | Completion next / prev / cancel / accept | `Ctrl+N` / `Ctrl+P` / `Ctrl+E` or `Esc` / `Enter` (manual only, never auto-triggered) |
-| Markdown preview | `Ctrl+Shift+V` |
+| Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
 | Toggle light/dark | `Ctrl+K` `Ctrl+T` (VS Code's theme chord; only two themes, so it toggles) |
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | palette → "Preferences: Open Config File" (no hotkey) |
-| Quick open file | `Ctrl+P` (when not in a completion popup) |
+| Quick open file | `Ctrl+P` (when not cycling completion) |
 | Zoom font in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Fullscreen | `F11` |
 
@@ -255,8 +260,9 @@ pathological slowdowns). It does **not** support lookaround
 accepted limitation: find/replace here is intentionally not advanced.
 `$1` expansion is our own code either way.
 
-- Regex **on by default** in both find and replace, toggleable (above).
-  Plain-text mode when toggled off. Invalid regex: bar shows the error,
+- Regex **on by default** for the search pattern, toggleable (above).
+  Plain-text mode when toggled off. (The replacement string always
+  uses `$n` expansion in both modes.) Invalid regex: bar shows the error,
   no crash, last valid pattern retained for highlighting.
 - Search scans the whole buffer with the `regex` crate. Matches
   highlighted, current match scrolled
@@ -289,23 +295,12 @@ accepted limitation: find/replace here is intentionally not advanced.
 
 ## 10. Packages to install (owner action)
 
-Already present: `gtk4`, `rust`/`cargo`, `gcc`, `base-devel` assumed.
-No AUR packages needed. Please run:
-
-```sh
-sudo pacman -S gtksourceview5
-```
-
-(`gtksourceview5` = GtkSourceView 5 for GTK4; its language specs are
-embedded in the library, so no separate spec package is needed —
-`libgedit-gtksourceview` is an unrelated GTK3 fork, ignore it.
-No WebKit package is
-needed — the preview is native. The already-installed `gtksourceview4`
-/ `webkit2gtk-4.1` are the GTK3-era versions and are not used. No AUR
-packages are needed.)
-
-Then I can scaffold the crate and verify `pkg-config --modversion
-gtksourceview-5` before writing code.
+No action needed: `gtksourceview5` 5.22.1, `gtk4` 4.24.2, `rust`/
+`cargo` 1.100, and `gcc` are already installed and verified
+(`pkg-config --modversion gtksourceview-5` → 5.22.1). No AUR packages,
+no WebKit — the language specs are embedded in the library and the
+preview is native. (`gtksourceview4` / `webkit2gtk-4.1` are GTK3-era
+packages that happen to be installed; they are not used.)
 
 ## 11. Milestones
 
