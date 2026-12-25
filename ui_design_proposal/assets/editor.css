@@ -31,7 +31,7 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 .stage p.note { color:#9aa4b2; font-size:13px; margin:0; max-width:900px; text-align:center; }
 
 /* ---- Window frame (GTK CSD: thin drag area, no title text) ---- */
-.window { width:min(960px,96vw); background:var(--bg); color:var(--fg);
+.window { position:relative; width:min(960px,96vw); background:var(--bg); color:var(--fg);
           border:1px solid var(--border); border-radius:10px; overflow:hidden;
           box-shadow:0 12px 40px rgba(0,0,0,.5); }
 .titlebar { height:34px; display:flex; align-items:center; justify-content:flex-end;
@@ -55,8 +55,8 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 .gutter { background:var(--gutter-bg); color:var(--gutter-fg); text-align:right;
           padding:10px 10px 10px 16px; user-select:none; min-width:52px; }
 .gutter .cur { color:var(--fg); font-weight:600; }
-.code { padding:10px 16px 10px 12px; white-space:pre; overflow:auto; flex:1; }
-.line { display:block; padding:0 8px; border-radius:3px; }
+.code { padding:10px 16px 10px 12px; overflow:auto; flex:1; }
+.line { display:block; padding:0 8px; border-radius:3px; white-space:pre; min-height:1.55em; }
 .line.current { background:var(--current-line); }
 .line.sel { background:var(--selection); }
 .tok-kw{color:var(--kw)} .tok-str{color:var(--str)} .tok-com{color:var(--com);font-style:italic}
@@ -72,7 +72,7 @@ body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif;
 .panes.vertical .divider { width:auto; height:4px; cursor:row-resize; }
 
 /* ---- Floating find / replace bar ---- */
-.findbar { position:relative; margin:10px 12px 0 auto; width:min(470px, calc(100% - 24px));
+.findbar { position:absolute; top:44px; right:12px; z-index:2; width:min(470px, calc(100% - 24px));
            background:var(--card); border:1px solid var(--border); border-radius:8px;
            padding:8px; display:flex; flex-direction:column; gap:6px;
            box-shadow:0 8px 24px rgba(0,0,0,.35); }
