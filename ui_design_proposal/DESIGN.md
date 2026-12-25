@@ -86,8 +86,9 @@ REQUIREMENTS.md §3.
 
 - **Tab**: filename only (no icons, no folder paths). Active tab gets
   an accent underline; dirty tabs get an amber dot instead of the ×.
-  Tabs move between panes with `Ctrl+Shift+←/→` (or palette); drag
-  between panes is deferred in v1.
+  Tabs move between panes with `Ctrl+Shift+←/→/↑/↓` (or palette) —
+  moving is the only way a split is created; drag between panes is
+  deferred in v1.
 - **Gutter**: right-aligned line numbers, current line bold. No
   fold markers, no breakpoint column — not an IDE.
 - **Right-margin ruler**: one subtle vertical guide line at the

@@ -118,16 +118,16 @@ opacity.
 - A pane is a leaf of a binary split tree built on `GtkPaned`
   (horizontal / vertical). Each leaf holds a tab stack.
 - Tab bar is shown **only when the leaf has > 1 tab** (feature 5).
-- `Ctrl+\` splits right, `Ctrl+K` `Ctrl+\` splits down: new leaf with a new
-  empty tab, focused. Splitting keeps the original tab where it is.
-- A tab can be a Markdown preview (§6); previews are ordinary tabs and
-  can be split / moved like any other tab. Moving a tab:
-  `Ctrl+Shift+←` / `Ctrl+Shift+→` moves the current tab into the
-  left / right pane, creating a split in that direction if none
-  exists; palette commands "Move Tab to Left Split" /
-  "Move Tab to Right Split" do the same. Dragging tabs between panes
-  is deferred (GTK4 drag on a custom tab bar + pane-tree reparenting
-  is non-trivial); hotkeys + palette are the v1 mechanism.
+- **There is no "create empty pane" hotkey.** Splitting happens only
+  by moving the current tab: `Ctrl+Shift+←` / `→` / `↑` / `↓` moves
+  it into the pane on that side, creating a split in that direction
+  if none exists (the tab leaves its old pane; if that empties the
+  pane, the split merges). Palette commands "Move Tab to
+  Left/Right/Up/Down Split" do the same. A tab can be a Markdown
+  preview (§6); previews move like any other tab. Dragging tabs
+  between panes is deferred (GTK4 drag on a custom tab bar +
+  pane-tree reparenting is non-trivial); hotkeys + palette are the
+  v1 mechanism.
 - Closing the last tab of a leaf closes the leaf (merge the split).
   Closing a dirty tab prompts (Save / Don't Save / Cancel) — via a small
   dialog, not a modal menu bar. `Ctrl+Q` / closing the window prompts
@@ -236,9 +236,8 @@ toggles the command palette (opens, or closes if already open).
 | Quit | `Ctrl+Q` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` (also `Ctrl+PgDn` / `Ctrl+PgUp`) |
 | Jump to tab 1–9 | `Ctrl+1` … `Ctrl+9` |
-| Split right / down | `Ctrl+\` / `Ctrl+K` `Ctrl+\` |
 | Focus pane left/right/up/down | `Ctrl+K` `Ctrl+←/→/↑/↓` |
-| Move tab to left / right pane | `Ctrl+Shift+←` / `Ctrl+Shift+→` |
+| Move tab to left/right/up/down pane | `Ctrl+Shift+←/→/↑/↓` (creates a split in that direction if none exists) |
 | Close all tabs in pane | `Ctrl+K` `Ctrl+W` (closing the last tab auto-merges the split) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (also `Ctrl+Shift+Z`) |
 | Cut / Copy / Paste / Select all | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` |
@@ -304,8 +303,9 @@ accepted limitation: find/replace here is intentionally not advanced.
    accepts). Never auto-triggered, no popup (§5).
 7. **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
    config, `0` disables (§3). Palette command opens the config file.
-8. **Tab moving**: `Ctrl+Shift+←/→` + palette commands; drag-and-drop
-   deferred (§4).
+8. **Tab moving**: `Ctrl+Shift+←/→/↑/↓` + palette commands; splits
+   are created only by moving a tab (no empty-pane hotkeys);
+   drag-and-drop deferred (§4).
 9. **Cargo.lock**: committed (binary app, reproducible builds).
 10. **External file changes**: prompt and confirm (Reload / Keep
     Editing) (§4).
