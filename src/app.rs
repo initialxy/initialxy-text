@@ -172,9 +172,9 @@ pub struct App {
     pub replace_entry: gtk::Entry,
     pub count_label: gtk::Label,
     pub error_label: gtk::Label,
-    pub find_regex_btn: gtk::CheckButton,
-    pub find_case_btn: gtk::CheckButton,
-    pub find_word_btn: gtk::CheckButton,
+    pub find_regex_btn: gtk::ToggleButton,
+    pub find_case_btn: gtk::ToggleButton,
+    pub find_word_btn: gtk::ToggleButton,
     pub find_prev_btn: gtk::Button,
     pub find_next_btn: gtk::Button,
     pub find_close_btn: gtk::Button,
@@ -232,9 +232,13 @@ impl App {
         let error_label = gtk::Label::new(Some(""));
         error_label.add_css_class("error");
         error_label.set_visible(false); // only shown on invalid regex
+        // Square toggle buttons (no checkbox indicator, VS Code style):
+        // active state just highlights via the .on class.
         let mk_toggle = |label: &str, on: bool| {
-            let b = gtk::CheckButton::with_label(label);
+            let b = gtk::ToggleButton::new();
+            b.set_label(label);
             b.set_active(on);
+            b.set_size_request(30, 30);
             b.add_css_class("toggle");
             if on { b.add_css_class("on"); }
             b
@@ -253,8 +257,11 @@ impl App {
         count_label.set_width_request(78);
         count_label.set_text("No results");
         let find_prev_btn = gtk::Button::with_label("↑");
+        find_prev_btn.set_size_request(30, 30);
         let find_next_btn = gtk::Button::with_label("↓");
+        find_next_btn.set_size_request(30, 30);
         let find_close_btn = gtk::Button::with_label("✕");
+        find_close_btn.set_size_request(30, 30);
         let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row1.append(&find_entry); row1.append(&count_label);
         row1.append(&find_prev_btn); row1.append(&find_next_btn);
@@ -382,7 +389,7 @@ paned {{ background: {border}; }}
 paned:hover {{ background: {accent}; }}
 .findbar {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
 .findbar .count {{ color: {muted}; font-size: 12px; }}
-.findbar .toggle {{ font-size: 11px; padding: 3px 7px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
+.findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
 .findbar .toggle.on {{ color: {fg}; border-color: {accent}; background: {hover}; }}
 .error {{ color: {error}; font-size: 12px; }}
 .palette {{ background: {card}; border: 1px solid {border}; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); padding: 6px; }}
