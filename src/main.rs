@@ -26,6 +26,7 @@ fn ensure_window(app: &gtk::Application) -> Rc<RefCell<app::App>> {
         .build();
     let editor_app = app::App::new(window);
     app::set_self(&editor_app);
+    editor_app.borrow().wire_ui();
     EDITOR_APP.with(|w| *w.borrow_mut() = Some(editor_app.clone()));
     editor_app.borrow().window.present();
     editor_app

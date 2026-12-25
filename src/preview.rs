@@ -49,26 +49,32 @@ impl PreviewTab {
     }
 }
 
+fn rgba(hex: &str) -> gtk::gdk::RGBA {
+    gtk::gdk::RGBA::parse(hex).unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
+}
+
 fn make_tags(buffer: &gtk::TextBuffer, t: &Theme) -> HashMap<String, gtk::TextTag> {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer.create_tag(Some(name), props).unwrap_or_else(|| gtk::TextTag::new(Some(name)))
     };
     let mut m = HashMap::new();
+    // body first: tags added later have higher priority, so headings and
+    // inline styles must be created after it to win foreground/size.
+    m.insert("body".into(), mk("body", &[("foreground-rgba", &rgba(&t.foreground)), ("foreground-set", &true), ("size", &(pango::SCALE * 15))]));
     let mono = "monospace";
-    m.insert("h1".into(), mk("h1", &[("foreground", &t.markup_heading.as_str()), ("weight", &700), ("size", &(pango::SCALE * 28))]));
-    m.insert("h2".into(), mk("h2", &[("foreground", &t.markup_heading.as_str()), ("weight", &700), ("size", &(pango::SCALE * 21))]));
-    m.insert("h3".into(), mk("h3", &[("foreground", &t.markup_heading.as_str()), ("weight", &700), ("size", &(pango::SCALE * 17))]));
-    m.insert("h4".into(), mk("h4", &[("foreground", &t.markup_heading.as_str()), ("weight", &700), ("size", &(pango::SCALE * 15))]));
-    m.insert("body".into(), mk("body", &[("foreground", &t.foreground.as_str()), ("size", &(pango::SCALE * 15))]));
+    m.insert("h1".into(), mk("h1", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 28))]));
+    m.insert("h2".into(), mk("h2", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 21))]));
+    m.insert("h3".into(), mk("h3", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 17))]));
+    m.insert("h4".into(), mk("h4", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 15))]));
     m.insert("bold".into(), mk("bold", &[("weight", &700)]));
     m.insert("italic".into(), mk("italic", &[("style", &pango::Style::Italic)]));
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background", &t.tab_bar.as_str())]));
+    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.tab_bar)), ("background-set", &true)]));
     m.insert("codeblock".into(), mk("codeblock", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
-    m.insert("link".into(), mk("link", &[("foreground", &t.tag.as_str()), ("underline", &pango::Underline::Single)]));
-    m.insert("quote".into(), mk("quote", &[("foreground", &t.muted.as_str())]));
+    m.insert("link".into(), mk("link", &[("foreground-rgba", &rgba(&t.tag)), ("foreground-set", &true), ("underline", &pango::Underline::Single)]));
+    m.insert("quote".into(), mk("quote", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
     m.insert("table".into(), mk("table", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
-    m.insert("muted".into(), mk("muted", &[("foreground", &t.muted.as_str())]));
+    m.insert("muted".into(), mk("muted", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
     m
 }
 
@@ -97,15 +103,12 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
     let mut quote_depth: usize = 0;
     let mut link_url: Option<String> = None;
 
-    let mut insert = |text: &str, tab: &PreviewTab, active: &[String], in_code_block: bool| {
+    let mut insert = |text: &str, _tab: &PreviewTab, active: &[String], in_code_block: bool| {
         if text.is_empty() { return; }
-        let end = buf.end_iter();
-        buf.insert(&mut buf.end_iter(), text);
-        let start = buf.iter_at_offset(end.offset());
-        let end2 = buf.end_iter();
-        for name in active {
-            if let Some(t) = tab.tags.get(name) { buf.apply_tag(t, &start, &end2); }
-        }
+        // Insert with tags atomically (avoids TextIter invalidation across
+        // the mutation and matches the canonical GTK approach).
+        let names: Vec<&str> = active.iter().map(|s| s.as_str()).collect();
+        buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
         let _ = in_code_block;
     };
 
@@ -233,9 +236,9 @@ fn flush_table_row(buf: &gtk::TextBuffer, tab: &PreviewTab, cells: &mut Vec<Stri
     let line: String = cells.iter().enumerate()
         .map(|(i, c)| format!("{c:<width$}", width = widths[i]))
         .collect::<Vec<_>>().join("  |  ");
-    let end = buf.end_iter();
+    let start_offset = buf.end_iter().offset();
     buf.insert(&mut buf.end_iter(), &line);
-    let start = buf.iter_at_offset(end.offset());
+    let start = buf.iter_at_offset(start_offset);
     let end2 = buf.end_iter();
     if let Some(t) = tab.tags.get("table") { buf.apply_tag(t, &start, &end2); }
     buf.insert(&mut buf.end_iter(), "\n");
@@ -280,3 +283,6 @@ mod tests {
         assert!(text.contains("image:"), "remote image placeholder missing: {text}");
     }
 }
+
+
+

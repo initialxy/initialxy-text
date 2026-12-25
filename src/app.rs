@@ -304,9 +304,8 @@ impl App {
             app_poll.borrow_mut().check_external_changes();
             glib::ControlFlow::Continue
         });
-        // Find/palette wiring.
-        app.borrow().wire_find();
-        app.borrow().wire_palette();
+        // Find/palette wiring must happen after set_self() (main), so the
+        // closures capture a live Weak<App>. See App::wire_ui.
         app
     }
 
@@ -340,8 +339,8 @@ window {{ background: {bg}; color: {fg}; }}
 .palette-blocker {{ background: rgba(0,0,0,0.45); }}
 .error {{ color: #d73a49; }}
 .editor-view {{ font-family: monospace; font-size: {zoom}px; }}
-.preview-view {{ font-family: sans-serif; font-size: {pzoom}px; }}
-"#, bg = t.background, fg = t.foreground, muted = t.muted, tab = t.tab_bar, zoom = self.zoom, pzoom = self.zoom + 2.0);
+
+"#, bg = t.background, fg = t.foreground, muted = t.muted, tab = t.tab_bar, zoom = self.zoom);
         self.css_provider.load_from_data(&css);
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::StyleContext::add_provider_for_display(&display, &self.css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -416,7 +415,17 @@ window {{ background: {bg}; color: {fg}; }}
         let mut leaf = leaf.borrow_mut();
         let widget = entry.widget();
         let name = format!("tab-{}", entry.uid);
+        // GtkStack::add_named does not reparent: detach from the old stack
+        // first when moving a tab between leaves.
+        if widget.parent().is_some() { widget.unparent(); }
         leaf.stack.add_named(&widget, Some(&name));
+        leaf.stack.set_visible_child_name(&name);
+        // unparent() leaves the visible flag set, so the stack's
+        // set_visible(true) becomes a no-op and the widget never re-maps.
+        // Cycle hide/show to force the map.
+        widget.hide();
+        widget.show();
+        widget.queue_resize();
         leaf.tabs.push(entry);
         leaf.active = leaf.tabs.len() - 1;
     }
@@ -517,13 +526,15 @@ window {{ background: {bg}; color: {fg}; }}
         let ed_for_debounce = editor.clone();
         editor.borrow().buffer.connect_changed(move |_| {
             let Some(app) = app.upgrade() else { return };
+            // Resolve the leaf from the Rc first: leaf_id_of_editor must not
+            // borrow the editor while its RefMut is held.
+            let leaf_id = app.borrow().leaf_id_of_editor(&ed);
             let mut ed = ed.borrow_mut();
             if !ed.suppress_dirty && !ed.dirty {
                 ed.mark_dirty(true);
-                let leaf_id = app.borrow().leaf_id_of_editor(&ed);
-                if let Some(lid) = leaf_id { app.borrow().refresh_leaf_by_id(lid); }
             }
             drop(ed);
+            if let Some(lid) = leaf_id { app.borrow().refresh_leaf_by_id(lid); }
             // Preview sync (debounced).
             let app2 = app.clone();
             let ed2 = ed_for_debounce.clone();
@@ -538,7 +549,9 @@ window {{ background: {bg}; color: {fg}; }}
         let ed2 = editor.clone();
         editor.borrow().buffer.connect_cursor_moved(move |_| {
             let Some(app) = app2.upgrade() else { return };
-            let mut ed = ed2.borrow_mut();
+            // The key handler may hold the editor borrow while inserting
+            // (which fires cursor-moved); skip dismissal in that case.
+            let Ok(mut ed) = ed2.try_borrow_mut() else { return };
             if !ed.internal_cursor_move && ed.ghost.is_some() {
                 ed.dismiss_ghost();
             }
@@ -547,12 +560,12 @@ window {{ background: {bg}; color: {fg}; }}
         });
     }
 
-    fn leaf_id_of_editor(&self, editor: &EditorTab) -> Option<u64> {
+    fn leaf_id_of_editor(&self, editor: &Rc<RefCell<EditorTab>>) -> Option<u64> {
         let mut leaves = Vec::new(); self.tree.leaves(&mut leaves);
         for l in leaves {
             for t in &l.borrow().tabs {
                 if let TabKind::Editor(e) = &t.kind {
-                    if e.borrow().buffer == editor.buffer { return Some(l.borrow().id); }
+                    if Rc::ptr_eq(e, editor) { return Some(l.borrow().id); }
                 }
             }
         }
@@ -969,6 +982,11 @@ window {{ background: {bg}; color: {fg}; }}
     }
 
     // ---------- find / replace ----------
+
+    pub fn wire_ui(&self) {
+        self.wire_find();
+        self.wire_palette();
+    }
 
     fn wire_find(&self) {
         let app = self_rc();
@@ -1516,10 +1534,19 @@ window {{ background: {bg}; color: {fg}; }}
         let app = self_rc();
         let src = glib::timeout_add_local(std::time::Duration::from_millis(300), move || {
             let Some(app) = app.upgrade() else { return glib::ControlFlow::Break };
-            if let Some(ed) = app.borrow().focused_editor() {
-                let min_len = app.borrow().config.editor.completion_min_length;
-                app.borrow_mut().focused_editor().map(|e| e.borrow_mut().maybe_suggest(min_len));
-                let _ = ed;
+            // Read editor + config, then drop the App borrow before touching
+            // the editor (maybe_suggest fires `changed`, which re-enters App).
+            // Only suggest while the editor view itself has focus — otherwise
+            // a ghost inserted behind the find bar/palette would swallow Esc.
+            let editor_has_focus = <gtk::Window as gtk::prelude::RootExt>::focus(&app.borrow().window)
+                .is_some_and(|w| w.is::<sourceview5::View>());
+            if !editor_has_focus { return glib::ControlFlow::Break; }
+            let (ed, min_len) = {
+                let a = app.borrow();
+                (a.focused_editor(), a.config.editor.completion_min_length)
+            };
+            if let Some(ed) = ed {
+                ed.borrow_mut().maybe_suggest(min_len);
             }
             glib::ControlFlow::Break
         });
