@@ -53,14 +53,14 @@ system-level GTK theming like gedit: no custom colors, no TOML
 themes, no light/dark handling. Implementation (see
 `DESIGN_SPEC.md` §4):
 
-- [ ] Remove `Theme`, TOML theme parsing, generated GtkSourceView
+- [x] Remove `Theme`, TOML theme parsing, generated GtkSourceView
       schemes (`scheme_xml` / `write_scheme` / `load_schemes`), the
       `dark` flag, color-interpolating `apply_css`, and
       `Ctrl+K Ctrl+T`; use the default GtkSourceView scheme.
-- [ ] Strip color properties from preview tags and the ghost tag;
+- [x] Strip color properties from preview tags and the ghost tag;
       CSS keeps layout/typography only (theme variables if a color
       is unavoidable).
-- [ ] Verify under light and dark system GTK themes.
+- [x] Verify under light and dark system GTK themes.
 
 ## Next work items — editor features + commit hook
 

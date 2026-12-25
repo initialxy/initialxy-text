@@ -1,7 +1,6 @@
 //! Native Markdown preview: pulldown-cmark events -> GtkTextBuffer with tags.
 //! No WebKit. Proportional font, monospace only for code/tables.
 
-use crate::config::Theme;
 use gtk4 as gtk;
 use gtk::prelude::*;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -17,9 +16,9 @@ pub struct PreviewTab {
 }
 
 impl PreviewTab {
-    pub fn new(source_path: PathBuf, theme: &Theme, font_size: f64) -> Self {
+    pub fn new(source_path: PathBuf, font_size: f64) -> Self {
         let buffer = gtk::TextBuffer::new(None);
-        let tags = make_tags(&buffer, theme);
+        let tags = make_tags(&buffer);
         let view = gtk::TextView::builder()
             .buffer(&buffer).editable(false).cursor_visible(false)
             .wrap_mode(gtk::WrapMode::WordChar).left_margin(36).right_margin(36)
@@ -41,40 +40,34 @@ impl PreviewTab {
         format!("{name} — Preview")
     }
 
-    pub fn apply_theme(&mut self, theme: &Theme) {
-        self.tags = make_tags(&self.buffer, theme);
-    }
     pub fn apply_font(&self, _size: f64) {
         // Font size via app-wide CSS provider (.preview-view).
     }
 }
 
-fn rgba(hex: &str) -> gtk::gdk::RGBA {
-    gtk::gdk::RGBA::parse(hex).unwrap_or_else(|_| gtk::gdk::RGBA::new(0.0, 0.0, 0.0, 1.0))
-}
-
-fn make_tags(buffer: &gtk::TextBuffer, t: &Theme) -> HashMap<String, gtk::TextTag> {
+// Tags carry weight/size/family/underline only; colors come from the
+// system GTK theme (DESIGN_SPEC.md). body first: tags added later have
+// higher priority, so headings and inline styles must come after it.
+fn make_tags(buffer: &gtk::TextBuffer) -> HashMap<String, gtk::TextTag> {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer.create_tag(Some(name), props).unwrap_or_else(|| gtk::TextTag::new(Some(name)))
     };
     let mut m = HashMap::new();
-    // body first: tags added later have higher priority, so headings and
-    // inline styles must be created after it to win foreground/size.
-    m.insert("body".into(), mk("body", &[("foreground-rgba", &rgba(&t.foreground)), ("foreground-set", &true), ("size", &(pango::SCALE * 15))]));
+    m.insert("body".into(), mk("body", &[("size", &(pango::SCALE * 15))]));
     let mono = "monospace";
-    m.insert("h1".into(), mk("h1", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 28))]));
-    m.insert("h2".into(), mk("h2", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 21))]));
-    m.insert("h3".into(), mk("h3", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 17))]));
-    m.insert("h4".into(), mk("h4", &[("foreground-rgba", &rgba(&t.markup_heading)), ("foreground-set", &true), ("weight", &700), ("size", &(pango::SCALE * 15))]));
+    m.insert("h1".into(), mk("h1", &[("weight", &700), ("size", &(pango::SCALE * 28))]));
+    m.insert("h2".into(), mk("h2", &[("weight", &700), ("size", &(pango::SCALE * 21))]));
+    m.insert("h3".into(), mk("h3", &[("weight", &700), ("size", &(pango::SCALE * 17))]));
+    m.insert("h4".into(), mk("h4", &[("weight", &700), ("size", &(pango::SCALE * 15))]));
     m.insert("bold".into(), mk("bold", &[("weight", &700)]));
     m.insert("italic".into(), mk("italic", &[("style", &pango::Style::Italic)]));
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.hover)), ("background-set", &true)]));
-    m.insert("codeblock".into(), mk("codeblock", &[("family", &mono), ("size", &(pango::SCALE * 13)), ("background-rgba", &rgba(&t.hover)), ("background-set", &true)]));
-    m.insert("link".into(), mk("link", &[("foreground-rgba", &rgba(&t.link)), ("foreground-set", &true), ("underline", &pango::Underline::Single)]));
-    m.insert("quote".into(), mk("quote", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
+    m.insert("code".into(), mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
+    m.insert("codeblock".into(), mk("codeblock", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
+    m.insert("link".into(), mk("link", &[("underline", &pango::Underline::Single)]));
+    m.insert("quote".into(), mk("quote", &[]));
     m.insert("table".into(), mk("table", &[("family", &mono), ("size", &(pango::SCALE * 13))]));
-    m.insert("muted".into(), mk("muted", &[("foreground-rgba", &rgba(&t.muted)), ("foreground-set", &true)]));
+    m.insert("muted".into(), mk("muted", &[]));
     m
 }
 
@@ -272,7 +265,7 @@ mod tests {
     use super::*;
     #[gtk::test]
     fn render_basic() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
         let start = tab.buffer.start_iter();
         let end = tab.buffer.end_iter();
@@ -293,7 +286,7 @@ mod tests {
     }
     #[gtk::test]
     fn heading_levels_get_tags() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "# H1\n\n## H2\n\n### H3\n");
         assert!(tag_names_at(&tab, 0).contains(&"h1".to_string()), "h1 tag missing: {:?}", tag_names_at(&tab, 0));
         let t = rendered_text(&tab);
@@ -304,7 +297,7 @@ mod tests {
     }
     #[gtk::test]
     fn code_blocks_and_inline() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
         let t = rendered_text(&tab);
         assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
@@ -316,7 +309,7 @@ mod tests {
     }
     #[gtk::test]
     fn quote_link_and_emphasis() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "> quoted words\n\n[Example](https://example.com) and *italic* text.\n");
         let t = rendered_text(&tab);
         assert!(t.contains("quoted words"), "quote missing: {t}");
@@ -329,7 +322,7 @@ mod tests {
     }
     #[gtk::test]
     fn empty_and_missing_image() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "");
         assert_eq!(rendered_text(&tab), "", "empty input should render empty");
         render(&tab, "![alt](missing-image-xyz.png)\n");
@@ -338,7 +331,7 @@ mod tests {
     }
     #[gtk::test]
     fn ordered_list_and_table_cells() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &Theme::dark(), 15.0);
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 15.0);
         render(&tab, "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n");
         let t = rendered_text(&tab);
         assert!(t.contains("first") && t.contains("second"), "ordered list missing: {t}");

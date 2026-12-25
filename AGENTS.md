@@ -38,9 +38,8 @@ grimshot save output                # screenshot; crop by swaymsg rect
 
 Kill with `pkill -x initialxy-text` (never `pkill -f` — it matches
 its own shell). The app id is `org.initialxy.Text`; config is
-`~/.config/initialxy-text/initialxy-text.toml`; generated style
-schemes go to `~/.config/initialxy-text/schemes/` (until the
-system-theme migration removes them); bundled language
+`~/.config/initialxy-text/initialxy-text.toml` (editor settings
+only); bundled language
 specs are extracted to `~/.cache/initialxy-text/language-specs/`.
 
 ## Architecture
@@ -48,10 +47,9 @@ specs are extracted to `~/.cache/initialxy-text/language-specs/`.
 Single crate. The pane tree, tab stacks, palette, find bar, and
 key handling all live in `src/app.rs` (`App` behind
 `Rc<RefCell<App>>`); `src/main.rs` is the entry point and installs
-language specs; `src/config.rs` currently owns TOML themes and
-GtkSourceView scheme generation (both being removed per
-`DESIGN_SPEC.md` — config becomes editor settings only);
-`src/editor.rs` is one
+language specs; `src/config.rs` owns TOML editor settings only
+(no themes — the app follows the system GTK theme per
+`DESIGN_SPEC.md`); `src/editor.rs` is one
 `GtkSourceView` buffer/view plus ghost auto-fill; `src/preview.rs`
 is the native Markdown preview; `src/find.rs` is regex scanning and
 `$n` expansion; `src/language.rs` maps extensions/shebangs to
@@ -89,11 +87,11 @@ language ids; `src/lang_specs.rs` is generated from
   resolved to direct `def:*`; exotic character classes simplified;
   short `\x{..}` escapes normalized). TypeScript highlights as
   `js` — GtkSourceView 5 dropped cross-language define-regex refs.
-- **Scheme colors are hex only** (`#rrggbbaa` for alpha);
-  GtkSourceView rejects `rgba()` in scheme attributes. Scheme
-  styles must use hierarchical `def:*` ids. (Current-code invariant
-  only: the system-theme migration deletes scheme generation and
-  uses GtkSourceView's default scheme.)
+- **No app-level theming.** Colors come from the system GTK theme;
+  syntax highlighting uses GtkSourceView's built-in `Adwaita` /
+  `Adwaita-dark` scheme by dark preference (`App::system_scheme`).
+  App CSS is layout/typography only (GTK theme variables if a color
+  is unavoidable); no generated schemes, no TOML themes.
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
   Do not hand-roll dialog windows.
 - **Ghost suggestions** insert real text with a tag and move the

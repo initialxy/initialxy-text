@@ -8,11 +8,11 @@ pass (`ui_design_proposal/`, deleted) is superseded: the look-and-feel
 requirement is now system-level GTK theming only (see `DESIGN_SPEC.md`).
 The editor features in `TODO.md` items 1–6, 8, 9 are implemented
 (zoom, JSON/JSONL/YAML/TOML highlighting, set-language, JSON
-formatting, join/sort lines, line wrap, split-pane blank fix); the
-system-theme migration, worker-thread offloading, and commit hook
-remain unimplemented — the code still contains the old TOML
-light/dark theming and synchronous main-thread work. Git initialized
-on `main`, no remote.
+formatting, join/sort lines, line wrap, split-pane blank fix) and
+the system-theme migration are implemented (49 tests passing);
+worker-thread offloading and the commit hook remain unimplemented
+— the code still does synchronous main-thread secondary work. Git
+initialized on `main`, no remote.
 
 ## 1. Goals / non-goals
 

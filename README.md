@@ -33,8 +33,7 @@ settings only — ruler, auto-fill threshold, line wrap; no theme
 keys). Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
-immediately. (The current build still has the old TOML light/dark
-theming; removing it is tracked in [TODO.md](TODO.md).)
+
 
 ## Usage
 

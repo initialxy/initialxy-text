@@ -51,12 +51,13 @@ light/dark themes) is deleted and superseded by this file.
 - Config, if kept, holds only editor settings (ruler,
   `completion_min_length`, `wrap`) — no theme keys.
 
-## 4. Migration checklist (implementation, not yet done)
+## 4. Migration checklist (done)
 
-- [ ] Delete `Theme`, TOML theme parsing, `scheme_xml` /
+- [x] Delete `Theme`, TOML theme parsing, `scheme_xml` /
       `write_scheme` / `load_schemes`, and generated scheme files.
-- [ ] Remove the `dark` flag, `apply_css` color interpolation, and
-      the `Ctrl+K Ctrl+T` toggle; use GtkSourceView's default scheme.
-- [ ] Strip color properties from preview tags and the ghost tag.
-- [ ] Verify under both a light and a dark system GTK theme that the
+- [x] Remove the `dark` flag, `apply_css` color interpolation, and
+      the `Ctrl+K Ctrl+T` toggle; use GtkSourceView's built-in
+      `Adwaita` / `Adwaita-dark` scheme by dark preference.
+- [x] Strip color properties from preview tags and the ghost tag.
+- [x] Verify under both a light and a dark system GTK theme that the
       app follows the system with no app-side change.

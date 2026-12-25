@@ -1,6 +1,5 @@
-use crate::config::{Config, Theme};
+use crate::config::Config;
 use crate::language;
-use glib::prelude::*;
 use gtk4 as gtk;
 use sourceview5::prelude::*;
 use std::collections::HashMap;
@@ -34,14 +33,18 @@ pub struct EditorTab {
 }
 
 impl EditorTab {
-    pub fn new(cfg: &Config, dark: bool, scheme: Option<&sourceview5::StyleScheme>) -> Self {
+    pub fn new(cfg: &Config, scheme: Option<&sourceview5::StyleScheme>) -> Self {
         let buffer = sourceview5::Buffer::new(None);
-        let ghost_tag = buffer.create_tag(Some("ghost"), &[("foreground-rgba", &ghost_rgba(&crate::config::Theme::dark().muted)), ("foreground-set", &true)]).unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
-        // Tag colors are re-applied on theme change via apply_theme().
-        let find_tag = buffer.create_tag(Some("find-match"), &[("background", &"#2f81f7")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
-        let current_tag = buffer.create_tag(Some("find-current"), &[("background", &"#f0883e")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
+        // Ghost suggestion: italic only — colors come from the system
+        // GTK theme (DESIGN_SPEC.md).
+        let ghost_tag = buffer.create_tag(Some("ghost"), &[("style", &pango::Style::Italic)]).unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
+        // Find highlights: named CSS colors (functional, not theme).
+        let find_tag = buffer.create_tag(Some("find-match"), &[("background", &"dodgerblue")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
+        let current_tag = buffer.create_tag(Some("find-current"), &[("background", &"orange")]).unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
+        // Built-in GtkSourceView scheme matching the system dark
+        // preference (Adwaita / Adwaita-dark); see App::system_scheme().
         if let Some(s) = scheme { buffer.set_style_scheme(Some(s)); }
 
         let view = sourceview5::View::with_buffer(&buffer);
@@ -63,7 +66,6 @@ impl EditorTab {
         view.set_bottom_margin(6);
         view.set_pixels_above_lines(2);
         view.set_pixels_below_lines(2);
-        let _ = dark;
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view).vexpand(true).hexpand(true)
             .hscrollbar_policy(if cfg.editor.wrap { gtk::PolicyType::Never } else { gtk::PolicyType::Automatic })
@@ -74,7 +76,7 @@ impl EditorTab {
             last_mtime: None, ghost_tag, find_tag, current_tag,
             suppress_dirty: false, internal_cursor_move: false, language_override: None,
         };
-        tab.apply_theme(cfg, dark);
+        tab.apply_settings(cfg);
         tab
     }
 
@@ -123,10 +125,9 @@ impl EditorTab {
         self.buffer.set_modified(dirty);
     }
 
-    pub fn apply_theme(&mut self, cfg: &Config, dark: bool) {
-        let theme: &Theme = if dark { &cfg.dark } else { &cfg.light };
-        // Ghost tag: muted at 70% opacity (DESIGN_SPEC.md §5).
-        self.ghost_tag.set_property("foreground-rgba", &ghost_rgba(&theme.muted));
+    /// Apply editor settings (ruler, wrap) from config. Colors come
+    /// from the system GTK theme; nothing theme-related lives here.
+    pub fn apply_settings(&mut self, cfg: &Config) {
         self.view.set_show_right_margin(cfg.editor.ruler > 0);
         self.view.set_right_margin_position(cfg.editor.ruler);
         self.set_wrap(cfg.editor.wrap);
@@ -349,14 +350,6 @@ impl EditorTab {
     }
 }
 
-/// Muted color at 70% alpha for ghost (auto-fill) text.
-fn ghost_rgba(hex: &str) -> gtk::gdk::RGBA {
-    match gtk::gdk::RGBA::parse(hex) {
-        Ok(rgba) => gtk::gdk::RGBA::new(rgba.red(), rgba.green(), rgba.blue(), 0.7),
-        Err(_) => gtk::gdk::RGBA::new(0.5, 0.5, 0.5, 0.7),
-    }
-}
-
 fn is_word_char(c: char) -> bool { c.is_alphanumeric() || c == '_' }
 
 /// (word, byte offset) for every word in text.
@@ -395,7 +388,7 @@ pub fn save_file(tab: &mut EditorTab) -> std::io::Result<()> {
 mod tests {
     use super::*;
     fn tab_with(text: &str) -> EditorTab {
-        let mut tab = EditorTab::new(&Config::default(), true, None);
+        let mut tab = EditorTab::new(&Config::default(), None);
         tab.set_text(text);
         tab
     }

@@ -7,8 +7,8 @@ use glib::prelude::*;
 use gtk4 as gtk;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -162,8 +162,6 @@ pub struct App {
     pub next_leaf_id: u64,
     pub next_uid: u64,
     pub config: Config,
-    pub dark: bool,
-    pub schemes: HashMap<String, Option<sourceview5::StyleScheme>>,
     pub zoom: f64,
     pub css_provider: gtk::CssProvider,
     // find
@@ -214,10 +212,6 @@ pub struct App {
 impl App {
     pub fn new(window: gtk::Window) -> Rc<RefCell<Self>> {
         let config = config::load();
-        let dark = gtk::Settings::default().map(|s| {
-            s.is_gtk_application_prefer_dark_theme()
-                || s.property::<String>("gtk-theme-name").to_lowercase().contains("dark")
-        }).unwrap_or(false);
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&root_holder));
@@ -298,7 +292,7 @@ impl App {
         let window_for_signals = window.clone();
         let app = Rc::new(RefCell::new(Self {
             window, root_holder, tree: Tree::Empty, focused_leaf: 0, next_leaf_id: 1, next_uid: 1,
-            config, dark, schemes: HashMap::new(), zoom: 13.0, css_provider,
+            config, zoom: 13.0, css_provider,
             find_box, find_entry, replace_entry, count_label, error_label,
             find_regex_btn, find_case_btn, find_word_btn,
             find_prev_btn, find_next_btn, find_close_btn, find_replace_btn, find_replace_all_btn,
@@ -310,7 +304,6 @@ impl App {
             pending_after_save_as: None, quit_queue: Vec::new(), close_all_queue: Vec::new(), quitting: false,
             external_prompted: HashSet::new(),
         }));
-        app.borrow_mut().load_schemes();
         app.borrow_mut().apply_css();
         app.borrow_mut().rebuild_root();
         // Key handling (capture phase, whole window).
@@ -353,61 +346,49 @@ impl App {
         app
     }
 
-    // ---------- schemes / theme ----------
+    // ---------- appearance ----------
 
-    fn load_schemes(&mut self) {
-        let dir = config::config_path().parent().unwrap().join("schemes");
-        let _ = std::fs::create_dir_all(&dir);
-        let mgr = sourceview5::StyleSchemeManager::default();
-        mgr.prepend_search_path(dir.to_str().unwrap_or(""));
-        mgr.force_rescan();
-        self.schemes.insert("light".into(), write_scheme(&mgr, &dir, "initialxy-text-light", "initialxy-text Light", &self.config.light.clone()));
-        self.schemes.insert("dark".into(), write_scheme(&mgr, &dir, "initialxy-text-dark", "initialxy-text Dark", &self.config.dark.clone()));
-    }
-    fn current_scheme(&self) -> Option<sourceview5::StyleScheme> {
-        self.schemes.get(if self.dark { "dark" } else { "light" }).cloned().flatten()
-    }
-    fn current_theme(&self) -> crate::config::Theme {
-        if self.dark { self.config.dark.clone() } else { self.config.light.clone() }
+    /// The built-in GtkSourceView scheme matching the system dark
+    /// preference: `Adwaita-dark` when dark, `Adwaita` otherwise.
+    /// No generated schemes — stock GtkSourceView schemes only.
+    fn system_scheme() -> Option<sourceview5::StyleScheme> {
+        let dark = gtk::Settings::default().is_some_and(|s| {
+            s.property::<gtk::InterfaceColorScheme>("gtk-interface-color-scheme")
+                == gtk::InterfaceColorScheme::Dark
+        });
+        sourceview5::StyleSchemeManager::default().scheme(if dark { "Adwaita-dark" } else { "Adwaita" })
     }
 
     fn apply_css(&self) {
-        let t = self.current_theme();
-        // Token-driven stylesheet (DESIGN_SPEC.md §1, §3, §4). Every
-        // surface renders from Theme tokens; no hard-coded colors here.
+        // Layout/typography only; colors come from the system GTK theme
+        // (DESIGN_SPEC.md). Only the editor font size is interpolated
+        // (zoom); every color below is a GTK theme variable.
         let css = format!(r#"
-window {{ background: {bg}; color: {fg}; }}
-.tabbar {{ background: {tab_bar}; border-bottom: 1px solid {border}; min-height: 36px; }}
-.tabbar .tab {{ background: {tab_inactive}; border-right: 1px solid {border}; }}
-.tabbar .tab.active {{ background: {tab_active}; box-shadow: inset 0 2px 0 {accent}; }}
-.tabbar .tab button {{ background: transparent; color: {muted}; border: none; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
-.tabbar .tab button:hover {{ color: {fg}; }}
-.tabbar .tab.active button {{ color: {fg}; }}
+.tabbar {{ border-bottom: 1px solid @borders; min-height: 36px; }}
+.tabbar .tab {{ border-right: 1px solid @borders; }}
+.tabbar .tab.active {{ box-shadow: inset 0 2px 0 @accent_color; }}
+.tabbar .tab button {{ background: transparent; border: none; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
 .tabbar .tab button.tab-close {{ padding: 0 8px; }}
-.tabbar .dirty-dot {{ background: {dirty}; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }}
-paned {{ background: {border}; }}
-paned:hover {{ background: {accent}; }}
-.findbar {{ background: {card}; border: 1px solid {border}; border-radius: 8px; padding: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); }}
-.findbar .count {{ color: {muted}; font-size: 12px; }}
-.findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid {border}; color: {muted}; background: transparent; }}
-.findbar .icon-btn {{ min-width: 30px; max-width: 30px; min-height: 30px; max-height: 30px; padding: 0; }}
-.findbar .toggle.on {{ color: {fg}; border-color: {accent}; background: {hover}; }}
-.error {{ color: {error}; font-size: 12px; }}
-.palette {{ background: {card}; border: 1px solid {border}; border-radius: 10px; box-shadow: 0 20px 50px rgba(0,0,0,0.5); padding: 6px; }}
-.palette entry {{ background: transparent; border: none; border-bottom: 1px solid {border}; border-radius: 0; padding: 13px 16px; font-size: 15px; color: {fg}; box-shadow: none; }}
-.palette-blocker {{ background: rgba(0,0,0,0.45); }}
-.palette-row {{ background: transparent; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13px; color: {fg}; box-shadow: none; }}
-.palette-row:hover {{ background: {hover}; }}
-.palette-row.active {{ background: {accent}; color: #ffffff; }}
-.palette-row.active .kbd {{ color: rgba(255,255,255,0.8); }}
-.palette-row .kbd {{ color: {muted}; font-size: 11px; }}
-.palette-group {{ color: {muted}; font-size: 11px; padding: 8px 10px 2px; }}
+.tabbar .dirty-dot {{ background: @warning_color; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }}
+paned {{ background: @borders; }}
+paned:hover {{ background: @accent_color; }}
+.findbar {{ border: 1px solid @borders; border-radius: 8px; padding: 8px; }}
+.findbar .count {{ font-size: 12px; }}
+.findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid @borders; background: transparent; }}
+.findbar .icon-btn {{ min-width: 30px; min-height: 30px; padding: 0; }}
+.findbar .toggle.on {{ border-color: @accent_color; }}
+.error {{ color: @error_color; font-size: 12px; }}
+.palette {{ border: 1px solid @borders; border-radius: 10px; padding: 6px; }}
+.palette entry {{ background: transparent; border: none; border-bottom: 1px solid @borders; border-radius: 0; padding: 13px 16px; font-size: 15px; box-shadow: none; }}
+.palette-blocker {{ background: @shade_color; }}
+.palette-row {{ background: transparent; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13px; box-shadow: none; }}
+.palette-row:hover {{ background: @shade_color; }}
+.palette-row.active {{ background: @accent_color; color: @accent_fg_color; }}
+.palette-row .kbd {{ font-size: 11px; }}
+.palette-group {{ font-size: 11px; padding: 8px 10px 2px; }}
 .editor-view {{ font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: {zoom}px; }}
 .preview-view {{ font-family: system-ui, sans-serif; }}
-"#, bg = t.background, fg = t.foreground, muted = t.muted, border = t.border,
-        accent = t.accent, dirty = t.dirty, card = t.card, hover = t.hover,
-        error = t.error, tab_bar = t.tab_bar, tab_active = t.tab_active, tab_inactive = t.tab_inactive,
-        zoom = self.zoom);
+"#, zoom = self.zoom);
         self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &self.css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -416,14 +397,13 @@ paned:hover {{ background: {accent}; }}
 
     pub fn reload_config(&mut self) {
         self.config = config::load();
-        self.load_schemes();
         self.apply_css();
-        self.apply_theme_to_all();
+        self.apply_editor_settings();
     }
 
-    pub fn apply_theme_to_all(&self) {
-        let scheme = self.current_scheme();
-        let dark = self.dark;
+    /// Re-apply editor settings (ruler, wrap) and font sizes after a
+    /// config reload or zoom change. Colors are the system theme's.
+    pub fn apply_editor_settings(&self) {
         let cfg = self.config.clone();
         let zoom = self.zoom;
         let mut leaves = Vec::new();
@@ -433,19 +413,14 @@ paned:hover {{ background: {accent}; }}
                 match &tab.kind {
                     TabKind::Editor(e) => {
                         let mut e = e.borrow_mut();
-                        if let Some(s) = &scheme { e.buffer.set_style_scheme(Some(s)); }
-                        e.apply_theme(&cfg, dark);
+                        if let Some(s) = Self::system_scheme() { e.buffer.set_style_scheme(Some(&s)); }
+                        e.apply_settings(&cfg);
                         e.apply_font(zoom);
                     }
-                    TabKind::Preview(p) => {
-                        let mut p = p.borrow_mut();
-                        p.apply_theme(&self.current_theme());
-                        p.apply_font(zoom + 2.0);
-                    }
+                    TabKind::Preview(p) => p.borrow().apply_font(zoom + 2.0),
                 }
             }
         }
-        self.refresh_all_previews();
     }
 
     fn toggle_wrap(&mut self) {
@@ -458,12 +433,6 @@ paned:hover {{ background: {accent}; }}
                 if let TabKind::Editor(e) = &tab.kind { e.borrow().set_wrap(wrap); }
             }
         }
-    }
-
-    fn toggle_theme(&mut self) {
-        self.dark = !self.dark;
-        self.apply_css();
-        self.apply_theme_to_all();
     }
 
     // ---------- pane tree ----------
@@ -606,11 +575,10 @@ paned:hover {{ background: {accent}; }}
     }
 
     pub fn new_tab(&mut self) {
-        let scheme = self.current_scheme();
         let cfg = self.config.clone();
-        let dark = self.dark;
         let zoom = self.zoom;
-        let editor = EditorTab::new(&cfg, dark, scheme.as_ref());
+        let scheme = Self::system_scheme();
+        let editor = EditorTab::new(&cfg, scheme.as_ref());
         editor.apply_font(zoom);
         let editor = Rc::new(RefCell::new(editor));
         self.wire_editor(&editor);
@@ -718,8 +686,9 @@ paned:hover {{ background: {accent}; }}
             self.activate_tab(leaf_id, i);
             return;
         }
-        let scheme = self.current_scheme(); let cfg = self.config.clone(); let dark = self.dark; let zoom = self.zoom;
-        let mut editor = EditorTab::new(&cfg, dark, scheme.as_ref());
+        let cfg = self.config.clone(); let zoom = self.zoom;
+        let scheme = Self::system_scheme();
+        let mut editor = EditorTab::new(&cfg, scheme.as_ref());
         editor.apply_font(zoom);
         if editor::load_file(&mut editor, &path).is_err() {
             eprintln!("initialxy-text: cannot open {}", path.display());
@@ -1049,7 +1018,7 @@ paned:hover {{ background: {accent}; }}
             self.activate_tab(leaf_id, i);
             return;
         }
-        let preview = PreviewTab::new(path.clone(), &self.current_theme(), self.zoom + 2.0);
+        let preview = PreviewTab::new(path.clone(), self.zoom + 2.0);
         preview::render(&preview, &editor.borrow().text());
         let preview = Rc::new(RefCell::new(preview));
         let entry = TabEntry { kind: TabKind::Preview(preview), uid: self.next_uid };
@@ -1078,13 +1047,6 @@ paned:hover {{ background: {accent}; }}
             }
         }
     }
-    fn refresh_all_previews(&self) {
-        let mut leaves = Vec::new(); self.tree.leaves(&mut leaves);
-        let mut editors: Vec<Rc<RefCell<EditorTab>>> = Vec::new();
-        for leaf in &leaves { for tab in &leaf.borrow().tabs { if let Some(e) = tab.editor() { editors.push(e); } } }
-        for e in editors { self.render_previews_for(&e); }
-    }
-
     // ---------- external changes ----------
 
     fn check_external_changes(&mut self) {
@@ -1413,8 +1375,8 @@ paned:hover {{ background: {accent}; }}
 
     fn refresh_palette(&mut self) {
         // Word-wise filter: every whitespace-separated query word must
-        // appear in the label (so "toggle theme" matches
-        // "View: Toggle Light/Dark Theme").
+        // appear in the label (so "toggle wrap" matches
+        // "View: Toggle Line Wrap").
         let query = self.palette_entry.text().to_string().to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
@@ -1556,7 +1518,6 @@ paned:hover {{ background: {accent}; }}
             "select_next" => self.select_next_occurrence(),
             "preview" => self.open_preview(false),
             "preview_side" => self.open_preview(true),
-            "toggle_theme" => self.toggle_theme(),
             "toggle_wrap" => self.toggle_wrap(),
             "open_config" => self.open_config(),
             "quick_open" => self.open_palette(PaletteMode::QuickOpen),
@@ -1796,7 +1757,6 @@ paned:hover {{ background: {accent}; }}
             self.clear_pending_k();
             if ctrl && matches!(unicode, Some('s' | 'S')) { self.save_all(); return true; }
             if ctrl && matches!(unicode, Some('w' | 'W')) { let id = self.focused_leaf; self.close_all_checked(id); return true; }
-            if ctrl && matches!(unicode, Some('t' | 'T')) { self.toggle_theme(); return true; }
             if ctrl && keyval == gtk::gdk::Key::Left { self.focus_pane(Dir::Left); return true; }
             if ctrl && keyval == gtk::gdk::Key::Right { self.focus_pane(Dir::Right); return true; }
             if ctrl && keyval == gtk::gdk::Key::Up { self.focus_pane(Dir::Up); return true; }
@@ -1967,20 +1927,6 @@ fn build_tree_widget(tree: &Tree) -> gtk::Widget {
     }
 }
 
-fn write_scheme(
-    mgr: &sourceview5::StyleSchemeManager,
-    dir: &Path,
-    id: &str,
-    name: &str,
-    theme: &crate::config::Theme,
-) -> Option<sourceview5::StyleScheme> {
-    let xml = config::scheme_xml(id, name, theme);
-    let file = dir.join(format!("{id}.xml"));
-    if std::fs::write(&file, xml).is_err() { return None; }
-    mgr.force_rescan();
-    mgr.scheme(id)
-}
-
 fn comment_prefix(ed: &EditorTab) -> String {
     let lang = ed.buffer.language().map(|l| l.id().to_string()).unwrap_or_default();
     match lang.as_str() {
@@ -2044,7 +1990,6 @@ fn commands() -> Vec<(&'static str, &'static str, &'static str)> {
         ("Edit: Select Next Occurrence", "select_next", "Ctrl+D"),
         ("Markdown: Open Preview", "preview", "Ctrl+Shift+V"),
         ("Markdown: Open Preview to the Side", "preview_side", "Ctrl+K V"),
-        ("View: Toggle Light/Dark Theme", "toggle_theme", "Ctrl+K Ctrl+T"),
         ("View: Toggle Line Wrap", "toggle_wrap", "Alt+Z"),
         ("Preferences: Open Config File", "open_config", ""),
         ("File: Quick Open…", "quick_open", "Ctrl+P"),
@@ -2310,15 +2255,6 @@ mod tests {
         app.borrow_mut().open_path(p2);
         assert_eq!(tab_counts(&app.borrow()), vec![2]);
         let _ = std::fs::remove_file(p1);
-    }
-    #[gtk::test]
-    fn toggle_theme_flips_dark() {
-        let app = test_app();
-        let before = app.borrow().dark;
-        app.borrow_mut().toggle_theme();
-        assert_eq!(app.borrow().dark, !before);
-        app.borrow_mut().toggle_theme();
-        assert_eq!(app.borrow().dark, before);
     }
     #[gtk::test]
     fn save_tab_roundtrip() {
