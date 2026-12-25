@@ -158,8 +158,12 @@ Completion — word-based only, no language knowledge:
   bold/italic/strikethrough, indented/bulleted/numbered/task lists,
   blockquote indent, horizontal rules, and clickable links (open in
   the default browser). Only code spans/blocks and tables use
-  monospace (tables as aligned columns). Images render as a
-  placeholder (`[image: alt text]`) in v1. Selection and copy work in
+  monospace (tables as aligned columns). **Local images are rendered
+  inline** (embedded via `GtkTextChildAnchor` + `GdkPixbuf`): relative
+  paths resolve against the Markdown file's directory, and images are
+  downscaled to fit the preview width. Remote `http(s)` images are
+  **not** fetched — they render as a placeholder (`[image: alt text]`),
+  as do missing or undecodable local files. Selection and copy work in
   the preview; it is read-only otherwise. Cost: one more `GtkTextView`
   in the same process — no browser engine, no extra process.
 - **Only Markdown gets a preview.** HTML files are edited as source
