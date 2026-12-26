@@ -27,6 +27,11 @@ pub struct PreviewTab {
     /// a `GtkTextTag` background only covers the text runs, so it
     /// cannot produce a real container.
     pub codeblock_ranges: Rc<RefCell<Vec<(i32, i32)>>>,
+    /// Buffer offsets of horizontal rules (the empty line each rule
+    /// owns). The backing drawing area paints the rule line; a
+    /// `GtkSeparator` anchor renders in a theme color too close to
+    /// the background to see on the dark scheme.
+    pub rule_offsets: Rc<RefCell<Vec<i32>>>,
     /// Backing layer under the (transparent) view: paints the scheme
     /// background plus the code-block boxes. Kept for redraws on
     /// buffer/zoom changes; scroll redraws are wired in `new`.
@@ -54,6 +59,7 @@ impl PreviewTab {
             .hexpand(true)
             .build();
         let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
+        let rule_offsets = Rc::new(RefCell::new(Vec::new()));
         view.add_css_class("preview-view");
         // Match the editor: foreground from the active GtkSourceView
         // style scheme (Adwaita / Adwaita-dark), not the plain GTK
@@ -67,9 +73,10 @@ impl PreviewTab {
             .can_target(false)
             .build();
         let draw_ranges = codeblock_ranges.clone();
+        let draw_rules = rule_offsets.clone();
         let draw_view = view.clone();
         backing.set_draw_func(move |_area, cr, width, height| {
-            draw_backing(cr, &draw_view, &draw_ranges, width, height);
+            draw_backing(cr, &draw_view, &draw_ranges, &draw_rules, width, height);
         });
         // Redraw when the text moves under the boxes. Layout
         // settling is handled by the idle-deferred redraw in
@@ -102,6 +109,7 @@ impl PreviewTab {
             loading: Cell::new(true),
             image_cache: RefCell::new(HashMap::new()),
             codeblock_ranges,
+            rule_offsets,
             backing,
         }
     }
@@ -231,6 +239,7 @@ fn draw_backing(
     cr: &cairo::Context,
     view: &gtk::TextView,
     ranges: &Rc<RefCell<Vec<(i32, i32)>>>,
+    rules: &Rc<RefCell<Vec<i32>>>,
     width: i32,
     height: i32,
 ) {
@@ -278,6 +287,60 @@ fn draw_backing(
         }
         rounded_rect(cr, left, top, right - left, bottom - top, 6.0);
         let _ = cr.fill();
+    }
+    // Horizontal rules: a line across the text width, centered in
+    // the empty line each rule owns. The scheme's comment color
+    // reads clearly on the dark background where the theme's
+    // separator color does not.
+    let rule_color = scheme_color(&scheme, "def:comment", "foreground")
+        .or_else(|| scheme_color(&scheme, "text", "foreground"));
+    if let Some(color) = rule_color {
+        let alpha = if scheme_color(&scheme, "def:comment", "foreground").is_some() {
+            1.0
+        } else {
+            0.35
+        };
+        cr.set_source_rgba(
+            color.red() as f64,
+            color.green() as f64,
+            color.blue() as f64,
+            alpha,
+        );
+        let buffer = view.buffer();
+        for &offset in rules.borrow().iter() {
+            // Center the rule midway between the neighboring text
+            // lines: the rule's own empty line is short, so
+            // centering in it leaves the rule hugging one side.
+            // Walk past any newlines to the nearest glyph on each
+            // side (the preceding block may end with `\n\n`).
+            let nearest_glyph = |start: i32, step: i32| -> Option<i32> {
+                let mut i = start;
+                while (0..buffer.char_count()).contains(&i) {
+                    if !buffer.iter_at_offset(i).ends_line() {
+                        return Some(i);
+                    }
+                    i += step;
+                }
+                None
+            };
+            let prev = nearest_glyph(offset - 1, -1)
+                .map(|i| view.iter_location(&buffer.iter_at_offset(i)));
+            let next =
+                nearest_glyph(offset + 1, 1).map(|i| view.iter_location(&buffer.iter_at_offset(i)));
+            let cy = match (prev, next) {
+                (Some(p), Some(n)) => {
+                    (p.y() + p.height() + n.y()) as f64 / 2.0 + view.top_margin() as f64
+                }
+                _ => {
+                    let (y, line_height) = view.line_yrange(&buffer.iter_at_offset(offset));
+                    y as f64 + view.top_margin() as f64 + line_height as f64 / 2.0
+                }
+            };
+            cr.move_to(left, cy);
+            cr.line_to(right, cy);
+            cr.set_line_width(1.0);
+            let _ = cr.stroke();
+        }
     }
 }
 
@@ -452,6 +515,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
 pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     let buf = tab.buffer.clone();
     tab.codeblock_ranges.borrow_mut().clear();
+    tab.rule_offsets.borrow_mut().clear();
     buf.set_text("");
     let base_dir = tab
         .source_path
@@ -498,18 +562,12 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
     apply(tab, &ops);
 }
 
-/// A horizontal rule as a full-width separator anchored to the
-/// buffer. The preview column is capped at 640px, so a 640px
-/// separator fills it edge to edge; in a narrower pane the
-/// scrolled window clips the overflow.
+/// Record a horizontal rule's offset; the backing drawing area
+/// paints the line across the text width. The surrounding `\n` /
+/// `\n\n` ops give the rule its own empty line, so no anchor is
+/// needed.
 fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab) {
-    let mut iter = buf.end_iter();
-    let anchor = buf.create_child_anchor(&mut iter);
-    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-    // Stretch to the text area's full width (the anchor clips at the
-    // view's right margin), so the rule runs to the end of the pane.
-    separator.set_width_request(4096);
-    tab.view.add_child_at_anchor(&separator, &anchor);
+    tab.rule_offsets.borrow_mut().push(buf.end_iter().offset());
 }
 
 fn insert_image_or_placeholder(
