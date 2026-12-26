@@ -589,7 +589,7 @@ impl PreviewDecorationLayout {
     }
 
     fn text_column(view: &gtk::TextView, backing: &gtk::DrawingArea) -> Option<(f64, f64)> {
-        let view_width = view.width();
+        let view_width = allocated_text_width(view);
         if view_width <= 0 {
             return None;
         }
@@ -1180,15 +1180,20 @@ fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
         .add_provider(provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
-fn table_width(view: &gtk::TextView) -> i32 {
+fn allocated_text_width(view: &gtk::TextView) -> i32 {
     // During a split/reparent, the viewport can be allocated before the
-    // text view. Use the smaller allocation so an old grid width request
-    // cannot keep the text view artificially wide and prevent that resize.
+    // text view. Use the smaller allocation so an old child request cannot
+    // keep either the text view or its decorations artificially wide.
+    let view_width = view.width();
     let parent_width = view
         .parent()
         .map(|parent| parent.width())
-        .unwrap_or_else(|| view.width());
-    let width = view.width().min(parent_width);
+        .unwrap_or(view_width);
+    view_width.min(parent_width)
+}
+
+fn table_width(view: &gtk::TextView) -> i32 {
+    let width = allocated_text_width(view);
     (width - view.left_margin() - view.right_margin()).max(1)
 }
 
@@ -1954,6 +1959,44 @@ mod tests {
     }
 
     #[gtk::test]
+    fn decoration_column_respects_parent_allocation() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(320, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(&tab, "```text\ncode\n```\n\n---\n");
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..40 {
+                context.iteration(false);
+            }
+        };
+        drain();
+
+        // Simulate the stale child allocation that can occur while a
+        // split is being reparented. The parent remains the authority.
+        tab.view
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 600, 240), -1);
+        let backing_width = tab.backing.width();
+        assert!(backing_width > 0);
+        assert!(
+            tab.view.width() > tab.scrolled.width(),
+            "test setup did not create a stale child allocation: view={} parent={}",
+            tab.view.width(),
+            tab.scrolled.width()
+        );
+        let (_, right) = PreviewDecorationLayout::text_column(&tab.view, &tab.backing)
+            .expect("decoration column");
+        assert!(
+            right <= backing_width as f64 + 1.0,
+            "column exceeds allocation: view={} parent={} backing={backing_width} right={right}",
+            tab.view.width(),
+            tab.scrolled.width()
+        );
+    }
+
+    #[gtk::test]
     fn link_click_hit_testing_after_scrolling() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         let markdown = format!(
@@ -2059,6 +2102,15 @@ mod tests {
             adjustment.value() > before,
             "anchored refresh should advance scroll for inserted content: before={before}, after={}",
             adjustment.value()
+        );
+
+        let before_zoom_delta = target_delta(&tab);
+        tab.set_body_size(18.0);
+        drain();
+        let after_zoom_delta = target_delta(&tab);
+        assert!(
+            (after_zoom_delta - before_zoom_delta).abs() <= 4,
+            "zoom moved preview anchor: before={before_zoom_delta}, after={after_zoom_delta}"
         );
     }
 
