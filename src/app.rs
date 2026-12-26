@@ -1163,7 +1163,20 @@ paned:hover {{ background: @accent_color; }}
     /// source path; coalescing keeps only the latest). Results are
     /// applied in `apply_worker_result`.
     fn submit_preview_for(&self, editor: &Rc<RefCell<EditorTab>>) {
-        self.preview.submit(&editor.borrow(), &self.worker);
+        if self.try_submit_preview_for(editor).is_err() {
+            deliver_preview_for(&self.self_rc(), editor.clone());
+        }
+    }
+
+    /// Try to submit a preview snapshot. `Err` means the editor is
+    /// temporarily borrowed; `Ok` means the request was submitted or
+    /// intentionally skipped because it is not previewable.
+    fn try_submit_preview_for(&self, editor: &Rc<RefCell<EditorTab>>) -> Result<(), ()> {
+        let editor = editor.try_borrow().map_err(|_| ())?;
+        if preview_source_for_editor(self, &editor).is_some() {
+            self.preview.submit(&editor, &self.worker);
+        }
+        Ok(())
     }
 
     /// A render replaces the preview buffer, so visible searches must be
@@ -1452,8 +1465,9 @@ paned:hover {{ background: @accent_color; }}
                 WorkerTarget::Preview(source_path),
                 result @ crate::worker::WorkerResult::Preview { .. },
             ) => {
-                self.preview.apply(result, &self.tabs, &source_path);
-                self.refresh_preview_finds(&source_path);
+                if self.preview.apply(result, &self.tabs, &source_path) {
+                    self.refresh_preview_finds(&source_path);
+                }
             }
             (WorkerTarget::Load(uid), crate::worker::WorkerResult::Load { outcome, .. }) => {
                 let Some(entry) = self.find_tab_by_uid(uid) else {
@@ -2252,14 +2266,35 @@ fn schedule_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>
         return;
     };
     if let Ok(app_b) = rc.try_borrow() {
-        let callback_app = app.clone();
-        app_b.preview.schedule(move || {
-            deliver_preview_for(&callback_app, editor);
-        });
+        let source_path = {
+            let Ok(ed) = editor.try_borrow() else {
+                drop(app_b);
+                let app = app.clone();
+                glib::idle_add_local_once(move || schedule_preview_for(&app, editor.clone()));
+                return;
+            };
+            preview_source_for_editor(&app_b, &ed)
+        };
+        if let Some(source_path) = source_path {
+            let callback_app = app.clone();
+            app_b.preview.schedule(source_path, move || {
+                deliver_preview_for(&callback_app, editor);
+            });
+        }
         return;
     }
     let app = app.clone();
     glib::idle_add_local_once(move || schedule_preview_for(&app, editor));
+}
+
+fn preview_source_for_editor(app: &App, editor: &EditorTab) -> Option<PathBuf> {
+    let path = editor.path.clone()?;
+    if !language::is_markdown(Some(&path)) {
+        return None;
+    }
+    app.preview
+        .locate(&app.tabs, &app.workspace, &path)
+        .map(|_| path)
 }
 
 fn deliver_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
@@ -2267,8 +2302,7 @@ fn deliver_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>)
         return;
     };
     if let Ok(app_b) = rc.try_borrow() {
-        if let Ok(ed) = editor.try_borrow() {
-            app_b.preview.submit(&ed, &app_b.worker);
+        if app_b.try_submit_preview_for(&editor).is_ok() {
             return;
         }
     }
@@ -3083,6 +3117,51 @@ mod tests {
     }
 
     #[gtk::test]
+    fn preview_requests_require_markdown_and_subscriber() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        let markdown = tmp_file("preview-gate.md", "# Hello\n");
+        let rust = tmp_file("preview-gate.rs", "fn main() {}\n");
+
+        editor.borrow_mut().path = Some(markdown.clone());
+        let weak = app.borrow().self_rc();
+        schedule_preview_for(&weak, editor.clone());
+        {
+            let app = app.borrow();
+            assert!(app.try_submit_preview_for(&editor).is_ok());
+            assert_eq!(app.preview.generation_value(&markdown), 0);
+        }
+
+        app.borrow_mut().open_preview(false);
+        assert!(app.borrow().preview.generation_value(&markdown) > 0);
+
+        // Attach a non-Markdown preview directly to exercise the gate
+        // even though the normal open-preview action rejects it.
+        {
+            let mut app = app.borrow_mut();
+            let app = &mut *app;
+            let entry = app
+                .preview
+                .create_tab(rust.clone(), &mut app.workspace, 13.0);
+            let uid = entry.uid;
+            app.tabs.insert(uid, entry.clone());
+            let leaf = app.workspace.focused_leaf.unwrap();
+            app.add_tab_to_leaf(leaf, entry);
+        }
+        editor.borrow_mut().path = Some(rust.clone());
+        let weak = app.borrow().self_rc();
+        schedule_preview_for(&weak, editor.clone());
+        {
+            let app = app.borrow();
+            assert!(app.try_submit_preview_for(&editor).is_ok());
+            assert_eq!(app.preview.generation_value(&rust), 0);
+        }
+        let _ = std::fs::remove_file(markdown);
+        let _ = std::fs::remove_file(rust);
+    }
+
+    #[gtk::test]
     fn loading_preview_refresh_submits_new_generation() {
         let app = test_app();
         app.borrow_mut().new_tab();
@@ -3109,12 +3188,12 @@ mod tests {
             };
             preview.borrow().loading.set(true);
         }
-        let before = app.borrow().preview.generation_value();
+        let before = app.borrow().preview.generation_value(&path);
         {
             let app = app.borrow();
             app.refresh_loading_preview(leaf);
         }
-        assert!(app.borrow().preview.generation_value() > before);
+        assert!(app.borrow().preview.generation_value(&path) > before);
         let _ = std::fs::remove_file(path);
     }
 

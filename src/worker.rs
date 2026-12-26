@@ -6,8 +6,9 @@
 //!
 //! Queue: `Mutex<VecDeque<Job>>` + `Condvar` (not `mpsc`), so a new
 //! job of a latest-wins kind (Find, Autofill, Preview) replaces any
-//! pending job of the same kind — only the latest survives
-//! (coalescing). Discrete actions (ReplaceAll, Load) are never
+//! pending job with the same destination — Find by pane, Preview by
+//! source path — so only the latest relevant snapshot survives.
+//! Discrete actions (ReplaceAll, Load) are never
 //! coalesced. Queue bookkeeping is the only shared mutable state;
 //! document data is never shared.
 //!
@@ -101,13 +102,13 @@ impl Job {
     }
 
     /// Latest-wins work is coalesced within its destination. Finds in
-    /// separate panes must both survive; Preview retains the existing
-    /// single latest-preview policy. Discrete actions are never coalesced.
+    /// separate panes and previews for separate sources must both
+    /// survive. Discrete actions are never coalesced.
     fn coalesces_with(&self, pending: &Job) -> bool {
         match (self, pending) {
             (Job::Find { leaf_id: a, .. }, Job::Find { leaf_id: b, .. }) => a == b,
             (Job::Autofill { tab_uid: a, .. }, Job::Autofill { tab_uid: b, .. }) => a == b,
-            (Job::Preview { .. }, Job::Preview { .. }) => true,
+            (Job::Preview { source_path: a, .. }, Job::Preview { source_path: b, .. }) => a == b,
             _ => false,
         }
     }
@@ -232,6 +233,19 @@ impl JobQueue {
             .unwrap()
             .iter()
             .map(|job| job.kind())
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn pending_preview_sources(&self) -> Vec<std::path::PathBuf> {
+        self.state
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|job| match job {
+                Job::Preview { source_path, .. } => Some(source_path.clone()),
+                _ => None,
+            })
             .collect()
     }
 }
@@ -509,6 +523,25 @@ mod tests {
         queue.submit(first);
         queue.submit(second);
         assert_eq!(queue.pending_kinds(), vec![JobKind::Find, JobKind::Find]);
+    }
+
+    #[test]
+    fn preview_jobs_coalesce_only_within_the_same_source() {
+        let queue = JobQueue::new();
+        let a = counter();
+        let b = counter();
+        let preview_job = |counter: &Arc<AtomicU64>, generation, source: &str| Job::Preview {
+            gen: Generation::new(counter.clone(), generation),
+            source_path: std::path::PathBuf::from(source),
+            text: Arc::from("# snapshot"),
+        };
+        queue.submit(preview_job(&a, 1, "/tmp/a.md"));
+        queue.submit(preview_job(&a, 2, "/tmp/a.md"));
+        queue.submit(preview_job(&b, 1, "/tmp/b.md"));
+        let sources = queue.pending_preview_sources();
+        assert_eq!(sources.len(), 2);
+        assert!(sources.contains(&std::path::PathBuf::from("/tmp/a.md")));
+        assert!(sources.contains(&std::path::PathBuf::from("/tmp/b.md")));
     }
 
     #[test]

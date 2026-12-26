@@ -13,23 +13,45 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub struct PreviewController {
-    generation: Arc<AtomicU64>,
+    /// Main-thread request state, keyed by source. Each counter is
+    /// shared with the worker so jobs for different sources remain
+    /// independent while stale results are still rejected.
+    sources: RefCell<BTreeMap<PathBuf, Arc<AtomicU64>>>,
 }
 
 impl PreviewController {
     pub fn new() -> Self {
         Self {
-            generation: Arc::new(AtomicU64::new(0)),
+            sources: RefCell::new(BTreeMap::new()),
         }
     }
 
-    pub fn invalidate(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+    fn generation_counter(&self, source_path: &Path) -> Arc<AtomicU64> {
+        self.sources
+            .borrow_mut()
+            .entry(source_path.to_path_buf())
+            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+            .clone()
+    }
+
+    fn next_generation(&self, source_path: &Path) -> (Arc<AtomicU64>, u64) {
+        let counter = self.generation_counter(source_path);
+        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        (counter, generation)
     }
 
     #[cfg(test)]
-    pub fn generation_value(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+    pub fn invalidate(&self, source_path: &Path) -> u64 {
+        self.next_generation(source_path).1
+    }
+
+    #[cfg(test)]
+    pub fn generation_value(&self, source_path: &Path) -> u64 {
+        self.sources
+            .borrow()
+            .get(source_path)
+            .map(|counter| counter.load(Ordering::SeqCst))
+            .unwrap_or(0)
     }
 
     /// Find an existing preview for a source without changing focus or tabs.
@@ -67,13 +89,13 @@ impl PreviewController {
         }
     }
 
-    /// Schedule a debounce callback with generation-based invalidation.
-    pub fn schedule<F>(&self, callback: F)
+    /// Schedule a debounce callback for one source. A newer request for
+    /// the same source invalidates the timer; other sources are unaffected.
+    pub fn schedule<F>(&self, source_path: PathBuf, callback: F)
     where
         F: FnOnce() + 'static,
     {
-        let counter = self.generation.clone();
-        let generation = self.invalidate();
+        let (counter, generation) = self.next_generation(&source_path);
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
             if counter.load(Ordering::SeqCst) == generation {
                 callback();
@@ -81,15 +103,19 @@ impl PreviewController {
         });
     }
 
-    /// Submit a parse job for the source's preview tabs. The worker
-    /// coalesces pending preview jobs, so only the latest snapshot survives.
+    /// Submit a parse job for the source's preview tabs. The app checks
+    /// that a preview subscriber exists; the worker coalesces only
+    /// pending jobs for this same source.
     pub fn submit(&self, editor: &crate::editor::EditorTab, worker: &Worker) {
         let Some(source_path) = editor.path.clone() else {
             return;
         };
-        let generation = self.invalidate();
+        if !crate::language::is_markdown(Some(&source_path)) {
+            return;
+        }
+        let (counter, generation) = self.next_generation(&source_path);
         worker.submit(Job::Preview {
-            gen: Generation::new(self.generation.clone(), generation),
+            gen: Generation::new(counter, generation),
             source_path,
             text: Arc::from(editor.document_text()),
         });
@@ -110,9 +136,12 @@ impl PreviewController {
         else {
             return false;
         };
-        if generation != self.generation.load(Ordering::SeqCst)
-            || result_source.as_path() != expected_source
-        {
+        let current_generation = self
+            .sources
+            .borrow()
+            .get(result_source.as_path())
+            .map(|counter| counter.load(Ordering::SeqCst));
+        if current_generation != Some(generation) || result_source.as_path() != expected_source {
             return false;
         }
         let mut applied = false;
@@ -135,6 +164,18 @@ mod tests {
     use crate::preview::RenderOp;
     use gtk4 as gtk;
     use gtk4::prelude::*;
+
+    #[test]
+    fn generations_are_independent_per_source() {
+        let controller = PreviewController::new();
+        let a = Path::new("/tmp/a.md");
+        let b = Path::new("/tmp/b.md");
+        let a_generation = controller.invalidate(a);
+        let b_generation = controller.invalidate(b);
+        controller.invalidate(a);
+        assert!(controller.generation_value(a) > a_generation);
+        assert_eq!(controller.generation_value(b), b_generation);
+    }
 
     #[gtk::test]
     fn locate_and_apply_are_source_scoped() {
@@ -168,7 +209,7 @@ mod tests {
             None
         );
 
-        let generation = controller.invalidate();
+        let generation = controller.invalidate(&source);
         let result = WorkerResult::Preview {
             generation,
             source_path: source.clone(),
@@ -186,6 +227,24 @@ mod tests {
         let end = preview.buffer.end_iter();
         assert_eq!(preview.buffer.text(&start, &end, false), "new");
         assert!(!preview.loading.get());
+
+        // Invalidating another source must not stale this result.
+        controller.invalidate(Path::new("/tmp/b.md"));
+        let independent = WorkerResult::Preview {
+            generation,
+            source_path: source.clone(),
+            ops: Vec::new(),
+        };
+        assert!(controller.apply(independent, &tabs, &source));
+
+        // A newer request for the same source does stale it.
+        controller.invalidate(&source);
+        let stale = WorkerResult::Preview {
+            generation,
+            source_path: source.clone(),
+            ops: Vec::new(),
+        };
+        assert!(!controller.apply(stale, &tabs, &source));
 
         let wrong_source = WorkerResult::Preview {
             generation,
