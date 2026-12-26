@@ -211,23 +211,31 @@ impl PreviewTab {
     fn install_link_handler(&self) {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
+        // GtkTextView has its own click gesture for selection. Claim the
+        // press during capture so that gesture cannot hide link activation
+        // from this handler; propagation still continues for normal selection.
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
         let view = self.view.downgrade();
+        let container = self.container.downgrade();
         let ranges = self.link_ranges.clone();
         gesture.connect_pressed(move |_, n_press, x, y| {
             if n_press != 1 {
                 return;
             }
-            let Some(view) = view.upgrade() else {
+            let (Some(view), Some(container)) = (view.upgrade(), container.upgrade()) else {
                 return;
             };
-            let Some(iter) = view.iter_at_location(x as i32, y as i32) else {
+            let Some(offset) = preview_offset_at_location(&view, &container, x, y) else {
                 return;
             };
-            if let Some(url) = link_at_offset(&ranges.borrow(), iter.offset()) {
-                open_preview_link(&view, &url);
+            if let Some(url) = link_at_offset(&ranges.borrow(), offset) {
+                open_preview_link(&url);
             }
         });
-        self.view.add_controller(gesture);
+        // Capture at the outer container: GtkTextView installs its own
+        // selection gesture, which can otherwise claim a press before a
+        // bubble-phase handler on the view itself.
+        self.container.add_controller(gesture);
     }
 
     /// Re-apply the editor zoom to the size-bearing tags (Ctrl+/−).
@@ -263,6 +271,26 @@ impl PreviewTab {
     }
 }
 
+/// Convert a click in the outer preview container to a text-buffer
+/// offset. GtkTextView's hit-testing uses text-area Y coordinates, so
+/// remove the top margin and add the current scroll offset.
+fn preview_offset_at_location(
+    view: &gtk::TextView,
+    container: &gtk::Overlay,
+    x: f64,
+    y: f64,
+) -> Option<i32> {
+    let point = gtk::graphene::Point::new(x as f32, y as f32);
+    let point = container.compute_point(view, &point)?;
+    let scroll_y = view
+        .vadjustment()
+        .map(|adjustment| adjustment.value())
+        .unwrap_or(0.0);
+    let y = point.y() as f64 - view.top_margin() as f64 + scroll_y;
+    view.iter_at_location(point.x() as i32, y as i32)
+        .map(|iter| iter.offset())
+}
+
 fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
     ranges
         .iter()
@@ -270,17 +298,13 @@ fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
         .map(|(_, _, url)| url.clone())
 }
 
-fn open_preview_link(view: &gtk::TextView, url: &str) {
-    let Some(window) = view
-        .root()
-        .and_then(|root| root.downcast::<gtk::Window>().ok())
-    else {
-        return;
-    };
+fn open_preview_link(url: &str) {
     let launcher = gtk::UriLauncher::new(url);
     let callback_url = url.to_string();
+    // The parent window is optional. Avoid depending on the view's root,
+    // which can be temporarily absent while tabs are being reparented.
     launcher.launch(
-        Some(&window),
+        None::<&gtk::Window>,
         None::<&gtk::gio::Cancellable>,
         move |result| {
             if let Err(error) = result {
@@ -1218,6 +1242,53 @@ mod tests {
         assert!(
             adjustment.value() > before,
             "vertical adjustment did not move"
+        );
+    }
+
+    #[gtk::test]
+    fn link_click_hit_testing_uses_preview_coordinates() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        render(&tab, "[Example](https://example.com)\n");
+        let window = gtk::Window::new();
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+
+        let controllers = tab.container.observe_controllers();
+        let gesture = (0..controllers.n_items()).find_map(|index| {
+            controllers
+                .item(index)
+                .and_then(|object| object.downcast::<gtk::GestureClick>().ok())
+        });
+        let gesture = gesture.expect("link click controller");
+        assert_eq!(gesture.propagation_phase(), gtk::PropagationPhase::Capture);
+
+        // iter_location already includes the left margin in its X
+        // coordinate; widget Y also needs the top margin. Convert that
+        // point to container coordinates just as the gesture does.
+        let iter = tab.buffer.iter_at_offset(2);
+        let location = tab.view.iter_location(&iter);
+        let point = gtk::graphene::Point::new(
+            (location.x() + location.width() / 2) as f32,
+            (location.y() + location.height() / 2) as f32 + tab.view.top_margin() as f32,
+        );
+        let point = tab
+            .view
+            .compute_point(&tab.container, &point)
+            .expect("link point in preview container");
+        let offset = preview_offset_at_location(
+            &tab.view,
+            &tab.container,
+            point.x() as f64,
+            point.y() as f64,
+        );
+        assert_eq!(offset, Some(2));
+        assert_eq!(
+            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
+            Some("https://example.com".to_string())
         );
     }
 }

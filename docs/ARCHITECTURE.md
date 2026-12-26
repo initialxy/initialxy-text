@@ -238,8 +238,10 @@ as real document text.
 The worker parses Markdown into `RenderOp` values. `preview_view::apply`
 performs all GTK buffer/tag work on the main thread and clears `loading`.
 `RenderOp::Link` retains each destination and rendered character range;
-a `GtkGestureClick` hit-tests those ranges and opens the URL asynchronously
-with `gtk::UriLauncher`. Visible preview find jobs are resubmitted after a
+an outer-container, capture-phase `GtkGestureClick` translates widget
+coordinates (including the text view's top margin and scroll offset),
+hit-tests those ranges, and opens the URL asynchronously with
+`gtk::UriLauncher`. Visible preview find jobs are resubmitted after a
 render replaces the buffer. While a new parse is pending, an existing
 rendered preview remains visible.
 
