@@ -23,14 +23,14 @@ worker thread; saves remain atomic temp-file + rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
-asynchronous initial preview rendering. 150 tests passing, zero compiler
+asynchronous initial preview rendering. 151 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 150 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 151 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —

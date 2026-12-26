@@ -94,7 +94,7 @@ testable without making `App` the owner of every widget operation.
 | `src/pane_view.rs` | GTK pane/stack/tab-bar view and structural reparenting safeguards. |
 | `src/palette.rs` | Reusable list palette, query/selection state, and command, Quick Open, go-to-line, and language providers. |
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
-| `src/features/preview.rs` | Preview lookup/creation, source-scoped result application, debounce scheduling, and parse-job submission. |
+| `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
 | `src/features/mod.rs` | Concrete feature module exports; no plug-in abstraction or registry. |
 | `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
@@ -121,8 +121,10 @@ width, preventing a stale table from locking a split open. The scrolled
 window allows a content minimum smaller than its child, and width
 calculations use the smallest non-zero ancestor allocation so an
 anchored table cannot inflate the outer preview. Code panels and rules
-use the same allocated-width and GTK coordinate conversions. No browser
-engine or second parser is involved.
+use the same allocated-width and GTK coordinate conversions. The preview
+controller owns one shared display CSS provider; each tab retains that
+provider without installing another display-wide stylesheet.
+No browser engine or second parser is involved.
 
 ## Input and command flow
 

@@ -4,6 +4,7 @@ use crate::preview_view::{self, PreviewTab};
 use crate::tab::{TabEntry, TabId, TabKind};
 use crate::worker::{Generation, Job, Worker, WorkerResult};
 use crate::workspace::{LeafId, Workspace};
+use gtk4 as gtk;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -17,13 +18,29 @@ pub struct PreviewController {
     /// shared with the worker so jobs for different sources remain
     /// independent while stale results are still rejected.
     sources: RefCell<BTreeMap<PathBuf, Arc<AtomicU64>>>,
+    /// One display-wide stylesheet provider shared by all preview tabs.
+    /// Initialized lazily so constructing the pure controller does not require GTK.
+    preview_css_provider: RefCell<Option<gtk::CssProvider>>,
 }
 
 impl PreviewController {
     pub fn new() -> Self {
         Self {
             sources: RefCell::new(BTreeMap::new()),
+            preview_css_provider: RefCell::new(None),
         }
+    }
+
+    fn shared_css_provider(&self) -> gtk::CssProvider {
+        if self.preview_css_provider.borrow().is_none() {
+            let provider = crate::preview_view::new_preview_css_provider();
+            *self.preview_css_provider.borrow_mut() = Some(provider);
+        }
+        self.preview_css_provider
+            .borrow()
+            .as_ref()
+            .expect("preview CSS provider initialized")
+            .clone()
     }
 
     fn generation_counter(&self, source_path: &Path) -> Arc<AtomicU64> {
@@ -81,7 +98,8 @@ impl PreviewController {
         workspace: &mut Workspace,
         body_size: f64,
     ) -> TabEntry {
-        let preview = PreviewTab::new(source_path, body_size);
+        let preview =
+            PreviewTab::new_with_css_provider(source_path, body_size, self.shared_css_provider());
         let uid = workspace.allocate_tab_id();
         TabEntry {
             kind: TabKind::Preview(Rc::new(RefCell::new(preview))),
@@ -175,6 +193,15 @@ mod tests {
         controller.invalidate(a);
         assert!(controller.generation_value(a) > a_generation);
         assert_eq!(controller.generation_value(b), b_generation);
+    }
+
+    #[gtk::test]
+    fn preview_css_provider_is_shared_lazily() {
+        let controller = PreviewController::new();
+        assert!(controller.preview_css_provider.borrow().is_none());
+        let first = controller.shared_css_provider();
+        let second = controller.shared_css_provider();
+        assert_eq!(first, second);
     }
 
     #[gtk::test]

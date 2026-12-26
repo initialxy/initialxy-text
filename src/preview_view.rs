@@ -57,6 +57,8 @@ pub struct PreviewTab {
     /// explicitly before each refresh so old cells cannot leak into the
     /// next document snapshot.
     pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
+    /// Shared preview stylesheet provider, retained for the tab's lifetime.
+    _preview_css_provider: gtk::CssProvider,
     /// Per-label provider keeps table padding proportional to the base size.
     table_css_provider: gtk::CssProvider,
     /// Rendered link text ranges and destinations, used for click
@@ -80,7 +82,19 @@ impl PreviewTab {
     /// `body_size` is the editor zoom (points); the preview body text
     /// uses exactly that size and the editor's style-scheme colors, so
     /// the two panes read as one document.
+    #[cfg(test)]
     pub fn new(source_path: PathBuf, body_size: f64) -> Self {
+        let provider = new_preview_css_provider();
+        Self::new_with_css_provider(source_path, body_size, provider)
+    }
+
+    /// Construct a preview with an already-installed shared CSS provider.
+    /// The controller retains the same provider for all of its previews.
+    pub(crate) fn new_with_css_provider(
+        source_path: PathBuf,
+        body_size: f64,
+        preview_css_provider: gtk::CssProvider,
+    ) -> Self {
         let buffer = gtk::TextBuffer::new(None);
         let find_tag = buffer
             .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
@@ -114,7 +128,6 @@ impl PreviewTab {
         // theme colors a TextView would otherwise use. The background
         // is painted by the backing drawing area below so code blocks
         // can get a boxed panel behind the text.
-        install_preview_css();
         let backing = gtk::DrawingArea::builder()
             .hexpand(true)
             .vexpand(true)
@@ -237,6 +250,7 @@ impl PreviewTab {
             find_tag,
             current_tag,
             source_path,
+            _preview_css_provider: preview_css_provider,
             loading: Cell::new(true),
             body_size: Cell::new(body_size),
             image_cache: RefCell::new(HashMap::new()),
@@ -505,7 +519,13 @@ fn hex_color(color: &gtk::gdk::RGBA) -> String {
 /// Paint the preview surface with the editor scheme's text
 /// background/foreground via a display CSS provider (gtk4-rs has no
 /// `override_*` helpers). Colors come from the scheme, never hardcoded.
-fn install_preview_css() {
+pub(crate) fn new_preview_css_provider() -> gtk::CssProvider {
+    let provider = gtk::CssProvider::new();
+    install_preview_css(&provider);
+    provider
+}
+
+fn install_preview_css(provider: &gtk::CssProvider) {
     let Some(scheme) = active_scheme() else {
         return;
     };
@@ -541,12 +561,11 @@ fn install_preview_css() {
 }
 "#,
     );
-    let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,
-            &provider,
+            provider,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
