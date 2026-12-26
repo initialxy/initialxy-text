@@ -7,6 +7,7 @@ use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::SystemTime;
 
 pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
@@ -21,6 +22,15 @@ pub struct PreviewTab {
     /// Decoded local images by path, keyed with their mtime so an
     /// unchanged image is never re-decoded on re-render.
     pub image_cache: RefCell<ImageCache>,
+    /// Contiguous (start, end) buffer offsets of fenced code blocks.
+    /// The backing drawing area paints a boxed panel behind each one;
+    /// a `GtkTextTag` background only covers the text runs, so it
+    /// cannot produce a real container.
+    pub codeblock_ranges: Rc<RefCell<Vec<(i32, i32)>>>,
+    /// Backing layer under the (transparent) view: paints the scheme
+    /// background plus the code-block boxes. Kept for redraws on
+    /// buffer/zoom changes; scroll redraws are wired in `new`.
+    pub backing: gtk::DrawingArea,
 }
 
 impl PreviewTab {
@@ -43,13 +53,35 @@ impl PreviewTab {
             .vexpand(true)
             .hexpand(true)
             .build();
+        let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
         view.add_css_class("preview-view");
-        // Match the editor: background/foreground from the active
-        // GtkSourceView style scheme (Adwaita / Adwaita-dark), not the
-        // plain GTK theme colors a TextView would otherwise use.
+        // Match the editor: foreground from the active GtkSourceView
+        // style scheme (Adwaita / Adwaita-dark), not the plain GTK
+        // theme colors a TextView would otherwise use. The background
+        // is painted by the backing drawing area below so code blocks
+        // can get a boxed panel behind the text.
         install_preview_css();
+        let backing = gtk::DrawingArea::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .can_target(false)
+            .build();
+        let draw_ranges = codeblock_ranges.clone();
+        let draw_view = view.clone();
+        backing.set_draw_func(move |_area, cr, width, height| {
+            draw_backing(cr, &draw_view, &draw_ranges, width, height);
+        });
+        // Redraw when the text moves under the boxes. Layout
+        // settling is handled by the idle-deferred redraw in
+        // `apply` (the first draw can run before the view has
+        // positioned its lines).
+        let redraw = backing.clone();
+        buffer.connect_changed(move |_| redraw.queue_draw());
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&backing));
+        overlay.add_overlay(&view);
         let scrolled = gtk::ScrolledWindow::builder()
-            .child(&view)
+            .child(&overlay)
             .vexpand(true)
             .hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -57,6 +89,11 @@ impl PreviewTab {
             .max_content_width(640)
             .build();
         scrolled.add_css_class("preview-scroll");
+        let adj = scrolled.vadjustment();
+        let redraw = backing.clone();
+        adj.connect_value_changed(move |_| redraw.queue_draw());
+        let redraw = backing.clone();
+        adj.connect_changed(move |_| redraw.queue_draw());
         Self {
             view,
             scrolled,
@@ -64,6 +101,8 @@ impl PreviewTab {
             source_path,
             loading: Cell::new(true),
             image_cache: RefCell::new(HashMap::new()),
+            codeblock_ranges,
+            backing,
         }
     }
 
@@ -75,6 +114,7 @@ impl PreviewTab {
                 tag.set_property("size", size_units(body_size, *factor));
             }
         }
+        self.backing.queue_draw();
     }
 
     pub fn title(&self) -> String {
@@ -147,7 +187,9 @@ fn install_preview_css() {
         return;
     };
     let fg = scheme_color(&scheme, "text", "foreground");
-    let mut css = format!(".preview-view {{ background: {}; }}", hex_color(&bg));
+    // The view itself stays transparent: the backing drawing area
+    // paints the scheme background (and the code-block boxes).
+    let mut css = ".preview-view { background: transparent; }".to_string();
     if let Some(fg) = &fg {
         css.push_str(&format!(".preview-view {{ color: {}; }}", hex_color(fg)));
     }
@@ -178,6 +220,81 @@ fn panel_background(scheme: &sourceview5::StyleScheme) -> Option<gtk::gdk::RGBA>
         mix(bg.blue(), fg.blue()),
         1.0,
     ))
+}
+
+/// Paint the backing layer: the scheme background over the whole
+/// area, plus a rounded panel behind each code block, spanning the
+/// view's text width. The view sits transparently on top, so the
+/// boxes read as containers behind the highlighted code. Called on
+/// every redraw; `line_yrange` already accounts for scrolling.
+fn draw_backing(
+    cr: &cairo::Context,
+    view: &gtk::TextView,
+    ranges: &Rc<RefCell<Vec<(i32, i32)>>>,
+    width: i32,
+    height: i32,
+) {
+    let Some(scheme) = active_scheme() else {
+        return;
+    };
+    let Some(bg) = scheme_color(&scheme, "text", "background") else {
+        return;
+    };
+    cr.set_source_rgba(bg.red() as f64, bg.green() as f64, bg.blue() as f64, 1.0);
+    cr.rectangle(0.0, 0.0, width as f64, height as f64);
+    let _ = cr.fill();
+    let Some(panel) = panel_background(&scheme) else {
+        return;
+    };
+    let left = view.left_margin() as f64;
+    let right = width as f64 - view.right_margin() as f64;
+    cr.set_source_rgba(
+        panel.red() as f64,
+        panel.green() as f64,
+        panel.blue() as f64,
+        1.0,
+    );
+    for &(start, end) in ranges.borrow().iter() {
+        if end <= start {
+            continue;
+        }
+        let buffer = view.buffer();
+        let start_iter = buffer.iter_at_offset(start);
+        // `end` usually points just past the block's trailing
+        // newline; the last code line is the character before it.
+        let last_iter = buffer.iter_at_offset(end - 1);
+        // `iter_location` reports text-area coordinates (excluding
+        // the view's margins); the backing paints in widget
+        // coordinates, so shift y by the top margin.
+        let first = view.iter_location(&start_iter);
+        let last = view.iter_location(&last_iter);
+        // 10px beyond the char boxes: the char boxes hug the
+        // glyphs, so this lands ~12px above the first glyph and
+        // below the last, matching the 12px horizontal inset.
+        let top = first.y() as f64 + view.top_margin() as f64 - 10.0;
+        let bottom = last.y() as f64 + last.height() as f64 + view.top_margin() as f64 + 10.0;
+        if bottom < 0.0 || top > height as f64 {
+            continue; // scrolled out of view
+        }
+        rounded_rect(cr, left, top, right - left, bottom - top, 6.0);
+        let _ = cr.fill();
+    }
+}
+
+/// Rounded-rectangle path (cairo-rs has no `round_rectangle`).
+fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let r = r.min(w / 2.0).min(h / 2.0);
+    cr.move_to(x + r, y);
+    cr.line_to(x + w - r, y);
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.line_to(x + w, y + h - r);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.line_to(x + r, y + h);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.line_to(x, y + r);
+    cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
+    cr.close_path();
 }
 
 // Tags carry weight/size/family/underline, plus foreground/background
@@ -247,47 +364,16 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
     };
     m.insert("code".into(), code);
     let code_size = pt(0.92);
-    let codeblock = match (&panel_hex, &code_fg) {
-        (Some(bg), Some(fg)) => mk(
-            "codeblock",
-            &[
-                ("family", &mono),
-                ("size", &code_size),
-                ("background", &bg.as_str()),
-                ("foreground", &fg.as_str()),
-                // Tag margins replace (not add to) the view's 36px
-                // margins, so 48 indents 12px past the body text.
-                ("left_margin", &48),
-                ("right_margin", &48),
-                ("pixels_above_lines", &8),
-                ("pixels_below_lines", &8),
-            ],
-        ),
-        (Some(bg), None) => mk(
-            "codeblock",
-            &[
-                ("family", &mono),
-                ("size", &code_size),
-                ("background", &bg.as_str()),
-                ("left_margin", &48),
-                ("right_margin", &48),
-                ("pixels_above_lines", &8),
-                ("pixels_below_lines", &8),
-            ],
-        ),
-        (None, Some(fg)) => mk(
-            "codeblock",
-            &[
-                ("family", &mono),
-                ("size", &code_size),
-                ("foreground", &fg.as_str()),
-                ("left_margin", &48),
-                ("right_margin", &48),
-                ("pixels_above_lines", &8),
-                ("pixels_below_lines", &8),
-            ],
-        ),
-        (None, None) => mk(
+    // Code blocks carry no background or foreground: the panel box is
+    // painted by the backing drawing area (a tag background only
+    // covers the text runs), and plain code text uses the view's
+    // default foreground so the `hl-*` token colors stand alone.
+    // Tag margins replace (not add to) the view's 36px margins, so
+    // 48 indents 12px past the body text; the box spans the view
+    // margins, leaving that inset as padding inside it.
+    m.insert(
+        "codeblock".into(),
+        mk(
             "codeblock",
             &[
                 ("family", &mono),
@@ -298,8 +384,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
                 ("pixels_below_lines", &8),
             ],
         ),
-    };
-    m.insert("codeblock".into(), codeblock);
+    );
     let link_hex = fg("def:link").map(|c| hex_color(&c));
     let link = match &link_hex {
         Some(hex) => mk(
@@ -329,12 +414,24 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
         None => mk("muted", &[]),
     };
     m.insert("muted".into(), muted);
-    for (name, style_id) in [
-        ("hl-keyword", "def:keyword"),
-        ("hl-string", "def:string"),
-        ("hl-comment", "def:comment"),
-        ("hl-number", "def:constant"),
-    ] {
+    // Keywords fall back through `def:statement` (the Adwaita
+    // schemes leave `def:keyword` unstyled, so the editor itself
+    // renders keywords with the statement color).
+    let entries: [(&str, &[&str]); 4] = [
+        (
+            "hl-keyword",
+            &["def:keyword", "def:statement", "def:function"],
+        ),
+        ("hl-string", &["def:string"]),
+        ("hl-comment", &["def:comment"]),
+        ("hl-number", &["def:constant", "def:number"]),
+    ];
+    for (name, style_ids) in entries {
+        let style_id = style_ids
+            .iter()
+            .find(|id| fg(id).is_some())
+            .copied()
+            .unwrap_or(style_ids[0]);
         let color = fg(style_id).map(|c| hex_color(&c));
         let bold = scheme
             .as_ref()
@@ -354,6 +451,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
 /// Apply parsed ops to the preview buffer (main thread only).
 pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     let buf = tab.buffer.clone();
+    tab.codeblock_ranges.borrow_mut().clear();
     buf.set_text("");
     let base_dir = tab
         .source_path
@@ -363,8 +461,20 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     for op in ops {
         match op {
             RenderOp::Text { text, tags } => {
+                let start = buf.end_iter().offset();
                 let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
                 buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
+                if tags.iter().any(|t| t == "codeblock") {
+                    let end = buf.end_iter().offset();
+                    let mut ranges = tab.codeblock_ranges.borrow_mut();
+                    if let Some(last) = ranges.last_mut() {
+                        if last.1 == start {
+                            last.1 = end;
+                            continue;
+                        }
+                    }
+                    ranges.push((start, end));
+                }
             }
             RenderOp::Image { url } => {
                 insert_image_or_placeholder(&buf, tab, &base_dir, url);
@@ -372,6 +482,11 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
             RenderOp::Rule => insert_rule(&buf, tab),
         }
     }
+    tab.backing.queue_draw();
+    // Layout may not be final yet at first paint; redraw once the
+    // main loop has laid the view out.
+    let backing = tab.backing.clone();
+    glib::idle_add_local_once(move || backing.queue_draw());
     tab.loading.set(false);
 }
 
@@ -475,9 +590,11 @@ mod tests {
         );
         let codeblock = table.lookup("codeblock").expect("codeblock tag");
         assert_eq!(codeblock.property::<i32>("left-margin"), 48);
+        // The panel is painted by the backing drawing area, not the
+        // tag: a tag background would only cover the text runs.
         assert!(
-            codeblock.is_background_set(),
-            "codeblock needs a panel background"
+            !codeblock.is_background_set(),
+            "codeblock background belongs to the backing painter"
         );
     }
     #[gtk::test]
@@ -537,6 +654,9 @@ mod tests {
     fn code_blocks_and_inline() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
+        // The block is tracked as one contiguous range for the
+        // backing panel painter.
+        assert_eq!(tab.codeblock_ranges.borrow().len(), 1);
         let t = rendered_text(&tab);
         assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
         assert!(t.contains("let"), "inline code missing: {t}");

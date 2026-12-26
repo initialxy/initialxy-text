@@ -143,6 +143,10 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     in_code_block = false;
                     let code = std::mem::take(&mut code_buf);
                     ops.extend(highlight_code(&code_lang, &code));
+                    // One newline: the code text already ends with
+                    // its own trailing newline, so this yields a
+                    // single blank line below the box, matching the
+                    // single blank line above it.
                     push_text!("\n", vec!["body".into()]);
                 }
                 TagEnd::List(_) => {

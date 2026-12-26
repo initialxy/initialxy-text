@@ -425,6 +425,7 @@ dependencies = [
 name = "initialxy-text"
 version = "0.1.0"
 dependencies = [
+ "cairo-rs",
  "dirs",
  "futures-channel",
  "futures-util",
