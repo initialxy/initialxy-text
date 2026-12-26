@@ -97,18 +97,18 @@ lang_keywords.rs generated: pure keyword sets for Markdown code blocks
 For module ownership, data/control flow, worker routing, and concurrency
 invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## 3. Look and feel — system GTK theme only
+## 3. Look and feel — system GTK chrome, built-in editor schemes
 
-The app complies with the system-level GTK theme as much as possible,
-like gedit. The app supplies layout and typography only; colors,
-borders, radii, shadows, and light/dark appearance come from the
-user's GTK theme. There is no app-level theming.
+GTK chrome follows the system-level GTK theme, like gedit. Editor and
+preview syntax colors use GtkSourceView's built-in Adwaita/Adwaita-dark
+scheme selected by the system dark preference. The app supplies layout
+and typography; there is no app-level theme or light/dark toggle.
 
-- **No custom colors.** No hard-coded hex or `rgba()` values in Rust
-  code or CSS. No `Theme` struct, no TOML theme sections, no
-  generated GtkSourceView style schemes. When a color is unavoidable,
-  use a GTK theme variable (`@borders`, `@accent_color`,
-  `@warning_color`, `@popover_bg_color`, …), never a literal.
+- **No app-defined palette or generated schemes.** No `Theme` struct,
+  TOML theme sections, or generated GtkSourceView style schemes. GTK
+  chrome uses theme variables; editor and preview syntax colors are read
+  from the active built-in scheme. The older find-match/find-current tag
+  colors remain a targeted cleanup item, not an app theme setting.
 - **No app-level light/dark toggle.** The app has no separate theme
   switch or dark-mode setting. GTK follows the system theme
   automatically; changing the system theme changes the app. Syntax
@@ -117,8 +117,9 @@ user's GTK theme. There is no app-level theming.
   preference when editor settings are applied.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
-  with their system appearance. Custom CSS sets layout, spacing,
-  and font size/weight only.
+  with their system appearance. Application CSS sets layout, spacing,
+  and typography; preview CSS only applies transparency and colors read
+  from the active scheme.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
   matching). Monospace with a configurable base size (the GTK font
@@ -431,9 +432,9 @@ advanced. `$1` expansion is our own code either way.
   Editing) (§5).
 - **Design defaults**: tab overflow scrolls horizontally; preview
   H2 weight 700; no "find in selection" scope.
-- **System theme supersedes app theming**: no TOML themes, no
-  generated schemes, no light/dark toggle; follow the system GTK
-  theme like gedit (§3).
+- **System theme supersedes app theming**: no TOML themes, generated
+  schemes, or light/dark toggle; GTK chrome follows the system theme and
+  editor syntax uses built-in Adwaita/Adwaita-dark (§3).
 - **Snappy is an additional goal**: the main thread must never
   block on secondary work; offload with a single `std::thread`
   worker only — lightweight goal unchanged.

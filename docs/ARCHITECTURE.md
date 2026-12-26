@@ -188,7 +188,7 @@ the worker.
 | `Find` | `Arc<str>`, `Search`, `LeafId`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find within a leaf; result is routed to that leaf/tab and checked before highlighting. |
 | `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
-| `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview; result is applied only to matching source previews with the current generation. |
+| `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview for the same source; result is applied only to matching source previews with the current generation. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error | Discrete job with no generation; result is routed to the requested tab. |
 
 `WorkerTarget` makes the destination explicit for every result: leaf and tab
@@ -198,8 +198,9 @@ first-claim callback.
 
 Coalescing is intentionally **by job kind and destination**. A newly submitted
 Find replaces only a pending Find for the same leaf; Finds in adjacent panes
-survive together. Autofill is scoped by tab, while Preview retains the existing
-single latest-preview policy. A running job cannot be cancelled. ReplaceAll and
+survive together. Autofill is scoped by tab, while Preview coalesces only
+with another Preview for the same source path; previews for different
+sources survive together. A running job cannot be cancelled. ReplaceAll and
 Load are never coalesced. Staleness is therefore enforced with generations and
 revisions in addition to queue bookkeeping.
 
@@ -332,7 +333,8 @@ The following rules are architectural constraints, not optional cleanup:
   thread.
 - **Use display-line and allocated geometry.** Code panels and rules use
   GTK display-line locations and buffer/window/widget coordinate conversion;
-  during reparenting, decorations use the smaller text-view/parent allocation.
+  during reparenting, decorations and table sizing use the smallest non-zero
+  ancestor allocation so stale child widths cannot inflate the outer preview.
   Scroll restoration remains generation-checked and bounded.
 
 ## Testing and validation
@@ -343,7 +345,8 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage.
+coverage. The current release suite has **151 tests**, including narrow/wide
+preview allocation, light/dark rendering, and shared CSS provider coverage.
 
 Use the repository checks before changing architecture:
 

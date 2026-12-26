@@ -23,8 +23,9 @@ worker thread; saves remain atomic temp-file + rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
-asynchronous initial preview rendering. 151 tests passing, zero compiler
-warnings. Fix history is in `git log`.
+asynchronous initial preview rendering, a typed Markdown document model,
+stable scroll anchors, and source-scoped preview scheduling. 151 tests
+passing, zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
@@ -61,36 +62,43 @@ language specs; `Composition` owns the one application window without a
 process-global app pointer. `src/app.rs` coordinates window, files, quit,
 and high-level actions through `App` behind `Rc<RefCell<App>>`.
 
+- `appearance.rs`: shared system dark-preference selection of the built-in
+  Adwaita/Adwaita-dark GtkSourceView scheme.
 - `commands.rs`: typed actions, metadata, hotkey/palette dispatch.
 - `workspace.rs`: pure pane/tree/tab identity; `tab.rs`: GTK-backed entries.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
 - `palette.rs`: reusable list-palette component and item providers.
 - `features/`: concrete Find, Preview, and Autofill controllers; no plugin
-  trait or feature registry. Preview owns initial loading/retry state.
+  trait or feature registry. Preview owns source-scoped request state and a
+  lazily shared CSS provider; the app coordinates tab loading/retry state.
 - `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration and
   document revisions for stale ReplaceAll rejection.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
 - `files.rs`: bounded directory listing and atomic file I/O boundary.
 - `find.rs`: pure regex/search options and `$n` expansion.
-- `preview.rs`: pure Markdown parsing; `preview_view.rs`: GTK preview
-  rendering, initial loading state, tags, and cached image decode.
+- `document.rs`: pure typed Markdown blocks/inlines, stable IDs, and
+  character source ranges.
+- `preview.rs`: pure Markdown parsing into `Document`/`RenderBatch` and
+  language-aware tokenization; `preview_view.rs`: GTK rendering, native
+  decorations/tables/images, loading state, and scroll anchors.
 - `language.rs`: curated language/comment metadata and Markdown aliases;
   `lang_specs.rs` and `lang_keywords.rs` are generated from
   `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
-- `config.rs`: TOML editor settings only (no themes — the app follows the
-  system GTK theme per `docs/REQUIREMENTS.md` §3).
+- `config.rs`: TOML editor settings only (no themes — GTK chrome follows the
+  system theme and syntax uses the built-in scheme per
+  `docs/REQUIREMENTS.md` §3).
 
 ### Worker design
 
 One worker thread fed by a `Mutex<VecDeque<Job>>` + `Condvar`
-queue (not `mpsc`): submitting a latest-wins job (Find, Autofill,
-Preview) replaces any pending job of the same kind — only the
-latest survives. Discrete actions (ReplaceAll, Load) are never
-coalesced. ReplaceAll jobs also carry a document-revision generation:
-buffer edits invalidate pending work, and stale results are rejected
-on apply. Jobs take immutable `Arc<str>` snapshots plus owned
-`Send` data (pattern, path); GTK objects are never touched
+queue (not `mpsc`): Find and Autofill are latest-wins within their
+destination; Preview jobs coalesce only for the same source path, so
+independent Markdown sources retain pending work. Discrete actions
+(ReplaceAll, Load) are never coalesced. ReplaceAll jobs also carry a
+document-revision generation: buffer edits invalidate pending work, and stale
+results are rejected on apply. Jobs take immutable `Arc<str>` snapshots plus
+owned `Send` data (pattern, path); GTK objects are never touched
 off-thread. Results are plain `Send` values sent through a futures channel
 to an application-owned `MainContext::spawn_local` receiver; `WorkerTarget`
 routes by tab/source identity before controller application.
@@ -141,10 +149,10 @@ cached by path + mtime.
   self-contained; PHP identifier ranges simplified). TypeScript
   highlights as `js` — GtkSourceView 5 dropped cross-language
   define-regex refs.
-- **No app-level theming.** Colors come from the system GTK theme;
-  syntax highlighting uses GtkSourceView's built-in `Adwaita` /
-  `Adwaita-dark` scheme by dark preference (`App::system_scheme`).
-  App CSS is layout/typography only (GTK theme variables if a color
+- **No app-level theming.** GTK chrome colors come from the system GTK
+  theme; syntax highlighting uses GtkSourceView's built-in `Adwaita` /
+  `Adwaita-dark` scheme by dark preference (`appearance::system_scheme`).
+  App chrome CSS is layout/typography only (GTK theme variables if a color
   is unavoidable); no generated schemes, no TOML themes.
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
   Do not hand-roll dialog windows. Button labels carry Alt
@@ -154,8 +162,8 @@ cached by path + mtime.
   one document snapshot, or one selection; if a path scans more
   than that, redesign it (one level, selection-only, incremental)
   rather than offloading a long job. Secondary work goes to the
-  single worker thread (Mutex queue, coalesced by job kind) as
-  immutable `Arc<str>` snapshots; stale results are discarded by
+  single worker thread (Mutex queue, coalesced by job kind and destination)
+  as immutable `Arc<str>` snapshots; stale results are discarded by
   generation or document-revision counters, never applied.
 - **Ghost suggestions** insert real text with a tag and move the
   cursor back; `dismiss_ghost` deletes the range. Keep the

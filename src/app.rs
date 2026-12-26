@@ -1146,8 +1146,8 @@ paned:hover {{ background: @accent_color; }}
     }
 
     /// Submit a parse job for the editor's preview tabs (one job per
-    /// source path; coalescing keeps only the latest). Results are
-    /// applied in `apply_worker_result`.
+    /// source path; coalescing keeps only the latest job for that path).
+    /// Results are applied in `apply_worker_result`.
     fn submit_preview_for(&self, editor: &Rc<RefCell<EditorTab>>) {
         if self.try_submit_preview_for(editor).is_err() {
             deliver_preview_for(&self.self_rc(), editor.clone());

@@ -4,8 +4,9 @@
 
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP, no
-status bar. Follows the system GTK theme (no built-in themes, no
-light/dark toggle).
+status bar. GTK chrome follows the system theme; editor syntax uses the
+built-in Adwaita/Adwaita-dark scheme selected by the system dark
+preference (no app theme toggle).
 
 See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full spec,
 look-and-feel contract, and hotkey table;
@@ -23,7 +24,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 126):
+Tests (headless, 151):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -50,8 +51,10 @@ immediately.
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
 
 Markdown preview parsing, including the initial render, runs on the worker.
-A newly opened preview has a loading state and refreshes if activation
-finds it still pending.
+The native preview uses typed document rendering, continuous code panels
+and rules, native tables/images, source-scoped refreshes, and stable scroll
+anchors. A newly opened preview has a loading state and refreshes if
+activation finds it still pending.
 
 Syntax highlighting for a curated set of common programming, web,
 systems, scientific, and configuration languages. The editor and
@@ -60,7 +63,10 @@ Markdown fenced-code preview share the language registry in
 80-file bundle (67 visible specs plus shared dependencies) is
 in `data/language-specs/` (Arch's `gtksourceview5` ships none). At
 startup the specs are synchronized to the disk cache; GtkSourceView
-loads each language on first use.
+loads each language on first use. Editor highlighting uses GtkSourceView;
+preview tokenization is a lightweight language-aware subset, not a claim of
+full GtkSourceView parity.
+
 Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
 accepts, `Esc` dismisses. Long lines wrap by default (configurable,
 `Alt+Z` toggle); the command palette also offers set-language,

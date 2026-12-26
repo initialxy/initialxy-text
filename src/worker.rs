@@ -5,9 +5,9 @@
 //! GTK objects are never touched off-thread.
 //!
 //! Queue: `Mutex<VecDeque<Job>>` + `Condvar` (not `mpsc`), so a new
-//! job of a latest-wins kind (Find, Autofill, Preview) replaces any
-//! pending job with the same destination — Find by pane, Preview by
-//! source path — so only the latest relevant snapshot survives.
+//! job of a latest-wins kind replaces a pending job with the same
+//! destination — Find by pane, Autofill by tab, Preview by source path —
+//! so only the latest relevant snapshot survives.
 //! Discrete actions (ReplaceAll, Load) are never
 //! coalesced. Queue bookkeeping is the only shared mutable state;
 //! document data is never shared.
@@ -209,8 +209,9 @@ impl JobQueue {
 
     pub fn submit(&self, job: Job) {
         let mut queue = self.state.lock().unwrap();
-        // Coalesce latest-wins kinds: drop any pending job of the
-        // same kind — only the latest submission is ever run.
+        // Coalesce by kind and destination: Find by leaf, Autofill by
+        // tab, and Preview by source path. Independent destinations
+        // retain their pending jobs.
         queue.retain(|pending| !job.coalesces_with(pending));
         queue.push_back(job);
         self.available.notify_one();
