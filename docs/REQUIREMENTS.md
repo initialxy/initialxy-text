@@ -110,14 +110,16 @@ and typography; there is no app-level theme or light/dark toggle.
   `preview_style.rs` only centralizes derivation of preview surface and
   syntax colors from the active built-in scheme for CSS, tags, and painting.
   GTK chrome uses theme variables; editor and preview syntax colors are read
-  from that scheme. The older find-match/find-current tag colors remain a
-  targeted cleanup item, not an app theme setting.
+  from that scheme. The shared `find_tags.rs` constructor preserves the
+  existing find-match/find-current colors; changing those colors is a
+  separate behavioral decision, not an app theme setting.
 - **No app-level light/dark toggle.** The app has no separate theme
   switch or dark-mode setting. GTK follows the system theme
   automatically; changing the system theme changes the app. Syntax
   highlighting uses GtkSourceView's built-in `Adwaita` /
   `Adwaita-dark` scheme according to GTK's current color-scheme
-  preference when editor settings are applied.
+  preference when editor settings are applied and when preview colors are
+  resolved.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
   with their system appearance. Application CSS sets layout, spacing,
@@ -135,9 +137,9 @@ and typography; there is no app-level theme or light/dark toggle.
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
   code blocks at 0.92×, and table text uses the base size. Tables
   use native `GtkGrid` cells with wrapping, theme borders, header
-  styling, and padding proportional to the base size. Code panels and
-  horizontal rules reserve symmetric layout spacing through a zoom-aware
-  `rule` tag and are painted by a native backing layer using the active
+  styling, and padding proportional to the base size. Horizontal rules
+  reserve symmetric layout spacing through a zoom-aware `rule` tag. Code
+  panels and rules are painted by a native backing layer using the active
   GtkSourceView scheme; their geometry follows display lines, scrolling,
   zoom, and the allocated pane width. Wrapped table cells and
   the scrolled window's content minimum keep narrow panes from being
@@ -222,10 +224,11 @@ applies immediately to all open editors.
 
 ## 6. Syntax highlighting & auto-fill
 
-The editor exposes a curated set of 67 primary languages, plus
-TypeScript as an alias of JavaScript (68 user-facing entries). The
-authoritative list and all extension aliases, special filenames, shebangs,
-and Markdown fence aliases are in `LANGS` in `src/language.rs`. It covers common programming, web, systems,
+The editor exposes 68 language entries with 67 unique GtkSourceView
+language IDs; TypeScript shares JavaScript's `js` highlighter. Plain Text
+is an additional picker choice. The authoritative list and all extension
+aliases, special filenames, shebangs, and Markdown fence aliases are in
+`LANGS` in `src/language.rs`. It covers common programming, web, systems,
 scientific, and configuration languages, including Python, JavaScript,
 TypeScript, Java, C, C++, C#, Go, Rust, Shell, SQL, HTML, CSS, JSON,
 YAML, TOML, Ruby, PHP, Swift, Kotlin, Lua, R, and many others.
