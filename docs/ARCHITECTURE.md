@@ -76,7 +76,7 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays, leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, and local-image cache. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, local-image cache, decoration ranges, and derived block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -99,21 +99,26 @@ testable without making `App` the owner of every widget operation.
 | `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
-| `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values and lightweight fenced-code highlighting; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code line spacing, links, native table grids with proportional padding, image placeholders, and image caching. |
+| `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
+| `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
-| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, and shared Markdown fence aliases. |
+| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, shared Markdown fence aliases, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings only, including the optional base `font_size`; no theme state. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
+`RenderBatch` retains the flat `RenderOp` stream and the operation range
+for each typed block. The main thread applies those operations in block
+order, recording buffer start/end offsets for stable scroll anchors.
 Tables remain structured in `RenderOp::Table` until the main thread
 creates a native `GtkGrid` at a `GtkTextChildAnchor`. Cell labels wrap
 and follow preview zoom; the grids scroll with the text view and are
 detached before every refresh. Reparenting clears the old grid minimum
 and uses a generation-checked short timeout to apply the new viewport
-width, preventing a stale table from locking a split open. No browser
-engine or second parser is involved.
+width, preventing a stale table from locking a split open. Code panels
+and rules use the same allocated-width and GTK coordinate conversions.
+No browser engine or second parser is involved.
 
 ## Input and command flow
 
@@ -177,7 +182,7 @@ the worker.
 | `Find` | `Arc<str>`, `Search`, `LeafId`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find within a leaf; result is routed to that leaf/tab and checked before highlighting. |
 | `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
-| `Preview` | `Arc<str>`, source path, generation | `preview::parse` returns `Vec<RenderOp>` | Latest-wins Preview; result is applied only to matching source previews with the current generation. |
+| `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview; result is applied only to matching source previews with the current generation. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error | Discrete job with no generation; result is routed to the requested tab. |
 
 `WorkerTarget` makes the destination explicit for every result: leaf and tab
@@ -240,8 +245,15 @@ and then submits an immutable `EditorTab::document_text()` snapshot. The
 snapshot excludes an unaccepted ghost suffix, so suggestions are not rendered
 as real document text.
 
-The worker parses Markdown into `RenderOp` values. `preview_view::apply`
-performs all GTK buffer/tag work on the main thread and clears `loading`.
+The worker parses Markdown into a pure typed `Document`, then converts it
+to a `RenderBatch` containing flat `RenderOp` values and per-block operation
+ranges. `preview_view::apply` performs all GTK buffer/tag work on the main
+thread, records derived block buffer offsets, and clears `loading`. Preview
+requests and worker coalescing are scoped by source path. Scroll restoration
+uses the visible block ID and intra-block character offset, with the old
+offset fallback when no anchor survives; deferred restoration is invalidated
+by newer renders or native user scrolling.
+
 `RenderOp::Link` retains each destination and rendered character range;
 an outer-container, capture-phase `GtkGestureClick` translates widget
 coordinates (including the text view's top margin and scroll offset),
@@ -312,6 +324,10 @@ The following rules are architectural constraints, not optional cleanup:
 - **Keep rendering and dialogs native/main-thread.** Image texture creation,
   GTK text-buffer application, and `gtk::AlertDialog` remain on the main
   thread.
+- **Use display-line and allocated geometry.** Code panels and rules use
+  GTK display-line locations and buffer/window/widget coordinate conversion;
+  during reparenting, decorations use the smaller text-view/parent allocation.
+  Scroll restoration remains generation-checked and bounded.
 
 ## Testing and validation
 

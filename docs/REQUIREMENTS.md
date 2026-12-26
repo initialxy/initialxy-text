@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 126 tests passing; pre-commit
+and initial previews use a loading state. 148 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -57,7 +57,7 @@ Non-goals (explicitly out of scope):
 | Language | **Rust** (stable, 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and synchronized to the disk cache at startup; languages load on first use (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
-| Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** + **`GtkGrid`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags and native table grids. No browser engine, no web process — preview costs almost no memory (§7). |
+| Markdown preview | **`pulldown-cmark`** → typed **`Document`/`RenderBatch`** → native **`GtkTextView`** + **`GtkGrid`** + decoration painter | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into typed blocks, text-buffer tags, native table grids, and native code/rule decorations. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §4. |
 | Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
@@ -86,8 +86,9 @@ text.rs        pure offsets, suggestions, line edits, JSON formatting
 files.rs       bounded directory listing and atomic file I/O
 find.rs        find/replace regex scanning, $n expansion, search options
 language.rs    extension/shebang → GtkSourceView language id
-preview.rs     pure pulldown-cmark events → typed render operations
-preview_view.rs native GtkTextBuffer preview rendering, table grids, and image cache
+document.rs    pure typed Markdown blocks, inlines, IDs, and source ranges
+preview.rs     pure pulldown-cmark events → Document and RenderBatch
+preview_view.rs native GtkTextBuffer rendering, decorations, tables, images, and scroll anchors
 worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 lang_keywords.rs generated: pure keyword sets for Markdown code blocks
@@ -130,7 +131,10 @@ user's GTK theme. There is no app-level theming.
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
   code blocks at 0.92×, and table text uses the base size. Tables
   use native `GtkGrid` cells with wrapping, theme borders, header
-  styling, and padding proportional to the base size.
+  styling, and padding proportional to the base size. Code panels and
+  horizontal rules are painted by a native backing layer using the
+  active GtkSourceView scheme; their geometry follows display lines,
+  scrolling, zoom, and the allocated pane width.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and
   controls. Layout only: tab bar min-height 36 px, 4 px base
   spacing unit, palette rows 13 px, find bar top-right. The dirty
@@ -239,7 +243,12 @@ Markdown fenced code blocks use the same language registry and aliases.
 `build.rs` generates `src/lang_keywords.rs` from keyword/reserved-word
 contexts in the retained specs (including shared keyword dependencies),
 so the pure worker-thread preview scanner can highlight the supported
-languages without touching GTK objects off the main thread.
+languages without touching GTK objects off the main thread. The scanner
+consumes curated lexical metadata for comments, strings, keywords, and
+numbers; it includes focused coverage for C/C++, SQL, Python, Rust,
+JavaScript/TypeScript, Go, Java, Lua, Haskell, and Unicode cases. It is
+intentionally a lightweight subset, not a claim of full GtkSourceView
+parity.
 
 Auto-fill — word-based only, no language knowledge, VS Code-style
 inline ghost suggestion. The word-frequency scan runs on the
@@ -277,11 +286,18 @@ on the main thread.
   Source and preview stay in sync: initial parsing and live re-render
   run on the worker, with a 300 ms debounce while typing (also on save).
   A new preview starts empty/loading and is refreshed on activation or
-  focus if a superseding job leaves it pending.
+  focus if a superseding job leaves it pending. Refreshes and worker
+  coalescing are scoped by source path, so editing one Markdown source
+  does not cancel another source's preview. Scroll restoration preserves
+  the visible typed block and intra-block offset across refreshes,
+  including edits inserted above the viewport; newer user scrolling wins.
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
-  emits events that we translate into a `GtkTextBuffer` with text
-  tags. Tags carry weight/size/family/line spacing; colors come from the
-  system theme (§3). This is a styled, proportional-font rendering
+  produces a pure typed `Document`; the worker converts it to a
+  `RenderBatch` of flat operations plus per-block ranges. The main thread
+  translates those operations into a `GtkTextBuffer` with text tags and
+  native table/image children. Tags carry weight/size/family/line spacing;
+  colors come from the system theme and built-in GtkSourceView schemes
+  (§3). This is a styled, proportional-font rendering
   (like VS Code's preview), **not** a monospace text dump:
   scaled/bold headings, bold/italic/strikethrough,
   indented/bulleted/numbered/task lists, blockquote indent,

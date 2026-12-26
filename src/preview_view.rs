@@ -1,5 +1,6 @@
-//! Native Markdown preview: pulldown-cmark events -> GtkTextBuffer with tags.
-//! No WebKit. Proportional prose, monospace code, and native table grids.
+//! Native Markdown preview: typed Markdown -> GtkTextBuffer with tags.
+//! No WebKit. Proportional prose, monospace code, native decorations, and
+//! native table grids.
 
 use crate::document::BlockId;
 use crate::preview::{RenderBatch, RenderOp};
@@ -1067,7 +1068,7 @@ fn schedule_scroll_restore(state: ScrollRestore) {
     });
 }
 
-/// Apply parsed ops to the preview buffer (main thread only).
+/// Apply a typed render batch to the preview buffer (main thread only).
 pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     let had_content = tab.buffer.char_count() > 0;
     let scroll = capture_scroll(tab);

@@ -9,8 +9,9 @@ use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 /// One unit of rendered output: a text run with its tag names, or an
-/// image to embed. Produced by `parse` on the worker thread, applied
-/// to the GtkTextBuffer on the main thread by `preview_view::apply`.
+/// image to embed. `render_batch` produces these on the worker thread;
+/// `preview_view::apply` applies them to the GtkTextBuffer on the main
+/// thread. `parse` retains the flat compatibility stream.
 #[derive(Debug, PartialEq)]
 pub enum RenderOp {
     Text {
@@ -31,8 +32,8 @@ pub enum RenderOp {
     Table {
         rows: Vec<Vec<String>>,
     },
-    /// A horizontal rule, rendered as a full-width separator widget
-    /// (a fixed run of dashes never reaches the column edge).
+    /// A horizontal rule, painted full-width by the native backing
+    /// decoration layer rather than a fixed run of dashes.
     Rule,
 }
 
