@@ -2,6 +2,7 @@ mod app;
 mod commands;
 mod config;
 mod editor;
+mod features;
 mod files;
 mod find;
 mod lang_specs;
@@ -17,10 +18,6 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::RefCell;
 use std::rc::Rc;
-
-thread_local! {
-    static EDITOR_APP: RefCell<Option<Rc<RefCell<app::App>>>> = const { RefCell::new(None) };
-}
 
 /// Extract bundled GtkSourceView language specs to the cache dir and
 /// point the default LanguageManager at them. Arch's gtksourceview5
@@ -56,22 +53,31 @@ fn install_language_specs_once() {
     // so startup parses only the languages actually used.
 }
 
-fn ensure_window(app: &gtk::Application) -> Rc<RefCell<app::App>> {
-    if let Some(existing) = EDITOR_APP.with(|w| w.borrow().clone()) {
-        return existing;
+/// Explicit application composition root. GTK callbacks share this value;
+/// there is no process-global app or feature registry.
+#[derive(Clone, Default)]
+struct Composition {
+    editor_app: Rc<RefCell<Option<Rc<RefCell<app::App>>>>>,
+}
+
+impl Composition {
+    fn ensure_window(&self, app: &gtk::Application) -> Rc<RefCell<app::App>> {
+        let existing = self.editor_app.borrow().clone();
+        if let Some(existing) = existing {
+            return existing;
+        }
+        let window = gtk::Window::builder()
+            .application(app)
+            .title("initialxy-text")
+            .default_width(960)
+            .default_height(640)
+            .build();
+        let editor_app = app::App::new(window);
+        editor_app.borrow_mut().wire_ui();
+        *self.editor_app.borrow_mut() = Some(editor_app.clone());
+        editor_app.borrow().window.present();
+        editor_app
     }
-    let window = gtk::Window::builder()
-        .application(app)
-        .title("initialxy-text")
-        .default_width(960)
-        .default_height(640)
-        .build();
-    let editor_app = app::App::new(window);
-    app::set_self(&editor_app);
-    editor_app.borrow_mut().wire_ui();
-    EDITOR_APP.with(|w| *w.borrow_mut() = Some(editor_app.clone()));
-    editor_app.borrow().window.present();
-    editor_app
 }
 
 fn main() {
@@ -79,12 +85,15 @@ fn main() {
         .application_id("org.initialxy.Text")
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_activate(|app| {
-        let editor_app = ensure_window(app);
+    let composition = Composition::default();
+    let activate_composition = composition.clone();
+    app.connect_activate(move |app| {
+        let editor_app = activate_composition.ensure_window(app);
         editor_app.borrow_mut().new_tab();
     });
+    let open_composition = composition.clone();
     app.connect_open(move |app, files, _hint| {
-        let editor_app = ensure_window(app);
+        let editor_app = open_composition.ensure_window(app);
         for file in files {
             if let Some(path) = file.path() {
                 if path.is_file() {

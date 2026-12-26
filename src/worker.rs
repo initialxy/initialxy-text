@@ -22,7 +22,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
+use crate::find::Search;
 use crate::tab::TabId;
+use futures_channel::mpsc::UnboundedSender;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
@@ -47,15 +49,6 @@ impl Generation {
     pub fn is_current(&self) -> bool {
         self.value == self.counter.load(Ordering::SeqCst)
     }
-}
-
-/// Find/replace search parameters shared by Find and ReplaceAll.
-#[derive(Clone, Debug)]
-pub struct Search {
-    pub pattern: String,
-    pub use_regex: bool,
-    pub case: bool,
-    pub word: bool,
 }
 
 pub enum Job {
@@ -211,10 +204,10 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn() -> Self {
+    pub fn spawn(sender: UnboundedSender<WorkerResult>) -> Self {
         let queue = Arc::new(JobQueue::new());
         let queue_for_thread = queue.clone();
-        let handle = std::thread::spawn(move || worker_loop(queue_for_thread));
+        let handle = std::thread::spawn(move || worker_loop(queue_for_thread, sender));
         Self {
             queue,
             _handle: handle,
@@ -226,7 +219,7 @@ impl Worker {
     }
 }
 
-fn worker_loop(queue: Arc<JobQueue>) {
+fn worker_loop(queue: Arc<JobQueue>, sender: UnboundedSender<WorkerResult>) {
     loop {
         let job = queue.take();
         // Stale by the time it was dequeued: discard without computing.
@@ -234,9 +227,9 @@ fn worker_loop(queue: Arc<JobQueue>) {
             continue;
         }
         let result = run_job(job);
-        glib::MainContext::default().invoke(move || {
-            crate::app::deliver_worker_result(result);
-        });
+        // The application owns the receiving main-context task. The worker
+        // only sends plain data and never captures GTK or App objects.
+        let _ = sender.unbounded_send(result);
     }
 }
 

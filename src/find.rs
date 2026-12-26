@@ -1,7 +1,15 @@
-//! Regex find/replace helpers: pattern building and VS Code-style `$n` expansion.
-//! Pure logic — unit-tested; the GTK bar lives in app.rs.
+//! Regex find/replace helpers and their shared search-options contract.
+//! Pure logic — unit-tested; the GTK bar lives in `features::find`.
 
 use regex::Regex;
+
+#[derive(Clone, Debug)]
+pub struct Search {
+    pub pattern: String,
+    pub use_regex: bool,
+    pub case: bool,
+    pub word: bool,
+}
 
 /// Build a Regex from user input.
 /// * regex mode: pattern used as-is; plain mode: escaped.

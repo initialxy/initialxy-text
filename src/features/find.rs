@@ -1,0 +1,488 @@
+//! Find/replace feature controller and its GTK bar.
+
+use crate::editor::{self, EditorTab};
+use crate::find::{self, Search};
+use crate::tab::TabId;
+use crate::worker::{Generation, Job, Worker, WorkerResult};
+use gtk::prelude::*;
+use gtk4 as gtk;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindAction {
+    Prev,
+    Next,
+    ReplaceOne,
+    ReplaceAll,
+    Close,
+}
+
+pub struct FindCallbacks {
+    pub refresh: Rc<dyn Fn()>,
+    pub action: Rc<dyn Fn(FindAction)>,
+}
+
+use std::rc::Rc;
+
+pub struct FindController {
+    container: gtk::Box,
+    pub entry: gtk::Entry,
+    pub replace_entry: gtk::Entry,
+    count_label: gtk::Label,
+    error_label: gtk::Label,
+    regex_btn: gtk::ToggleButton,
+    case_btn: gtk::ToggleButton,
+    word_btn: gtk::ToggleButton,
+    prev_btn: gtk::Button,
+    next_btn: gtk::Button,
+    close_btn: gtk::Button,
+    replace_btn: gtk::Button,
+    replace_all_btn: gtk::Button,
+    pub use_regex: bool,
+    pub case: bool,
+    pub word: bool,
+    pub matches: Vec<(usize, usize)>,
+    pub current: usize,
+    pub generation: Arc<AtomicU64>,
+    pub replace_generation: Arc<AtomicU64>,
+}
+
+impl FindController {
+    pub fn new() -> Self {
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        container.set_halign(gtk::Align::End);
+        container.set_valign(gtk::Align::Start);
+        container.set_margin_start(12);
+        container.set_margin_end(12);
+        container.set_margin_top(12);
+        container.add_css_class("findbar");
+
+        let entry = gtk::Entry::builder().placeholder_text("Find").build();
+        let replace_entry = gtk::Entry::builder().placeholder_text("Replace").build();
+        let count_label = gtk::Label::new(Some(""));
+        let error_label = gtk::Label::new(Some(""));
+        error_label.add_css_class("error");
+        error_label.set_visible(false);
+
+        let make_toggle = |label: &str, on: bool| {
+            let button = gtk::ToggleButton::new();
+            button.set_label(label);
+            button.set_active(on);
+            button.add_css_class("toggle");
+            button.add_css_class("icon-btn");
+            if on {
+                button.add_css_class("on");
+            }
+            button
+        };
+        let regex_btn = make_toggle(".*", true);
+        let case_btn = make_toggle("Aa", false);
+        let word_btn = make_toggle("ab", false);
+
+        entry.set_hexpand(true);
+        replace_entry.set_hexpand(true);
+        count_label.set_valign(gtk::Align::Center);
+        count_label.set_halign(gtk::Align::Center);
+        count_label.set_width_request(78);
+        count_label.set_text("No results");
+        let prev_btn = gtk::Button::with_label("↑");
+        prev_btn.add_css_class("icon-btn");
+        let next_btn = gtk::Button::with_label("↓");
+        next_btn.add_css_class("icon-btn");
+        let close_btn = gtk::Button::with_label("✕");
+        close_btn.add_css_class("icon-btn");
+        let row1 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row1.append(&entry);
+        row1.append(&count_label);
+        row1.append(&prev_btn);
+        row1.append(&next_btn);
+        row1.append(&regex_btn);
+        row1.append(&case_btn);
+        row1.append(&word_btn);
+        row1.append(&close_btn);
+        let replace_btn = gtk::Button::with_label("Replace");
+        let replace_all_btn = gtk::Button::with_label("Replace All");
+        let row2 = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row2.append(&replace_entry);
+        row2.append(&replace_btn);
+        row2.append(&replace_all_btn);
+        container.append(&row1);
+        container.append(&row2);
+        container.append(&error_label);
+        container.set_visible(false);
+
+        Self {
+            container,
+            entry,
+            replace_entry,
+            count_label,
+            error_label,
+            regex_btn,
+            case_btn,
+            word_btn,
+            prev_btn,
+            next_btn,
+            close_btn,
+            replace_btn,
+            replace_all_btn,
+            use_regex: true,
+            case: false,
+            word: false,
+            matches: Vec::new(),
+            current: 0,
+            generation: Arc::new(AtomicU64::new(0)),
+            replace_generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn container(&self) -> &gtk::Box {
+        &self.container
+    }
+
+    pub fn wire(&mut self, callbacks: FindCallbacks) {
+        let refresh = callbacks.refresh.clone();
+        self.entry.connect_changed(move |_| refresh());
+        let refresh = callbacks.refresh.clone();
+        self.replace_entry.connect_changed(move |_| refresh());
+
+        for (button, is_regex) in [
+            (self.regex_btn.clone(), true),
+            (self.case_btn.clone(), false),
+            (self.word_btn.clone(), false),
+        ] {
+            let refresh = callbacks.refresh.clone();
+            button.connect_toggled(move |button| {
+                if button.is_active() {
+                    button.add_css_class("on");
+                } else {
+                    button.remove_css_class("on");
+                }
+                let _ = is_regex;
+                refresh();
+            });
+        }
+
+        for (entry, is_find) in [
+            (self.entry.clone(), true),
+            (self.replace_entry.clone(), false),
+        ] {
+            let action_callback = callbacks.action.clone();
+            let controller = gtk::EventControllerKey::new();
+            controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            controller.connect_key_pressed(move |_, keyval, _code, state| {
+                if keyval != gtk::gdk::Key::Return && keyval != gtk::gdk::Key::KP_Enter {
+                    return glib::Propagation::Proceed;
+                }
+                let control = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
+                let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+                let action = if control && alt {
+                    FindAction::ReplaceOne
+                } else if control && shift {
+                    FindAction::ReplaceAll
+                } else if is_find && shift {
+                    FindAction::Prev
+                } else if is_find {
+                    FindAction::Next
+                } else {
+                    return glib::Propagation::Proceed;
+                };
+                action_callback(action);
+                glib::Propagation::Stop
+            });
+            entry.add_controller(controller);
+
+            let action_callback = callbacks.action.clone();
+            let controller = gtk::EventControllerKey::new();
+            controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+            controller.connect_key_pressed(move |_, keyval, _code, _state| {
+                if keyval == gtk::gdk::Key::Escape {
+                    action_callback(FindAction::Close);
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            });
+            entry.add_controller(controller);
+        }
+
+        for (button, action) in [
+            (self.prev_btn.clone(), FindAction::Prev),
+            (self.next_btn.clone(), FindAction::Next),
+            (self.replace_btn.clone(), FindAction::ReplaceOne),
+            (self.replace_all_btn.clone(), FindAction::ReplaceAll),
+            (self.close_btn.clone(), FindAction::Close),
+        ] {
+            let action_callback = callbacks.action.clone();
+            button.connect_clicked(move |_| action_callback(action));
+        }
+    }
+
+    pub fn open(&self, replace: bool) {
+        self.container.set_visible(true);
+        if replace {
+            self.replace_entry.grab_focus();
+        } else {
+            self.entry.grab_focus();
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.container.set_visible(false);
+        self.matches.clear();
+        self.current = 0;
+    }
+
+    pub fn clear_highlights(&self, editor: &EditorTab) {
+        let start = editor.buffer.start_iter();
+        let end = editor.buffer.end_iter();
+        editor.buffer.remove_tag(&editor.find_tag, &start, &end);
+        editor.buffer.remove_tag(&editor.current_tag, &start, &end);
+    }
+
+    pub fn toggle_regex(&self) {
+        self.regex_btn.set_active(!self.regex_btn.is_active());
+    }
+
+    pub fn toggle_case(&self) {
+        self.case_btn.set_active(!self.case_btn.is_active());
+    }
+
+    pub fn toggle_word(&self) {
+        self.word_btn.set_active(!self.word_btn.is_active());
+    }
+
+    fn sync_options(&mut self) {
+        self.use_regex = self.regex_btn.is_active();
+        self.case = self.case_btn.is_active();
+        self.word = self.word_btn.is_active();
+    }
+
+    pub fn refresh(&mut self, editor: &EditorTab, tab_id: TabId, worker: &Worker) {
+        self.sync_options();
+        let pattern = self.entry.text().to_string();
+        if pattern.is_empty() {
+            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.matches.clear();
+            self.current = 0;
+            self.count_label.set_text("No results");
+            self.error_label.set_visible(false);
+            self.clear_highlights(editor);
+            return;
+        }
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        worker.submit(Job::Find {
+            gen: Generation::new(self.generation.clone(), generation),
+            tab_uid: tab_id,
+            text: Arc::from(editor.text()),
+            search: Search {
+                pattern,
+                use_regex: self.use_regex,
+                case: self.case,
+                word: self.word,
+            },
+        });
+    }
+
+    pub fn apply_result(
+        &mut self,
+        result: WorkerResult,
+        editor: &EditorTab,
+        focused_tab: TabId,
+    ) -> bool {
+        let WorkerResult::Find {
+            generation,
+            tab_uid,
+            outcome,
+        } = result
+        else {
+            return false;
+        };
+        if generation != self.generation.load(Ordering::SeqCst) || focused_tab != tab_uid {
+            return false;
+        }
+        match outcome {
+            Ok(matches) => {
+                self.matches = matches;
+                if self.current >= self.matches.len() {
+                    self.current = 0;
+                }
+                self.error_label.set_visible(false);
+                self.apply_find_highlights(editor);
+                self.update_count();
+                self.scroll_to_current(editor);
+            }
+            Err(error) => {
+                self.error_label
+                    .set_text(&format!("Invalid regex: {error}"));
+                self.error_label.set_visible(true);
+            }
+        }
+        true
+    }
+
+    pub fn apply_find_highlights(&self, editor: &EditorTab) {
+        let start = editor.buffer.start_iter();
+        let end = editor.buffer.end_iter();
+        editor.buffer.remove_tag(&editor.find_tag, &start, &end);
+        editor.buffer.remove_tag(&editor.current_tag, &start, &end);
+        for (index, (start, end)) in self.matches.iter().enumerate() {
+            let start = editor.buffer.iter_at_offset(*start as i32);
+            let end = editor.buffer.iter_at_offset(*end as i32);
+            if index == self.current {
+                editor.buffer.apply_tag(&editor.current_tag, &start, &end);
+            } else {
+                editor.buffer.apply_tag(&editor.find_tag, &start, &end);
+            }
+        }
+    }
+
+    fn update_count(&self) {
+        if self.matches.is_empty() {
+            self.count_label.set_text("No results");
+        } else {
+            self.count_label
+                .set_text(&format!("{} / {}", self.current + 1, self.matches.len()));
+        }
+    }
+
+    fn scroll_to_current(&self, editor: &EditorTab) {
+        let Some((start, _)) = self.matches.get(self.current) else {
+            return;
+        };
+        let mut iter = editor.buffer.iter_at_offset(*start as i32);
+        editor.buffer.select_range(&iter, &iter);
+        editor.view.scroll_to_iter(&mut iter, 0.25, false, 0.0, 0.0);
+    }
+
+    pub fn next(&mut self, editor: &EditorTab) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let from = self.current;
+        self.current = (from + 1) % self.matches.len();
+        self.shift_current_highlight(editor, from, self.current);
+        self.update_count();
+        self.scroll_to_current(editor);
+    }
+
+    pub fn prev(&mut self, editor: &EditorTab) {
+        if self.matches.is_empty() {
+            return;
+        }
+        let from = self.current;
+        self.current = if from == 0 {
+            self.matches.len() - 1
+        } else {
+            from - 1
+        };
+        self.shift_current_highlight(editor, from, self.current);
+        self.update_count();
+        self.scroll_to_current(editor);
+    }
+
+    fn shift_current_highlight(&self, editor: &EditorTab, from: usize, to: usize) {
+        if from == to {
+            return;
+        }
+        if let Some((start, end)) = self.matches.get(from).copied() {
+            let start = editor.buffer.iter_at_offset(start as i32);
+            let end = editor.buffer.iter_at_offset(end as i32);
+            editor.buffer.remove_tag(&editor.current_tag, &start, &end);
+            editor.buffer.apply_tag(&editor.find_tag, &start, &end);
+        }
+        if let Some((start, end)) = self.matches.get(to).copied() {
+            let start = editor.buffer.iter_at_offset(start as i32);
+            let end = editor.buffer.iter_at_offset(end as i32);
+            editor.buffer.apply_tag(&editor.current_tag, &start, &end);
+        }
+    }
+
+    pub fn replace_one(&mut self, editor: &mut EditorTab, tab_id: TabId, worker: &Worker) {
+        let Some((start_char, end_char)) = self.matches.get(self.current).copied() else {
+            return;
+        };
+        let template = self.replace_entry.text().to_string();
+        let text = editor.text();
+        let (start_byte, end_byte) = editor::byte_range_from_chars(&text, start_char, end_char);
+        let replacement = if self.use_regex {
+            match find::build_regex(self.entry.text().as_ref(), true, self.case, self.word) {
+                Ok(regex) => regex
+                    .captures(&text[start_byte..end_byte])
+                    .map(|captures| find::expand_replacement(&template, &captures))
+                    .unwrap_or_else(|| template.clone()),
+                Err(_) => template.clone(),
+            }
+        } else {
+            find::expand_literal(&template, &text[start_byte..end_byte])
+        };
+        {
+            let mut start = editor.buffer.iter_at_offset(start_char as i32);
+            let mut end = editor.buffer.iter_at_offset(end_char as i32);
+            editor.buffer.begin_user_action();
+            editor.buffer.delete(&mut start, &mut end);
+            let mut at = editor.buffer.iter_at_offset(start_char as i32);
+            editor.buffer.insert(&mut at, &replacement);
+            editor.buffer.end_user_action();
+            editor.mark_dirty(true);
+        }
+        self.refresh(editor, tab_id, worker);
+        self.next(editor);
+    }
+
+    pub fn replace_all(&mut self, editor: &EditorTab, tab_id: TabId, worker: &Worker) {
+        self.sync_options();
+        let pattern = self.entry.text().to_string();
+        if pattern.is_empty() {
+            return;
+        }
+        let generation = self.replace_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        worker.submit(Job::ReplaceAll {
+            gen: Generation::new(self.replace_generation.clone(), generation),
+            tab_uid: tab_id,
+            text: Arc::from(editor.text()),
+            search: Search {
+                pattern,
+                use_regex: self.use_regex,
+                case: self.case,
+                word: self.word,
+            },
+            template: self.replace_entry.text().to_string(),
+        });
+    }
+
+    pub fn apply_replace_all(
+        &mut self,
+        result: WorkerResult,
+        editor: &mut EditorTab,
+        tab_id: TabId,
+        focused_tab: TabId,
+        worker: &Worker,
+    ) -> bool {
+        let WorkerResult::ReplaceAll {
+            generation,
+            tab_uid,
+            outcome,
+        } = result
+        else {
+            return false;
+        };
+        if generation != self.replace_generation.load(Ordering::SeqCst) || focused_tab != tab_uid {
+            return false;
+        }
+        let Ok(new_text) = outcome else {
+            return false;
+        };
+        let mut start = editor.buffer.start_iter();
+        let mut end = editor.buffer.end_iter();
+        editor.buffer.begin_user_action();
+        editor.buffer.delete(&mut start, &mut end);
+        let mut at = editor.buffer.start_iter();
+        editor.buffer.insert(&mut at, &new_text);
+        editor.buffer.end_user_action();
+        editor.mark_dirty(true);
+        self.refresh(editor, tab_id, worker);
+        true
+    }
+}

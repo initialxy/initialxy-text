@@ -426,6 +426,8 @@ name = "initialxy-text"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "futures-channel",
+ "futures-util",
  "glib",
  "gtk4",
  "pango",
