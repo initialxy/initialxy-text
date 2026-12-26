@@ -22,6 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
+use crate::tab::TabId;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
     Find,
@@ -59,20 +61,20 @@ pub struct Search {
 pub enum Job {
     Find {
         gen: Generation,
-        tab_uid: u64,
+        tab_uid: TabId,
         text: Arc<str>,
         search: Search,
     },
     ReplaceAll {
         gen: Generation,
-        tab_uid: u64,
+        tab_uid: TabId,
         text: Arc<str>,
         search: Search,
         template: String,
     },
     Autofill {
         gen: Generation,
-        tab_uid: u64,
+        tab_uid: TabId,
         text: Arc<str>,
         cursor: usize,
         min_length: usize,
@@ -83,7 +85,7 @@ pub enum Job {
         text: Arc<str>,
     },
     Load {
-        uid: u64,
+        uid: TabId,
         path: std::path::PathBuf,
     },
 }
@@ -125,19 +127,19 @@ impl Job {
 pub enum WorkerResult {
     Find {
         generation: u64,
-        tab_uid: u64,
+        tab_uid: TabId,
         /// Char-offset matches, or the regex error message.
         outcome: Result<Vec<(usize, usize)>, String>,
     },
     ReplaceAll {
         generation: u64,
-        tab_uid: u64,
+        tab_uid: TabId,
         /// The fully replaced document, or the regex error message.
         outcome: Result<String, String>,
     },
     Autofill {
         generation: u64,
-        tab_uid: u64,
+        tab_uid: TabId,
         cursor: usize,
         suggestion: Option<String>,
     },
@@ -147,7 +149,7 @@ pub enum WorkerResult {
         ops: Vec<crate::preview::RenderOp>,
     },
     Load {
-        uid: u64,
+        uid: TabId,
         outcome: Result<String, String>,
     },
 }
@@ -341,7 +343,7 @@ mod tests {
     fn find_job(counter: &Arc<AtomicU64>, generation: u64) -> Job {
         Job::Find {
             gen: Generation::new(counter.clone(), generation),
-            tab_uid: 7,
+            tab_uid: TabId(7),
             text: Arc::from("hello"),
             search: search("ell", false),
         }
@@ -396,11 +398,11 @@ mod tests {
     fn discrete_jobs_are_not_coalesced() {
         let queue = JobQueue::new();
         queue.submit(Job::Load {
-            uid: 1,
+            uid: TabId(1),
             path: std::path::PathBuf::from("/tmp/a"),
         });
         queue.submit(Job::Load {
-            uid: 2,
+            uid: TabId(2),
             path: std::path::PathBuf::from("/tmp/b"),
         });
         assert_eq!(queue.pending_kinds(), vec![JobKind::Load, JobKind::Load]);

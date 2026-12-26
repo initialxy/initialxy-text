@@ -7,8 +7,11 @@ mod find;
 mod lang_specs;
 mod language;
 mod palette;
+mod pane_view;
 mod preview;
+mod tab;
 mod worker;
+mod workspace;
 
 use gtk::prelude::*;
 use gtk4 as gtk;
