@@ -1,7 +1,8 @@
 # TODO — Recommended internal modularization plan
 
-Status: **STRUCTURAL REFACTOR COMPLETE — behavior preserved; optional performance follow-ups deferred.**
+Status: **STRUCTURAL REFACTOR COMPLETE — Phase 8 deferred; final interactive verification remains partial.**
 Baseline: `e5d9129`; the working tree was clean when this plan was written.
+Current branch: `refactor/internal-modules`.
 
 ## Goal
 
@@ -79,7 +80,7 @@ more complexity than it adds.
 ## Implementation status
 
 - [x] Phase 0 automated baseline on the refactor branch (formatting,
-  clippy, release build, and tests); interactive smoke checks completed in
+  clippy, release build, and tests); interactive smoke checks are tracked in
   Phase 9.
 - [x] Phases 1–2: typed commands/palette and workspace/pane/tab separation.
 - [x] Phases 3–5: concrete Find, Preview, and Autofill controllers,
@@ -90,9 +91,21 @@ more complexity than it adds.
   composition; no process-global `EDITOR_APP`/`SELF_WEAK`.
 - [ ] Phase 8: performance/behavior follow-ups remain separate decisions;
   worker-offline operation is present and must remain present.
-- [x] Phase 9: architecture documentation updated, release checks passed,
-  and interactive smoke testing completed. This plan is retained as the
-  execution record.
+- [ ] Phase 9: architecture documentation and release checks are complete;
+  the full interactive checklist below is not yet finished.
+
+### Current verification state
+
+- Automated checks pass: formatting, clippy with warnings denied, release
+  build, and **80 release tests**.
+- Interactive smoke checks completed: file opening; find/replace one/all;
+  initial and live preview; autofill accept/dismiss; tabs/splits/last-tab
+  close; Quick Open and the command palette.
+- Interactive checks still to perform: regex/case/word toggles; every palette
+  mode and keyboard chord; preview splitting/moving; stale autofill timers;
+  close-all, quit, and dirty prompts; save/save-as/config reload and
+  external-change handling.
+- This plan is retained as the execution record.
 
 ## Execution phases
 
