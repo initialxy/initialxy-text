@@ -36,6 +36,7 @@ pub struct PreviewTab {
     /// True until the initial worker parse has been applied.
     pub loading: Cell<bool>,
     body_size: Cell<f64>,
+    tags: PreviewTags,
     /// Decoded local images by path, keyed with their mtime so an
     /// unchanged image is never re-decoded on re-render.
     pub image_cache: RefCell<ImageCache>,
@@ -58,7 +59,8 @@ pub struct PreviewTab {
     pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
     /// Shared preview stylesheet provider, retained for the tab's lifetime.
     _preview_css_provider: gtk::CssProvider,
-    /// Per-label provider keeps table padding proportional to the base size.
+    /// Shared table-padding provider; controller-created tabs use one
+    /// provider because editor zoom is global. Standalone test tabs own theirs.
     table_css_provider: gtk::CssProvider,
     /// Rendered link text ranges and destinations, used for click
     /// hit-testing without changing the read-only text buffer.
@@ -84,7 +86,8 @@ impl PreviewTab {
     #[cfg(test)]
     pub fn new(source_path: PathBuf, body_size: f64) -> Self {
         let provider = new_preview_css_provider();
-        Self::new_with_css_provider(source_path, body_size, provider)
+        let table_provider = gtk::CssProvider::new();
+        Self::new_with_css_provider(source_path, body_size, provider, table_provider)
     }
 
     /// Construct a preview with an already-installed shared CSS provider.
@@ -93,6 +96,7 @@ impl PreviewTab {
         source_path: PathBuf,
         body_size: f64,
         preview_css_provider: gtk::CssProvider,
+        table_css_provider: gtk::CssProvider,
     ) -> Self {
         let buffer = gtk::TextBuffer::new(None);
         let (find_tag, current_tag) = crate::find_tags::create(&buffer);
@@ -111,8 +115,7 @@ impl PreviewTab {
         // Create the tag table in the buffer (apply inserts by name).
         // Font metrics need the view's Pango context so body and code can
         // share a target line height despite using different families.
-        let _ = make_tags(&buffer, body_size, &view);
-        let table_css_provider = gtk::CssProvider::new();
+        let tags = make_tags(&buffer, body_size, &view);
         table_css_provider.load_from_string(&table_padding_css(body_size));
         let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
         let rule_offsets = Rc::new(RefCell::new(Vec::new()));
@@ -241,6 +244,7 @@ impl PreviewTab {
             scrolled,
             container,
             buffer,
+            tags,
             find_tag,
             current_tag,
             source_path,
@@ -350,24 +354,9 @@ impl PreviewTab {
     /// Re-apply the shared base size to tags, line spacing, and tables.
     pub fn set_body_size(&self, body_size: f64) {
         self.body_size.set(body_size);
-        let table = self.buffer.tag_table();
-        for (name, factor) in SIZED_TAGS {
-            if let Some(tag) = table.lookup(name) {
-                tag.set_property("size", size_units(body_size, *factor));
-            }
-        }
+        self.tags.apply_size(body_size);
         let context = self.view.create_pango_context();
-        for (name, factor, family) in [("body", 1.0, "system-ui"), ("codeblock", 0.92, "monospace")]
-        {
-            if let Some(tag) = table.lookup(name) {
-                set_line_spacing(&tag, line_padding(&context, body_size, factor, family));
-            }
-        }
-        let extra = rule_padding(body_size);
-        if let Some(tag) = table.lookup("rule") {
-            let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
-            set_line_spacing(&tag, (body_padding.0 + extra.0, body_padding.1 + extra.1));
-        }
+        self.tags.apply_line_spacing(&context, body_size);
         self.table_css_provider
             .load_from_string(&table_padding_css(body_size));
         let grids = self.table_grids.borrow().clone();
@@ -786,16 +775,43 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
+/// The preview's tag registry owns the typography shared by construction
+/// and zoom. Tags remain in the buffer's tag table for name-based rendering.
+struct PreviewTags {
+    tags: HashMap<String, gtk::TextTag>,
+}
+
+impl PreviewTags {
+    fn apply_size(&self, body_size: f64) {
+        for &(name, factor) in SIZED_TAGS {
+            if let Some(tag) = self.tags.get(name) {
+                tag.set_property("size", size_units(body_size, factor));
+            }
+        }
+    }
+
+    fn apply_line_spacing(&self, context: &pango::Context, body_size: f64) {
+        let body_padding = line_padding(context, body_size, 1.0, "system-ui");
+        let code_padding = line_padding(context, body_size, 0.92, "monospace");
+        if let Some(tag) = self.tags.get("body") {
+            set_line_spacing(tag, body_padding);
+        }
+        if let Some(tag) = self.tags.get("codeblock") {
+            set_line_spacing(tag, code_padding);
+        }
+        if let Some(tag) = self.tags.get("rule") {
+            let extra = rule_padding(body_size);
+            set_line_spacing(tag, (body_padding.0 + extra.0, body_padding.1 + extra.1));
+        }
+    }
+}
+
 // Tags carry weight/size/family/underline, plus foreground/background
 // colors taken from the editor's style scheme (never hardcoded).
 // `body` first: tags added later have higher priority, so headings and
 // inline styles must come after it. Inline `code` sets no size on
 // purpose: it inherits the enclosing heading/body size.
-fn make_tags(
-    buffer: &gtk::TextBuffer,
-    body_size: f64,
-    view: &gtk::TextView,
-) -> HashMap<String, gtk::TextTag> {
+fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> PreviewTags {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer
             .create_tag(Some(name), props)
@@ -808,55 +824,16 @@ fn make_tags(
             .and_then(|s| scheme_color(s, style_id, "foreground"))
     };
     let mut m = HashMap::new();
-    let pt = |factor: f64| size_units(body_size, factor);
-    let context = view.create_pango_context();
-    let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
-    let code_padding = line_padding(&context, body_size, 0.92, "monospace");
-    let body_above = body_padding.0;
-    let body_below = body_padding.1;
-    let rule_extra = rule_padding(body_size);
-    m.insert(
-        "body".into(),
-        mk(
-            "body",
-            &[
-                ("size", &pt(1.0)),
-                ("pixels_above_lines", &body_above),
-                ("pixels_below_lines", &body_below),
-            ],
-        ),
-    );
+    m.insert("body".into(), mk("body", &[]));
     // The parser places a generated newline before each Rule op. Tag
     // that newline when it is inserted so GTK gives the rule its own
     // deliberate layout height while retaining the flat text stream.
-    m.insert(
-        "rule".into(),
-        mk(
-            "rule",
-            &[
-                ("size", &pt(1.0)),
-                ("pixels_above_lines", &(body_above + rule_extra.0)),
-                ("pixels_below_lines", &(body_below + rule_extra.1)),
-            ],
-        ),
-    );
+    m.insert("rule".into(), mk("rule", &[]));
     let mono = "monospace";
-    m.insert(
-        "h1".into(),
-        mk("h1", &[("weight", &700), ("size", &pt(1.9))]),
-    );
-    m.insert(
-        "h2".into(),
-        mk("h2", &[("weight", &700), ("size", &pt(1.5))]),
-    );
-    m.insert(
-        "h3".into(),
-        mk("h3", &[("weight", &700), ("size", &pt(1.3))]),
-    );
-    m.insert(
-        "h4".into(),
-        mk("h4", &[("weight", &700), ("size", &pt(1.1))]),
-    );
+    m.insert("h1".into(), mk("h1", &[("weight", &700)]));
+    m.insert("h2".into(), mk("h2", &[("weight", &700)]));
+    m.insert("h3".into(), mk("h3", &[("weight", &700)]));
+    m.insert("h4".into(), mk("h4", &[("weight", &700)]));
     m.insert("bold".into(), mk("bold", &[("weight", &700)]));
     m.insert(
         "italic".into(),
@@ -886,9 +863,6 @@ fn make_tags(
         (None, None) => mk("code", &[("family", &mono)]),
     };
     m.insert("code".into(), code);
-    let code_size = pt(0.92);
-    let code_above = code_padding.0;
-    let code_below = code_padding.1;
     // Code blocks carry no background or foreground: the panel box is
     // painted by the backing drawing area (a tag background only
     // covers the text runs), and plain code text uses the view's
@@ -902,11 +876,8 @@ fn make_tags(
             "codeblock",
             &[
                 ("family", &mono),
-                ("size", &code_size),
                 ("left_margin", &48),
                 ("right_margin", &48),
-                ("pixels_above_lines", &code_above),
-                ("pixels_below_lines", &code_below),
             ],
         ),
     );
@@ -966,7 +937,11 @@ fn make_tags(
         };
         m.insert(name.into(), tag);
     }
-    m
+    let tags = PreviewTags { tags: m };
+    tags.apply_size(body_size);
+    let context = view.create_pango_context();
+    tags.apply_line_spacing(&context, body_size);
+    tags
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1216,6 +1191,8 @@ fn set_table_label_size(label: &gtk::Label, body_size: f64) {
 
 #[allow(deprecated)]
 fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
+    // GTK style providers are not inherited from a grid ancestor for label
+    // padding. Install the shared provider on each label, as required by GTK.
     label
         .style_context()
         .add_provider(provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -1428,6 +1405,11 @@ fn insert_image_or_placeholder(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(deprecated)]
+    fn table_padding_top(label: &gtk::Label) -> i32 {
+        label.style_context().padding().top() as i32
+    }
     #[gtk::test]
     fn body_tag_uses_editor_zoom_size() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -1466,6 +1448,43 @@ mod tests {
             code_padding.1
         );
     }
+    #[gtk::test]
+    fn typography_registry_applies_sizes_and_line_spacing() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        for body_size in [13.0, 18.0] {
+            tab.set_body_size(body_size);
+            let table = tab.buffer.tag_table();
+            for &(name, factor) in SIZED_TAGS {
+                let tag = table
+                    .lookup(name)
+                    .unwrap_or_else(|| panic!("missing {name} tag"));
+                assert_eq!(
+                    tag.property::<i32>("size"),
+                    size_units(body_size, factor),
+                    "wrong size for {name} at {body_size}"
+                );
+            }
+
+            let context = tab.view.create_pango_context();
+            let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
+            let code_padding = line_padding(&context, body_size, 0.92, "monospace");
+            let extra = rule_padding(body_size);
+            let spacing = |name: &str| -> (i32, i32) {
+                let tag = table.lookup(name).expect("typography tag");
+                (
+                    tag.property::<i32>("pixels-above-lines"),
+                    tag.property::<i32>("pixels-below-lines"),
+                )
+            };
+            assert_eq!(spacing("body"), body_padding);
+            assert_eq!(spacing("codeblock"), code_padding);
+            assert_eq!(
+                spacing("rule"),
+                (body_padding.0 + extra.0, body_padding.1 + extra.1)
+            );
+        }
+    }
+
     #[gtk::test]
     fn rule_spacing_is_layout_owned_and_zoom_aware() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -1966,17 +1985,17 @@ mod tests {
         assert!(labels[0].has_css_class("preview-table-header"));
         let old_size = table_label_size(&labels[0]);
         assert_eq!(old_size, size_units(13.0, 1.0));
-        #[allow(deprecated)]
-        let old_padding = labels[0].style_context().padding();
-        assert_eq!(old_padding.top() as i32, table_padding(13.0).0);
+        assert!(labels
+            .iter()
+            .all(|label| table_padding_top(label) == table_padding(13.0).0));
         tab.set_body_size(18.0);
         assert!(table_label_size(&labels[0]) > old_size);
         for _ in 0..20 {
             context.iteration(false);
         }
-        #[allow(deprecated)]
-        let new_padding = labels[0].style_context().padding();
-        assert_eq!(new_padding.top() as i32, table_padding(18.0).0);
+        assert!(labels
+            .iter()
+            .all(|label| table_padding_top(label) == table_padding(18.0).0));
         tab.sync_table_widths();
         assert!(
             grid.width_request() < 0,

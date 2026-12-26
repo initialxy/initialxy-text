@@ -25,14 +25,14 @@ concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
 asynchronous initial preview rendering, a typed Markdown document model,
 stable scroll anchors, layout-spaced rules, shared find-tag construction,
-reparent-integration coverage, and source-scoped preview scheduling. 156 tests
-passing, zero compiler warnings. Fix history is in `git log`.
+PreviewTags typography, shared table styling, reparent-integration coverage,
+and source-scoped preview scheduling. 158 tests passing, zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 156 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 158 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -70,8 +70,8 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
 - `palette.rs`: reusable list-palette component and item providers.
 - `features/`: concrete Find, Preview, and Autofill controllers; no plugin
-  trait or feature registry. Preview owns source-scoped request state and a
-  lazily shared CSS provider; the app coordinates tab loading/retry state.
+  trait or feature registry. Preview owns source-scoped request state and
+  lazily shared preview/table CSS providers; the app coordinates tab loading/retry state.
 - `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration and
   document revisions for stale ReplaceAll rejection.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
@@ -83,8 +83,8 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
   character source ranges.
 - `preview.rs`: pure Markdown parsing into `Document`/`RenderBatch` and
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
-  decorations/tables/images, layout-spaced rules, loading state, and scroll
-  anchors.
+  decorations/tables/images, `PreviewTags` typography, layout-spaced rules,
+  loading state, and scroll anchors.
 - `language.rs`: curated language/comment metadata and Markdown aliases;
   `lang_specs.rs` and `lang_keywords.rs` are generated from
   `data/language-specs/`.

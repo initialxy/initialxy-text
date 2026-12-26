@@ -94,7 +94,7 @@ testable without making `App` the owner of every widget operation.
 | `src/pane_view.rs` | GTK pane/stack/tab-bar view and structural reparenting safeguards. |
 | `src/palette.rs` | Reusable list palette, query/selection state, and command, Quick Open, go-to-line, and language providers. |
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
-| `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider, source-scoped result application, debounce scheduling, and parse-job submission. |
+| `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
 | `src/features/mod.rs` | Concrete feature module exports; no plug-in abstraction or registry. |
 | `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
@@ -103,7 +103,7 @@ testable without making `App` the owner of every widget operation.
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
 | `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, shared Markdown fence aliases, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
@@ -123,8 +123,10 @@ window allows a content minimum smaller than its child, and width
 calculations use the smallest non-zero ancestor allocation so an
 anchored table cannot inflate the outer preview. Code panels and rules
 use the same allocated-width and GTK coordinate conversions. The preview
-controller owns one shared display CSS provider; each tab retains that
-provider without installing another display-wide stylesheet.
+controller owns one shared display CSS provider and one shared table-padding
+provider; each tab retains both without installing another display-wide
+stylesheet. GTK requires the table provider on each label, while sharing the
+provider object keeps zoom updates synchronized across preview tabs.
 No browser engine or second parser is involved.
 
 ## Input and command flow
@@ -346,10 +348,10 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **156 tests**, including narrow/wide
-preview allocation, reparented link/table/selection integration, light/dark
-rendering, shared CSS provider coverage, and representative GtkSourceView
-comparisons.
+coverage. The current release suite has **158 tests**, including narrow/wide
+preview allocation, reparented link/table/selection integration, typography
+registry and multi-tab table zoom coverage, light/dark rendering, shared CSS
+provider coverage, and representative GtkSourceView comparisons.
 
 Use the repository checks before changing architecture:
 

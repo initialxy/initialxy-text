@@ -21,6 +21,9 @@ pub struct PreviewController {
     /// One display-wide stylesheet provider shared by all preview tabs.
     /// Initialized lazily so constructing the pure controller does not require GTK.
     preview_css_provider: RefCell<Option<gtk::CssProvider>>,
+    /// One table-padding provider shared by all preview tabs. Editor zoom is
+    /// global, so updating this provider updates every anchored table together.
+    table_css_provider: RefCell<Option<gtk::CssProvider>>,
 }
 
 impl PreviewController {
@@ -28,6 +31,7 @@ impl PreviewController {
         Self {
             sources: RefCell::new(BTreeMap::new()),
             preview_css_provider: RefCell::new(None),
+            table_css_provider: RefCell::new(None),
         }
     }
 
@@ -40,6 +44,17 @@ impl PreviewController {
             .borrow()
             .as_ref()
             .expect("preview CSS provider initialized")
+            .clone()
+    }
+
+    fn shared_table_css_provider(&self) -> gtk::CssProvider {
+        if self.table_css_provider.borrow().is_none() {
+            *self.table_css_provider.borrow_mut() = Some(gtk::CssProvider::new());
+        }
+        self.table_css_provider
+            .borrow()
+            .as_ref()
+            .expect("table CSS provider initialized")
             .clone()
     }
 
@@ -98,8 +113,12 @@ impl PreviewController {
         workspace: &mut Workspace,
         body_size: f64,
     ) -> TabEntry {
-        let preview =
-            PreviewTab::new_with_css_provider(source_path, body_size, self.shared_css_provider());
+        let preview = PreviewTab::new_with_css_provider(
+            source_path,
+            body_size,
+            self.shared_css_provider(),
+            self.shared_table_css_provider(),
+        );
         let uid = workspace.allocate_tab_id();
         TabEntry {
             kind: TabKind::Preview(Rc::new(RefCell::new(preview))),
@@ -196,12 +215,61 @@ mod tests {
     }
 
     #[gtk::test]
-    fn preview_css_provider_is_shared_lazily() {
+    fn preview_css_providers_are_shared_lazily() {
         let controller = PreviewController::new();
         assert!(controller.preview_css_provider.borrow().is_none());
+        assert!(controller.table_css_provider.borrow().is_none());
         let first = controller.shared_css_provider();
         let second = controller.shared_css_provider();
         assert_eq!(first, second);
+        let first = controller.shared_table_css_provider();
+        let second = controller.shared_table_css_provider();
+        assert_eq!(first, second);
+    }
+
+    #[gtk::test]
+    #[allow(deprecated)]
+    fn shared_table_provider_updates_existing_tabs() {
+        let controller = PreviewController::new();
+        let mut workspace = Workspace::new();
+        let first = controller.create_tab(PathBuf::from("/tmp/a.md"), &mut workspace, 13.0);
+        let second = controller.create_tab(PathBuf::from("/tmp/b.md"), &mut workspace, 13.0);
+        let TabKind::Preview(first_preview) = &first.kind else {
+            panic!("expected first preview");
+        };
+        let TabKind::Preview(second_preview) = &second.kind else {
+            panic!("expected second preview");
+        };
+        let markdown = "| A | B |\n|---|---|\n| one | two |\n";
+        crate::preview_view::render(&first_preview.borrow(), markdown);
+        crate::preview_view::render(&second_preview.borrow(), markdown);
+        let first_label = {
+            let preview = first_preview.borrow();
+            let grids = preview.table_grids.borrow();
+            grids[0]
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+        };
+        let second_label = {
+            let preview = second_preview.borrow();
+            let grids = preview.table_grids.borrow();
+            grids[0]
+                .first_child()
+                .unwrap()
+                .downcast::<gtk::Label>()
+                .unwrap()
+        };
+        assert_eq!(first_label.style_context().padding().top() as i32, 6);
+        assert_eq!(second_label.style_context().padding().top() as i32, 6);
+
+        first_preview.borrow().set_body_size(18.0);
+        for _ in 0..20 {
+            glib::MainContext::default().iteration(false);
+        }
+        assert_eq!(first_label.style_context().padding().top() as i32, 8);
+        assert_eq!(second_label.style_context().padding().top() as i32, 8);
     }
 
     #[gtk::test]
