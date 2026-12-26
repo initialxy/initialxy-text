@@ -2,6 +2,7 @@
 //! No WebKit. Proportional prose, monospace code, native decorations, and
 //! native table grids.
 
+use crate::appearance::system_scheme as active_scheme;
 use crate::document::BlockId;
 use crate::preview::{RenderBatch, RenderOp};
 use gtk::prelude::*;
@@ -473,16 +474,6 @@ const SIZED_TAGS: &[(&str, f64)] = &[
     ("h4", 1.1),
     ("codeblock", 0.92),
 ];
-
-/// The active editor style scheme, matching `App::system_scheme`:
-/// `Adwaita-dark` when the system prefers dark, else `Adwaita`.
-fn active_scheme() -> Option<sourceview5::StyleScheme> {
-    let dark = gtk::Settings::default().is_some_and(|s| {
-        s.property::<gtk::InterfaceColorScheme>("gtk-interface-color-scheme")
-            == gtk::InterfaceColorScheme::Dark
-    });
-    sourceview5::StyleSchemeManager::default().scheme(if dark { "Adwaita-dark" } else { "Adwaita" })
-}
 
 fn scheme_color(
     scheme: &sourceview5::StyleScheme,

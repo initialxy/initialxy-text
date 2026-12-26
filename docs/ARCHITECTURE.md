@@ -87,6 +87,7 @@ testable without making `App` the owner of every widget operation.
 
 | Module | Technical responsibility |
 | --- | --- |
+| `src/appearance.rs` | Single owner for system dark-preference selection of the built-in Adwaita/Adwaita-dark GtkSourceView scheme. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
 | `src/tab.rs` | `TabId`, `TabEntry`, and editor/preview payload variants. |

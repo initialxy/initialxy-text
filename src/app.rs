@@ -1,3 +1,4 @@
+use crate::appearance::system_scheme;
 use crate::commands::{Action, PaletteTarget};
 use crate::config::{self, Config};
 use crate::editor::EditorTab;
@@ -216,21 +217,6 @@ impl App {
 
     // ---------- appearance ----------
 
-    /// The built-in GtkSourceView scheme matching the system dark
-    /// preference: `Adwaita-dark` when dark, `Adwaita` otherwise.
-    /// No generated schemes — stock GtkSourceView schemes only.
-    fn system_scheme() -> Option<sourceview5::StyleScheme> {
-        let dark = gtk::Settings::default().is_some_and(|s| {
-            s.property::<gtk::InterfaceColorScheme>("gtk-interface-color-scheme")
-                == gtk::InterfaceColorScheme::Dark
-        });
-        sourceview5::StyleSchemeManager::default().scheme(if dark {
-            "Adwaita-dark"
-        } else {
-            "Adwaita"
-        })
-    }
-
     fn apply_css(&self) {
         // Layout/typography only; colors come from the system GTK theme
         // (docs/REQUIREMENTS.md §3). The shared editor/preview base size is
@@ -302,7 +288,7 @@ paned:hover {{ background: @accent_color; }}
         let zoom = self.zoom;
         self.each_editor(|e| {
             let mut e = e.borrow_mut();
-            if let Some(s) = Self::system_scheme() {
+            if let Some(s) = system_scheme() {
                 e.buffer.set_style_scheme(Some(&s));
             }
             e.apply_settings(&cfg);
@@ -478,7 +464,7 @@ paned:hover {{ background: @accent_color; }}
     fn new_editor_entry(&mut self, path: Option<PathBuf>) -> TabEntry {
         let cfg = self.config.clone();
         let zoom = self.zoom;
-        let scheme = Self::system_scheme();
+        let scheme = system_scheme();
         let mut editor = EditorTab::new(&cfg, scheme.as_ref());
         editor.apply_font(zoom);
         editor.path = path;

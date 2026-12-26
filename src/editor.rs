@@ -60,7 +60,7 @@ impl EditorTab {
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
         // Built-in GtkSourceView scheme matching the system dark
-        // preference (Adwaita / Adwaita-dark); see App::system_scheme().
+        // preference (Adwaita / Adwaita-dark); see appearance::system_scheme().
         if let Some(s) = scheme {
             buffer.set_style_scheme(Some(s));
         }
