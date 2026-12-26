@@ -50,13 +50,10 @@ impl EditorTab {
         let ghost_tag = buffer
             .create_tag(Some("ghost"), &[("style", &pango::Style::Italic)])
             .unwrap_or_else(|| gtk::TextTag::new(Some("ghost")));
-        // Find highlights: named CSS colors (functional, not theme).
-        let find_tag = buffer
-            .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
-            .unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
-        let current_tag = buffer
-            .create_tag(Some("find-current"), &[("background", &"orange")])
-            .unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
+        // Find highlights share the editor/preview tag contract. The
+        // helper intentionally retains the existing functional colors.
+        let (find_tag, current_tag) =
+            crate::find_tags::create(buffer.upcast_ref::<gtk::TextBuffer>());
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
         // Built-in GtkSourceView scheme matching the system dark

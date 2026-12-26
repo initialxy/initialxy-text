@@ -7,6 +7,7 @@ mod editor;
 mod features;
 mod files;
 mod find;
+mod find_tags;
 mod lang_keywords;
 mod lang_specs;
 mod language;

@@ -95,12 +95,7 @@ impl PreviewTab {
         preview_css_provider: gtk::CssProvider,
     ) -> Self {
         let buffer = gtk::TextBuffer::new(None);
-        let find_tag = buffer
-            .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
-            .unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
-        let current_tag = buffer
-            .create_tag(Some("find-current"), &[("background", &"orange")])
-            .unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
+        let (find_tag, current_tag) = crate::find_tags::create(&buffer);
         let view = gtk::TextView::builder()
             .buffer(&buffer)
             .editable(false)
