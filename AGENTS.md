@@ -34,7 +34,10 @@ xvfb-run -a cargo test --release   # 121 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
-X11 only; use `wtype` for keys and `grimshot` for screenshots):
+X11 only; use `wtype` for keys and `grimshot` for screenshots). Sway is
+a tiling WM and may force the application window to its tile size; make
+the test window floating with **Super+Shift+Space** before resizing or
+checking layout:
 
 ```sh
 setsid ./target/release/initialxy-text /tmp/test.rs >/tmp/app.log 2>&1 < /dev/null &
