@@ -768,20 +768,6 @@ pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
             line_comment_len =
                 line_comment_len.max(delimiter_len_at(&chars, i, delimiter).unwrap_or(0));
         }
-        if line_comment_len > 0 {
-            let start = i;
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            push_styled_code(
-                &mut ops,
-                &mut plain,
-                chars[start..i].iter().collect(),
-                "hl-comment",
-            );
-            continue;
-        }
-
         let mut block_comment: Option<(usize, &str, &str)> = None;
         for (start_delimiter, end_delimiter) in lexical.block_comments {
             if let Some(len) = delimiter_len_at(&chars, i, start_delimiter) {
@@ -793,15 +779,32 @@ pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
                 }
             }
         }
-        if let Some((_, start_delimiter, end_delimiter)) = block_comment {
+        if let Some((block_len, start_delimiter, end_delimiter)) = block_comment {
+            // A long comment such as Lua's --[[ ... ]] starts with the
+            // line-comment delimiter too. Prefer the longer delimiter.
+            if line_comment_len == 0 || block_len > line_comment_len {
+                let start = i;
+                i = block_comment_end(
+                    &chars,
+                    i + start_delimiter.chars().count(),
+                    start_delimiter,
+                    end_delimiter,
+                    lexical.nested_block_comments,
+                );
+                push_styled_code(
+                    &mut ops,
+                    &mut plain,
+                    chars[start..i].iter().collect(),
+                    "hl-comment",
+                );
+                continue;
+            }
+        }
+        if line_comment_len > 0 {
             let start = i;
-            i = block_comment_end(
-                &chars,
-                i + start_delimiter.chars().count(),
-                start_delimiter,
-                end_delimiter,
-                lexical.nested_block_comments,
-            );
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
             push_styled_code(
                 &mut ops,
                 &mut plain,
@@ -830,6 +833,18 @@ pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
         if let Some(end) = raw_string_end(&chars, i, lexical.raw_string_prefixes) {
             let start = i;
             i = end;
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-string",
+            );
+            continue;
+        }
+
+        if lexical.raw_string_quotes.contains(&chars[i]) {
+            let start = i;
+            i = quoted_string_end(&chars, i, chars[i], false, false);
             push_styled_code(
                 &mut ops,
                 &mut plain,
@@ -1083,6 +1098,45 @@ mod tests {
         let ops = parse("```python\n\"\"\"doc\"\"\"\n# comment\n```\n");
         assert!(tagged_text(&ops, "hl-string").contains(&"\"\"\"doc\"\"\"".to_string()));
         assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
+    }
+
+    #[test]
+    fn additional_language_lexical_rules() {
+        let go = parse("```go\n// comment\nvar s = `raw // text`\nvar n = 0x2a\n```\n");
+        assert!(tagged_text(&go, "hl-comment").contains(&"// comment".to_string()));
+        assert!(tagged_text(&go, "hl-string").contains(&"`raw // text`".to_string()));
+        assert!(!tagged_text(&go, "hl-comment")
+            .iter()
+            .any(|text| text.contains("raw //")));
+        assert!(tagged_text(&go, "hl-number").contains(&"0x2a".to_string()));
+
+        let java = parse("```java\n# not a comment\nclass Example {}\n```\n");
+        assert!(!tagged_text(&java, "hl-comment")
+            .iter()
+            .any(|text| text.contains("# not")));
+
+        let lua = parse("```lua\n-- line\n--[[ long\ncomment ]]\nlocal x = 8 // 2\n```\n");
+        let lua_comments = tagged_text(&lua, "hl-comment");
+        assert!(lua_comments.contains(&"-- line".to_string()));
+        assert!(lua_comments.contains(&"--[[ long\ncomment ]]".to_string()));
+        assert!(!lua_comments.iter().any(|text| text.contains("// 2")));
+
+        let haskell =
+            parse("```haskell\n-- line\n{- outer {- inner -} outer -}\nfoo' = \"text\"\n```\n");
+        assert!(tagged_text(&haskell, "hl-comment")
+            .contains(&"{- outer {- inner -} outer -}".to_string()));
+        assert!(tagged_text(&haskell, "hl-string").contains(&"\"text\"".to_string()));
+        assert!(!tagged_text(&haskell, "hl-string")
+            .iter()
+            .any(|text| text.contains("foo'")));
+    }
+
+    #[test]
+    fn unicode_tokens_keep_character_boundaries() {
+        let ops = parse("```rust\nlet 🦀 = 0x2a; // 🦀\n```\n");
+        assert!(tagged_text(&ops, "hl-keyword").contains(&"let".to_string()));
+        assert!(tagged_text(&ops, "hl-number").contains(&"0x2a".to_string()));
+        assert!(tagged_text(&ops, "hl-comment").contains(&"// 🦀".to_string()));
     }
 
     #[test]

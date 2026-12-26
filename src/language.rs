@@ -36,6 +36,8 @@ pub struct LexicalSpec {
     pub block_comments: &'static [(&'static str, &'static str)],
     pub nested_block_comments: bool,
     pub string_quotes: &'static [char],
+    /// Quote characters whose contents are raw and have no escapes.
+    pub raw_string_quotes: &'static [char],
     pub raw_string_prefixes: &'static [&'static str],
     pub triple_quoted: bool,
     pub rust_lifetimes: bool,
@@ -51,6 +53,7 @@ impl LexicalSpec {
         block_comments: &[("/*", "*/")],
         nested_block_comments: false,
         string_quotes: &['\'', '"', '`'],
+        raw_string_quotes: &[],
         raw_string_prefixes: &[],
         triple_quoted: false,
         rust_lifetimes: false,
@@ -64,6 +67,7 @@ impl LexicalSpec {
         block_comments: &[("/*", "*/")],
         nested_block_comments: false,
         string_quotes: &['\'', '"'],
+        raw_string_quotes: &[],
         raw_string_prefixes: &[],
         triple_quoted: false,
         rust_lifetimes: false,
@@ -104,6 +108,27 @@ impl LexicalSpec {
         number_mode: NumberMode::Decimal,
         ..Self::C_LIKE
     };
+    pub const GO: Self = Self {
+        string_quotes: &['\'', '"'],
+        raw_string_quotes: &['`'],
+        ..Self::C_LIKE
+    };
+    pub const LUA: Self = Self {
+        line_comments: &["--"],
+        block_comments: &[("--[[", "]]")],
+        string_quotes: &['\'', '"'],
+        ..Self::C_LIKE
+    };
+    pub const HASKELL: Self = Self {
+        line_comments: &["--"],
+        block_comments: &[("{-", "-}")],
+        nested_block_comments: true,
+        // Haskell identifiers may contain apostrophes; leave char
+        // literals to the plain fallback rather than treating every
+        // apostrophe as a string delimiter.
+        string_quotes: &['"'],
+        ..Self::C_LIKE
+    };
 }
 
 pub static GENERIC_LEXICAL: LexicalSpec = LexicalSpec::GENERIC;
@@ -142,8 +167,8 @@ const LANGS: &[Lang] = &[
         &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "c++", "h++"],
         LexicalSpec::C_LIKE,
     ),
-    lang("C#", "c-sharp", &["cs"]),
-    lang("Java", "java", &["java"]),
+    lang_with_lexical("C#", "c-sharp", &["cs"], LexicalSpec::C_LIKE),
+    lang_with_lexical("Java", "java", &["java"], LexicalSpec::C_LIKE),
     lang_with_lexical(
         "Python",
         "python3",
@@ -164,9 +189,9 @@ const LANGS: &[Lang] = &[
     ),
     lang_with_lexical("JSX", "jsx", &["jsx"], LexicalSpec::JAVASCRIPT),
     lang_with_lexical("Rust", "rust", &["rs"], LexicalSpec::RUST),
-    lang("Go", "go", &["go"]),
-    lang("Kotlin", "kotlin", &["kt", "kts"]),
-    lang("Swift", "swift", &["swift"]),
+    lang_with_lexical("Go", "go", &["go"], LexicalSpec::GO),
+    lang_with_lexical("Kotlin", "kotlin", &["kt", "kts"], LexicalSpec::C_LIKE),
+    lang_with_lexical("Swift", "swift", &["swift"], LexicalSpec::C_LIKE),
     lang_with_lexical(
         "Ruby",
         "ruby",
@@ -180,11 +205,11 @@ const LANGS: &[Lang] = &[
         &["pl", "pm", "al", "perl", "t"],
         LexicalSpec::HASH,
     ),
-    lang("Lua", "lua", &["lua"]),
+    lang_with_lexical("Lua", "lua", &["lua"], LexicalSpec::LUA),
     lang("R", "r", &["r", "rout", "rhistory"]),
     lang("Julia", "julia", &["jl"]),
-    lang("Scala", "scala", &["scala"]),
-    lang("Haskell", "haskell", &["hs"]),
+    lang_with_lexical("Scala", "scala", &["scala"], LexicalSpec::C_LIKE),
+    lang_with_lexical("Haskell", "haskell", &["hs"], LexicalSpec::HASKELL),
     lang("Common Lisp", "commonlisp", &["lisp", "asd"]),
     lang("Scheme", "scheme", &["scm", "ss"]),
     lang("OCaml", "ocaml", &["ml", "mli", "mll", "mly"]),
