@@ -1,231 +1,239 @@
-# TODO — Feature-module re-architecture (App → host + registered features)
+# TODO — Recommended internal modularization plan
 
-Status: **PLAN ONLY — awaiting review. No implementation started.**
-Baseline: `4c3d0cb` (66 tests green, clippy/fmt clean, pushed to `main`).
+Status: **PLAN ONLY — no implementation started.**
+Baseline: `e5d9129`; the working tree was clean when this plan was written.
 
 ## Goal
 
-`src/app.rs` is 3,341 lines: the pane tree, tab/file core, and four
-unrelated features (find, palette, preview, autofill) all live in one
-`App` struct, with feature state scattered across ~25 `App` fields and
-feature logic interleaved in `handle_key`, `wire_editor`, and
-`apply_worker_result`.
+Reduce the responsibilities concentrated in `src/app.rs` by separating:
 
-Re-architect to a host + registered-features model:
+- application coordination from feature implementation;
+- pane/tab models from GTK pane/tab views;
+- commands and hotkeys from palette presentation;
+- feature state, timers, and worker results from the host;
+- pure text/search/preview logic from GTK and file I/O.
 
-- `App` becomes the **host**: window/overlay, pane tree, tabs,
-  file open/save/quit, external-change poll, CSS, key dispatch,
-  worker-result routing, and the feature registry.
-- Each feature is a self-contained module owning its widgets, state,
-  generation counters, signal wiring, hotkeys, palette commands, and
-  worker-result handling.
-- `App` manages a **library of registered features** and dispatches
-  to them through one trait. Adding a feature = one new module + one
-  registration line; no edits to `App` internals.
+This is an **internal modularization plan**, not a plugin-system plan.
 
-## Non-goals
+## Guiding decisions
 
-- No behavior change: hotkeys, find UX, palette modes, preview,
-  ghost auto-fill, worker coalescing, and all invariants in
-  `AGENTS.md` stay as-is.
-- No dynamic/runtime plugin loading (no `.so`, no config-driven
-  enable/disable). Registration is compile-time only.
-- No new features. No theming/LSP/sidebar/status bar (still out of
-  scope per `REQUIREMENTS.md`).
-- Core file/tab/pane operations are **not** features — they are the
-  host. Only add-on features plug in.
+1. Use concrete feature modules/controllers initially. Do **not** introduce a
+   universal `Feature` trait or `Rc<RefCell<Vec<Box<dyn Feature>>>>` registry.
+2. Use one typed `Action`/`CommandId` registry for command metadata, hotkeys,
+   and palette commands. Do not retain parallel string-based dispatch.
+3. Make the palette a reusable UI component with item providers. It is not a
+   feature merely because it has state.
+4. Separate the workspace/pane model from its GTK view and centralize tab
+   identity/lookups.
+5. Give find, preview, and autofill concrete controllers that own their state,
+   generations, timers, and result handling. The host coordinates them.
+6. Route worker results explicitly by target/type. Do not use registration
+   order or “first claim wins” as the routing policy.
+7. Structural phases should preserve behavior. Performance or behavior changes
+   are separate follow-ups with their own tests and verification.
 
-## Target layout
+## Explicit non-goals
 
-```
-src/
-  main.rs            entry, set_self, language-spec install
-  app.rs             HOST ONLY: App, Tree, Leaf, TabEntry, files,
-                     quit/close flows, key dispatch, worker routing,
-                     CSS, external-change poll, registry accessors
-  feature.rs         Feature trait + CommandDef + registry helpers
-  features/
-    mod.rs           register_all() -> Vec<Box<dyn Feature>>
-    find.rs          FindFeature    (was: App find fields/methods)
-    palette.rs       PaletteFeature (was: App palette fields/methods)
-    preview.rs       PreviewFeature (was: open_preview/submit_preview)
-    autofill.rs      AutofillFeature(was: schedule_autofill, ghost keys)
-  editor.rs, find.rs, language.rs, config.rs, preview.rs, worker.rs
-                     unchanged (pure logic / widgets, no App knowledge)
-```
+- No dynamic/runtime plugin loading or config-driven plugin enable/disable.
+- No new editor features, theming system, LSP, sidebar, status bar, or other
+  scope expansion.
+- No wholesale replacement of GtkSourceView, GTK, the worker thread, or the
+  existing undo model.
+- No fixed line-count target for `app.rs`; the goal is clear ownership, not an
+  arbitrary size.
+- No behavior change during the structural refactor unless a phase explicitly
+  calls it out and verifies it separately.
 
-Estimated end state: `app.rs` ~1,600 lines (core + tests), features
-~1,700 lines total, trait ~150 lines.
+## Target responsibilities
 
-## The `Feature` trait (src/feature.rs)
+The exact file names may be adjusted, but responsibilities should remain
+clear:
 
-Lean hook set — only what the four features actually need. Hooks
-take `&App` for read/submit-style work and `&mut App` where host
-state must change. Features never hold an `Rc<App>`; signal
-handlers capture `Weak<App>` via the existing `self_rc()` pattern.
-
-```rust
-pub trait Feature {
-    fn name(&self) -> &'static str;
-
-    /// Widgets to add as overlay children (find bar, palette box).
-    /// Default: none. Called once from App::new.
-    fn overlay_widgets(&self) -> Vec<gtk::Widget> { vec![] }
-
-    /// Install signal handlers. Called from App::wire_ui(), i.e.
-    /// AFTER set_self(), so Weak<App> closures are live.
-    fn wire(&mut self) {}
-
-    /// Palette commands contributed. Ids are globally unique;
-    /// the palette aggregates core commands + every feature's.
-    fn commands(&self) -> Vec<CommandDef> { vec![] }
-
-    /// Run a palette command by id. Return true if handled.
-    fn run_command(&mut self, app: &mut App, id: &str) -> bool { let _ = (app, id); false }
-
-    /// Key handling, in registration order. Return true if handled.
-    fn handle_key(&mut self, app: &mut App, keyval: gdk::Key, state: ModifierType) -> bool { ... }
-
-    /// Worker-result routing. Return true if claimed.
-    fn handle_worker_result(&mut self, app: &mut App, result: WorkerResult) -> bool { ... }
-
-    /// Buffer `changed` (dirty marking stays in the host's
-    /// wire_editor; features only do their debounced work).
-    fn on_buffer_changed(&self, app: &App, editor: &Rc<RefCell<EditorTab>>) {}
-
-    /// Editor tab created; features install their own buffer/view
-    /// handlers here (autofill's cursor-moved ghost dismissal).
-    fn on_editor_created(&self, app: &App, editor: &Rc<RefCell<EditorTab>>) {}
-
-    fn as_any(&self) -> &dyn Any { ... }          // typed access for tests
-    fn as_any_mut(&mut self) -> &mut dyn Any { ... }
-}
-
-pub struct CommandDef { pub name: &'static str, pub id: &'static str, pub shortcut: &'static str }
+```text
+src/main.rs          process setup and application composition
+src/app.rs           host coordination: window, files, quit, high-level actions
+src/commands.rs      typed actions, command metadata, key/palette dispatch
+src/workspace.rs     pane/tree model, tab identity, tab lookup
+src/pane_view.rs     GTK panes, stacks, tab bars, reparenting
+src/palette.rs       reusable list-palette component and item providers
+src/features/mod.rs  concrete feature/controller collection
+src/features/find.rs       FindController and FindBar
+src/features/preview.rs    PreviewController
+src/features/autofill.rs   AutofillController
+src/editor.rs        EditorTab GTK integration
+src/text.rs          pure text transformations and offset/range helpers
+src/files.rs         file I/O boundary
+src/find.rs          pure regex/search helpers and shared search options
+src/preview.rs       pure Markdown parsing and typed render operations
+src/worker.rs        worker transport and explicit result delivery
+src/language.rs      curated language registry
+src/config.rs        configuration schema and loading
 ```
 
-### Registry storage
+A concrete `Features` collection is sufficient for now. A common trait should
+only be reconsidered if a later, concrete need demonstrates that it removes
+more complexity than it adds.
 
-```rust
-pub struct App {
-    ...
-    features: Rc<RefCell<Vec<Box<dyn Feature>>>>,
-}
-```
+## Execution phases
 
-`Rc<RefCell<…>>` is deliberate: dispatch needs `&mut App` and a
-mutable feature at the same time (impossible with a plain
-`Vec<Box<dyn Feature>>` field borrow), and `wire()` closures need
-to reach features through `Weak<App>` after `set_self()`. The
-inner `RefCell` borrow is independent of the `&mut App` borrow, so
-this preserves the capture-then-borrow invariant: closures still
-use `try_borrow`/`try_borrow_mut`, and dispatch happens only while
-the host's own borrow is the one held by the key/worker entry point.
+Each phase should be independently buildable and verified with formatting,
+clippy, tests, and the relevant interactive smoke checks. Use a refactor
+branch and one commit per phase; do not merge until the final verification.
 
-`App::new` constructs the features, adds their `overlay_widgets()`
-to the overlay, and stores them. `App::wire_ui()` iterates and
-calls `wire()` on each. `App::all_commands()` = core `commands()`
-(static) + every feature's `commands()`.
+### Phase 0 — Establish the baseline
 
-### Dispatch order (preserves today's precedence)
+- Confirm the branch and clean starting state.
+- Run:
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --all-targets -- -D warnings`
+  - `cargo build --release`
+  - `xvfb-run -a cargo test --release`
+- Record the current interactive behavior for find/replace, palette modes,
+  preview, autofill, tabs/splits, close/quit, and file opening/saving.
 
-1. `Ctrl+K` chord state (host): second key resolves to a command
-   id (`save_all`, `close_all_pane`, `focus_*`, `preview_side`)
-   and goes through `run_command`. Unrecognized chord falls through.
-2. `Ctrl+K` sets `pending_k`.
-3. Features in registration order: **Autofill** (ghost Tab/Esc/
-   dismiss-on-other-key), **Palette** (Esc gate while visible,
-   `Ctrl+Shift+P` / `Ctrl+P` / `Ctrl+G`), **Find** (`Ctrl+F`/`H`,
-   `Alt+R`/`C`/`W`), **Preview** (`Ctrl+Shift+V`).
-4. Host hotkeys: `F11`, `Ctrl+Tab`/`PageUp`/`PageDown`,
-   `Ctrl+1..9`, arrows (move tab), undo/redo, zoom, `Ctrl+Shift+K`,
-   `Ctrl+Shift+V` handled in step 3 — everything else maps to
-   `run_command` where a command already exists.
-5. Printable insertion → Autofill schedule (via `&App` hook).
+### Phase 1 — Typed commands and reusable palette
 
-Worker delivery: `apply_worker_result` iterates features; first
-claim wins. `Load` is claimed by no feature and stays in the host.
-Generation counters move with their feature (`find_gen`/`replace_gen`
-→ Find, `preview_gen` → Preview, `autofill_gen` → Autofill); stale
-checks move with the handlers that own them.
+- Add `commands.rs` with typed `Action`/`CommandId` and command metadata.
+- Make command metadata, keyboard dispatch, chord resolution, and palette
+  command entries use the same action definitions.
+- Replace dynamic palette string IDs with typed targets for actions, paths,
+  directories, languages, and go-to-line.
+- Extract the reusable list-palette component: widgets, filtering, selection,
+  scrolling, and open/close behavior.
+- Keep command, Quick Open, go-to-line, and language selection as providers;
+  do not make `PaletteFeature` a trait-registered feature.
+- Preserve current modal and chord precedence explicitly rather than relying
+  on feature registration order.
+- Add tests for action uniqueness/dispatch and palette/hotkey consistency;
+  retain existing palette and keyboard regression tests.
 
-### Feature inventory
+### Phase 2 — Workspace model, pane view, and tab identity
 
-| Feature | Owns | Commands | Hooks used |
-|---|---|---|---|
-| `FindFeature` | bar widgets, flags, matches/current, both gens, highlights, replace | `find`, `replace` | `overlay_widgets`, `wire`, `commands`, `run_command`, `handle_key`, `handle_worker_result` |
-| `PaletteFeature` | blocker/box/entry/rows, `PaletteMode`, items, `quick_open_dir`, `list_dir_entries` | `go_to_line`, `quick_open`, `set_language` | `overlay_widgets`, `wire`, `commands`, `run_command`, `handle_key` |
-| `PreviewFeature` | `preview_gen`, `open_preview`, `submit_preview_for`, debounce | `preview`, `preview_side` | `commands`, `run_command`, `handle_key`, `handle_worker_result`, `on_buffer_changed` |
-| `AutofillFeature` | `autofill_gen`, debounce, ghost key handling | — | `handle_key`, `handle_worker_result`, `on_buffer_changed` (schedule), `on_editor_created` (cursor-moved) |
+- Separate the pane/tree model from GTK widgets.
+- Introduce a typed tab ID and centralize tab lookup/indexing, replacing
+  repeated full-tree scans where practical.
+- Move `GtkPaned`, `GtkStack`, tab-bar construction, visibility, and
+  reparenting into the pane view.
+- Keep file/tab/pane operations as host/workspace responsibilities, not a
+  `CoreFeature` plugin.
+- Preserve split creation, tab moving, close-all, quit, and last-leaf merging
+  behavior. Keep close/quit continuations host-local unless they obstruct the
+  model/view boundary.
+- Add pure model tests where possible and retain the existing GTK reparenting
+  and mapping regressions.
 
-Palette pseudo-ids (`dir:`, `file:`, `lang:`, `goto`, `up:`) stay
-inside `PaletteFeature`; real command ids delegate to
-`App::run_command`, which tries features first, then host commands.
-`PendingKind::OpenPreview` becomes `run_command("preview")`.
+### Phase 3 — Extract Find as a concrete controller
 
-## Phases (each independently green: fmt + clippy + tests + smoke)
+- Move find bar widgets, options, matches, current index, generations,
+  highlighting, and replacement behavior into `FindController`/`FindBar`.
+- Share search options and result types between the UI, pure find logic, and
+  worker jobs.
+- Give find results an explicit target and controller; do not route them
+  through a generic first-claim feature hook.
+- Move the find tests alongside the controller/pure search logic.
+- Preserve current coalescing and replacement semantics initially. Changes to
+  replacement matching or per-tab coalescing belong in a later follow-up.
 
-- **Phase 0 — baseline.** ✅ Done: quality-push commit `4c3d0cb` pushed.
-- **Phase 1 — trait + registry plumbing, extract Find.**
-  Add `feature.rs` + `features/mod.rs`; `App` gains the registry,
-  `wire_ui`/`apply_worker_result`/`handle_key` dispatch through it;
-  move all find state/methods to `features/find.rs`. Host keeps
-  `open_find`/`close_find`/`refresh_find` only as one-line
-  delegations during this phase if tests need them. Move the
-  `find_next_moves_only_current_tag` test into `features/find.rs`.
-- **Phase 2 — extract Palette.** Move palette widgets/state/modes
-  to `features/palette.rs`; `all_commands()` aggregation live.
-  Move `list_dir_entries` + its test there.
-- **Phase 3 — extract Preview.** Move `open_preview` /
-  `submit_preview_for` / debounce from `wire_editor` /
-  `Load` handling to `features/preview.rs`.
-- **Phase 4 — extract Autofill.** Move `schedule_autofill`, ghost
-  keys, cursor-moved handler to `features/autofill.rs`.
-- **Phase 5 — dispatch cleanup.** Chord → command ids; remove all
-  remaining host delegations and dead helpers; `commands()` becomes
-  host-only static list. Final `app.rs` audit: no feature state
-  fields remain.
-- **Phase 6 — docs + verification.** Update `AGENTS.md`
-  architecture section (trait, registration, dispatch order);
-  delete this file (fold into `AGENTS.md` if anything remains);
-  full `cargo build --release` + `xvfb-run cargo test --release`
-  + interactive smoke (find, palette, preview, ghost, splits).
+### Phase 4 — Extract Preview as a concrete controller
 
-## Risks / invariants (must not regress)
+- Move preview opening, source linking, debounce scheduling, generation state,
+  and preview-result application into `PreviewController`.
+- Keep Markdown parsing separate from GTK rendering and image loading.
+- Use explicit source/preview identities internally without changing the
+  existing visible deduplication behavior during this phase.
+- Preserve the current initial-render behavior for now; moving initial parse
+  work to the worker is a separate performance change.
+- Retain preview parsing/rendering tests and add controller/result-routing
+  coverage where it does not require GTK.
 
-- **Capture-then-borrow**: feature signal closures use
-  `Weak<App>` + `try_borrow(_mut)` exactly as today; no `RefCell`
-  borrow is held across `set_text`, signal handlers, or timers.
-- **Wire after `set_self()`**: `wire()` is only called from
-  `App::wire_ui()`, never from `App::new`.
-- **Generation-counter timers**: debounce timers capture cloned
-  `Arc<AtomicU64>` counters owned by the feature; stale timers
-  bail on mismatch. No stored `SourceId`s.
-- **Char offsets, not byte offsets** for all buffer operations.
-- **GtkStack reparenting** (`add_tab_to_leaf`) is host-only and
-  untouched by this refactor.
-- **Worker staleness**: generation checks stay in the feature
-  handler that owns the counter; `deliver_worker_result` still
-  uses `try_borrow_mut`.
-- **No behavior drift**: every phase is verified by the existing
-  66 tests plus a manual hotkey smoke; phases are separate commits
-  so a regression can be bisected to one feature.
+### Phase 5 — Extract Autofill as a concrete controller
 
-## Decisions to confirm (recommendations in brackets)
+- Move ghost key handling, debounce scheduling, generation state, and
+  autofill-result application into `AutofillController`.
+- Keep ghost text and cursor movement in the editor view, with the controller
+  coordinating scheduling and stale-result rejection.
+- Preserve focus rules, dismissal behavior, character offsets, and timer
+  generation semantics.
+- Move the relevant autofill tests with the controller/pure suggestion logic.
 
-1. **Registry storage**: `Rc<RefCell<Vec<Box<dyn Feature>>>>`
-   (needed for simultaneous `&mut App` + `&mut feature` dispatch)
-   vs. concrete typed fields (no trait needed, but then it's not a
-   plugin system). **[Registry.]**
-2. **Host commands stay in `App`** (`new`/`open`/`save`/pane ops)
-   vs. a `CoreFeature`. **[Stay in `App`.]**
-3. **Compile-time registration only**, no dynamic loading or
-   config toggles. **[Yes.]**
-4. **Dispatch order** as listed above (Autofill → Palette → Find
-   → Preview → host). **[Approve.]**
-5. **Lean trait** (8 hooks + `as_any` for tests) — add
-   `on_focus_changed`/`on_tab_closed` only if a phase proves it
-   necessary. **[Lean.]**
-6. **Branch strategy**: implement on `refactor/features` (one
-   commit per phase), merge to `main` when Phase 6 is green, vs.
-   committing phases directly to `main`. **[Branch.]**
+### Phase 6 — Separate supporting responsibilities
+
+- Move generic character/byte range and pure line-editing helpers into
+  `text.rs` where they are shared beyond `EditorTab`.
+- Give file loading/saving/metadata a clear `files.rs` boundary; do not make a
+  file operation mutate GTK state implicitly.
+- Consolidate language metadata in `language.rs` rather than adding more
+  scattered special cases.
+- Keep preview parsing/render operations typed and separate from GTK apply
+  logic.
+- Configuration schema/default generation may be simplified with serde, but
+  this is lower priority than the structural work.
+
+### Phase 7 — Remove implicit ownership where practical
+
+- Replace the remaining global `EDITOR_APP`/`SELF_WEAK` dependencies with
+  explicit composition and application-scoped callbacks/dispatch where
+  feasible.
+- Do not introduce another global registry or another nested `RefCell` to
+  solve feature dispatch.
+- If global self references remain temporarily during extraction, preserve
+  the existing initialization and capture-then-borrow rules; the final design
+  should make initialization order explicit.
+
+### Phase 8 — Separate behavioral/performance follow-ups
+
+Evaluate these only after the structural refactor is green, and give each its
+own decision and tests:
+
+- coalescing worker jobs per tab/feature rather than globally by kind;
+- parsing the initial preview on the worker;
+- moving Quick Open directory listing, external-change metadata checks, and
+  image decoding off the main thread;
+- revisiting synchronous save behavior and its close/quit continuation
+  semantics.
+
+Do not silently bundle these changes into the no-behavior-change refactor.
+
+### Phase 9 — Documentation and final verification
+
+- Update `AGENTS.md` architecture documentation to describe the concrete
+  modules and dispatch/ownership rules.
+- Update user documentation only if behavior or usage changes.
+- Fold this plan into the project documentation or remove it when complete.
+- Run all release checks again and perform interactive smoke testing for:
+  - find, replace one/all, regex/case/word toggles;
+  - every palette mode, keyboard chords, and quick open;
+  - preview initial/live rendering and splitting/moving;
+  - autofill accept/dismiss and stale timers;
+  - tabs, splits, close-all, quit, and dirty prompts;
+  - open/save/save-as/config reload and external-change handling.
+
+## Invariants to preserve throughout
+
+- Capture values before borrowing; never hold a `RefCell` borrow across a
+  call that can re-borrow it.
+- Wire signal handlers only after the required application references exist;
+  do not capture a dead weak reference.
+- Use generation-counter timers, not stored `SourceId`s that may already have
+  fired.
+- Use character offsets for GTK buffer operations and byte offsets only for
+  Rust string slicing.
+- Preserve the tested `GtkStack` reparenting and visibility behavior.
+- Keep language specs bundled and installed before language lookup.
+- Keep dialogs native and retain system-GTK theming.
+- Keep jobs short and bounded; use immutable snapshots and discard stale
+  worker results.
+- Do not add recursive walks, indexing, long-running background jobs,
+  chunking, or priority queues.
+
+## Definition of done
+
+- `app.rs` coordinates the host and concrete controllers rather than owning
+  feature-specific state and behavior.
+- Commands and hotkeys share typed action definitions.
+- Palette behavior is reusable and independent of individual features.
+- Workspace model/view and tab identity are separated.
+- Worker results have explicit routing and stale-result protection.
+- No universal plugin/feature trait registry has been introduced.
+- Formatting, clippy, release build, all tests, and interactive smoke checks
+  pass without compiler warnings or behavior regressions.
