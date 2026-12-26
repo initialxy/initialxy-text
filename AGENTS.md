@@ -24,14 +24,14 @@ The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
 asynchronous initial preview rendering, a typed Markdown document model,
-stable scroll anchors, layout-spaced rules, shared find-tag construction, and source-scoped preview scheduling. 154 tests
+stable scroll anchors, layout-spaced rules, shared find-tag construction, and source-scoped preview scheduling. 155 tests
 passing, zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 154 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 155 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —

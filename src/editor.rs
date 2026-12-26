@@ -924,4 +924,81 @@ mod tests {
             tab.text()
         );
     }
+
+    /// Compare representative lexical contexts where GtkSourceView exposes
+    /// context classes. This is coverage, not a claim of full parity.
+    #[gtk::test]
+    fn representative_gtk_and_preview_language_cases() {
+        crate::install_language_specs();
+        let scheme = sourceview5::StyleSchemeManager::default().scheme("Adwaita-dark");
+        for (path, fence, source, token, editor_class, preview_tag) in [
+            (
+                "sample.rs",
+                "rust",
+                "let x = \"text\"; // comment\n",
+                "text",
+                "string",
+                "hl-string",
+            ),
+            (
+                "sample.py",
+                "python",
+                "# comment\n\"text\"\n",
+                "comment",
+                "comment",
+                "hl-comment",
+            ),
+            (
+                "sample.java",
+                "java",
+                "class Example { String s = \"raw\"; }\n",
+                "raw",
+                "string",
+                "hl-string",
+            ),
+            (
+                "sample.lua",
+                "lua",
+                "--[[ long ]]\n",
+                "long",
+                "comment",
+                "hl-comment",
+            ),
+            (
+                "sample.sql",
+                "sql",
+                "SELECT 'x';\n",
+                "x",
+                "string",
+                "hl-string",
+            ),
+        ] {
+            let mut tab = EditorTab::new(&Config::default(), scheme.as_ref());
+            tab.path = Some(PathBuf::from(path));
+            tab.set_text(source);
+            tab.buffer
+                .ensure_highlight(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+            let offset = source.find(token).expect("test token") as i32;
+            let classes = tab
+                .buffer
+                .context_classes_at_iter(&tab.buffer.iter_at_offset(offset));
+            assert!(
+                classes.iter().any(|class| class.as_str() == editor_class),
+                "{path}: GtkSourceView classes for {token:?} were {classes:?}"
+            );
+
+            let ops = crate::preview::parse(&format!("```{fence}\n{source}```\n"));
+            let has_preview_tag = ops.iter().any(|op| match op {
+                crate::preview::RenderOp::Text { text, tags }
+                | crate::preview::RenderOp::Link { text, tags, .. } => {
+                    text.contains(token) && tags.iter().any(|tag| tag == preview_tag)
+                }
+                _ => false,
+            });
+            assert!(
+                has_preview_tag,
+                "{path}: preview did not tag {token:?} as {preview_tag}: {ops:?}"
+            );
+        }
+    }
 }
