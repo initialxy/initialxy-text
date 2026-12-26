@@ -3,6 +3,9 @@
 //! Source ranges use character offsets, matching GTK text-buffer offsets.
 //! Generated inline markers have a zero-width range at their insertion point.
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -67,6 +70,57 @@ impl Document {
     pub fn block(&self, id: BlockId) -> Option<&Block> {
         self.blocks.iter().find(|block| block.id == id)
     }
+}
+
+/// Assign content-derived identities after parsing. Source ranges are
+/// deliberately excluded: inserting text before a block moves its range
+/// without changing the block's identity. Occurrence suffixes keep
+/// repeated blocks unique without making ordinary edits renumber them.
+pub(crate) fn assign_stable_ids(document: &mut Document) {
+    let mut occurrences = BTreeMap::<u64, u64>::new();
+    let mut used = BTreeSet::<u64>::new();
+    for block in &mut document.blocks {
+        let base = stable_block_hash(&block.kind);
+        let occurrence = occurrences.entry(base).or_insert(0);
+        let mut candidate = base.wrapping_add(*occurrence);
+        while !used.insert(candidate) {
+            candidate = candidate.wrapping_add(1);
+        }
+        *occurrence += 1;
+        block.id = BlockId(candidate);
+    }
+}
+
+fn stable_block_hash(kind: &BlockKind) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    match kind {
+        BlockKind::Text { inlines } => {
+            0u8.hash(&mut hasher);
+            inlines.len().hash(&mut hasher);
+            for inline in inlines {
+                // Inline source ranges move with edits and are not
+                // part of the block's identity.
+                inline.text.hash(&mut hasher);
+                inline.tags.hash(&mut hasher);
+                inline.link.hash(&mut hasher);
+            }
+        }
+        BlockKind::Code(code) => {
+            1u8.hash(&mut hasher);
+            code.language.hash(&mut hasher);
+            code.text.hash(&mut hasher);
+        }
+        BlockKind::Rule => 2u8.hash(&mut hasher),
+        BlockKind::Table(table) => {
+            3u8.hash(&mut hasher);
+            table.rows.hash(&mut hasher);
+        }
+        BlockKind::Image(image) => {
+            4u8.hash(&mut hasher);
+            image.url.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// Convert pulldown-cmark's UTF-8 byte ranges to character ranges.

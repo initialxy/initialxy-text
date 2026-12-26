@@ -2,8 +2,8 @@
 //! GTK rendering and image decoding live in `preview_view.rs`.
 
 use crate::document::{
-    Block, BlockId, BlockKind, CodeBlock, Document, ImageBlock, Inline, SourceMap, SourceRange,
-    TableBlock,
+    assign_stable_ids, Block, BlockId, BlockKind, CodeBlock, Document, ImageBlock, Inline,
+    SourceMap, SourceRange, TableBlock,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -34,6 +34,41 @@ pub enum RenderOp {
     /// A horizontal rule, rendered as a full-width separator widget
     /// (a fixed run of dashes never reaches the column edge).
     Rule,
+}
+
+/// The operation range belonging to one typed document block. These
+/// ranges let the GTK adapter record buffer offsets without adding
+/// marker operations to the compatibility `parse()` stream.
+#[derive(Debug, PartialEq)]
+pub struct RenderedBlock {
+    pub id: BlockId,
+    pub op_start: usize,
+    pub op_end: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct RenderBatch {
+    pub ops: Vec<RenderOp>,
+    pub blocks: Vec<RenderedBlock>,
+}
+
+impl RenderBatch {
+    /// Build a batch for tests and compatibility callers that already
+    /// have a flat operation stream. Real parses use `render_batch` so
+    /// every typed block retains its identity.
+    #[cfg(test)]
+    pub fn from_ops(ops: Vec<RenderOp>) -> Self {
+        let op_end = ops.len();
+        let blocks = (op_end > 0)
+            .then_some(RenderedBlock {
+                id: BlockId(0),
+                op_start: 0,
+                op_end,
+            })
+            .into_iter()
+            .collect();
+        Self { ops, blocks }
+    }
 }
 
 struct Flow {
@@ -139,16 +174,19 @@ impl<'a> DocumentBuilder<'a> {
 
     fn finish(mut self) -> Document {
         self.finish_flow();
+        assign_stable_ids(&mut self.document);
         self.document
     }
 }
 
-/// Convert the pure document to the existing renderer's operation stream.
-/// This is the compatibility boundary; GTK does not need to know about
-/// `Document`, `Block`, or `Inline` yet.
-pub fn render_document(document: &Document) -> Vec<RenderOp> {
+/// Convert a typed document to flat operations plus per-block ranges.
+/// The operation stream remains compatible with the existing renderer;
+/// the ranges let it derive buffer anchors for scroll restoration.
+pub fn render_batch(document: &Document) -> RenderBatch {
     let mut ops = Vec::new();
+    let mut blocks = Vec::new();
     for block in &document.blocks {
+        let op_start = ops.len();
         match &block.kind {
             BlockKind::Text { inlines } => {
                 for inline in inlines {
@@ -190,11 +228,23 @@ pub fn render_document(document: &Document) -> Vec<RenderOp> {
                 url: image.url.clone(),
             }),
         }
+        blocks.push(RenderedBlock {
+            id: block.id,
+            op_start,
+            op_end: ops.len(),
+        });
     }
-    ops
+    RenderBatch { ops, blocks }
+}
+
+/// Compatibility adapter for callers that only need the flat stream.
+pub fn render_document(document: &Document) -> Vec<RenderOp> {
+    render_batch(document).ops
 }
 
 /// Parse markdown into render ops. Pure: no GTK, safe off-thread.
+/// Retained as the compatibility API for existing callers and tests.
+#[allow(dead_code)]
 pub fn parse(markdown: &str) -> Vec<RenderOp> {
     render_document(&parse_document(markdown))
 }
@@ -324,10 +374,12 @@ pub fn parse_document(markdown: &str) -> Document {
                 TagEnd::Heading(_) => {
                     active.pop();
                     push_generated!("\n\n", vec!["body".into()]);
+                    builder.finish_flow();
                 }
                 TagEnd::Paragraph => {
                     if !in_table {
                         push_generated!("\n\n", vec!["body".into()]);
+                        builder.finish_flow();
                     }
                 }
                 TagEnd::Emphasis => {
@@ -1089,6 +1141,18 @@ mod tests {
             assert!(block.source_range.end <= markdown.chars().count());
         }
         assert_eq!(document, parse_document(markdown));
+    }
+
+    #[test]
+    fn insertion_before_keeps_unchanged_block_ids() {
+        let original = parse_document("Intro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n");
+        let edited = parse_document(
+            "A new paragraph before everything.\n\nIntro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n",
+        );
+        let (original_block, _) = find_code(&original);
+        let (edited_block, _) = find_code(&edited);
+        assert_eq!(original_block.id, edited_block.id);
+        assert_ne!(original_block.source_range, edited_block.source_range);
     }
 
     #[test]

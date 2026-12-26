@@ -165,7 +165,7 @@ pub enum WorkerResult {
     Preview {
         generation: u64,
         source_path: std::path::PathBuf,
-        ops: Vec<crate::preview::RenderOp>,
+        batch: crate::preview::RenderBatch,
     },
     Load {
         uid: TabId,
@@ -336,11 +336,15 @@ fn run_job(job: Job) -> WorkerResult {
             source_path,
             text,
             ..
-        } => WorkerResult::Preview {
-            generation: gen.value,
-            source_path,
-            ops: crate::preview::parse(&text),
-        },
+        } => {
+            let document = crate::preview::parse_document(&text);
+            let batch = crate::preview::render_batch(&document);
+            WorkerResult::Preview {
+                generation: gen.value,
+                source_path,
+                batch,
+            }
+        }
         Job::Load { uid, path } => WorkerResult::Load {
             uid,
             outcome: crate::files::load(&path).map_err(|e| e.to_string()),
@@ -392,7 +396,7 @@ mod tests {
         let preview = WorkerResult::Preview {
             generation: 2,
             source_path: std::path::PathBuf::from("/tmp/a.md"),
-            ops: Vec::new(),
+            batch: crate::preview::RenderBatch::from_ops(Vec::new()),
         };
         assert_eq!(
             preview.target(),

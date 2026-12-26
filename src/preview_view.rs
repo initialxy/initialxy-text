@@ -1,7 +1,8 @@
 //! Native Markdown preview: pulldown-cmark events -> GtkTextBuffer with tags.
 //! No WebKit. Proportional prose, monospace code, and native table grids.
 
-use crate::preview::RenderOp;
+use crate::document::BlockId;
+use crate::preview::{RenderBatch, RenderOp};
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
@@ -12,6 +13,13 @@ use std::time::{Duration, SystemTime};
 
 pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
 pub type LinkRange = (i32, i32, String);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderedBlockOffset {
+    id: BlockId,
+    start: i32,
+    end: i32,
+}
 
 pub struct PreviewTab {
     pub view: gtk::TextView,
@@ -52,6 +60,9 @@ pub struct PreviewTab {
     /// Rendered link text ranges and destinations, used for click
     /// hit-testing without changing the read-only text buffer.
     pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
+    /// Buffer ranges for the most recently applied typed blocks. These
+    /// are derived render state, replaced together on every refresh.
+    rendered_block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
     table_sync_generation: Rc<Cell<u64>>,
     /// Invalidates deferred scroll restoration when a newer render arrives.
     render_generation: Rc<Cell<u64>>,
@@ -228,6 +239,7 @@ impl PreviewTab {
             table_grids: Rc::new(RefCell::new(Vec::new())),
             table_css_provider,
             link_ranges: Rc::new(RefCell::new(Vec::new())),
+            rendered_block_offsets: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
             render_generation: Rc::new(Cell::new(0)),
             user_scroll_epoch,
@@ -917,22 +929,49 @@ fn make_tags(
 }
 
 #[derive(Clone, Copy, Debug)]
+struct BlockScrollAnchor {
+    id: BlockId,
+    relative: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct ScrollSnapshot {
     value: f64,
     anchor: Option<(i32, i32)>,
+    block_anchor: Option<BlockScrollAnchor>,
 }
 
-fn capture_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow) -> ScrollSnapshot {
+fn capture_scroll(tab: &PreviewTab) -> ScrollSnapshot {
+    let view = &tab.view;
     let visible = view.visible_rect();
-    let anchor = view
+    let (anchor, block_anchor) = view
         .iter_at_location(view.left_margin(), visible.y().max(0))
         .map(|iter| {
+            let offset = iter.offset();
+            let block_anchor = {
+                let offsets = tab.rendered_block_offsets.borrow();
+                offsets
+                    .iter()
+                    .rev()
+                    .find(|block| {
+                        offset >= block.start
+                            && (offset < block.end
+                                || (block.start == block.end && offset == block.start))
+                    })
+                    .map(|block| BlockScrollAnchor {
+                        id: block.id,
+                        relative: offset - block.start,
+                    })
+            };
             let (line_y, _) = PreviewDecorationLayout::display_line_y_range(view, &iter);
-            (iter.offset(), visible.y() - line_y)
-        });
+            ((offset, visible.y() - line_y), block_anchor)
+        })
+        .unzip();
+    let block_anchor = block_anchor.flatten();
     ScrollSnapshot {
-        value: scrolled.vadjustment().value(),
+        value: tab.scrolled.vadjustment().value(),
         anchor,
+        block_anchor,
     }
 }
 
@@ -940,6 +979,7 @@ fn restore_scroll(
     view: &gtk::TextView,
     scrolled: &gtk::ScrolledWindow,
     snapshot: ScrollSnapshot,
+    block_offsets: &RefCell<Vec<RenderedBlockOffset>>,
     allow_retry: bool,
 ) -> bool {
     let adjustment = scrolled.vadjustment();
@@ -955,8 +995,24 @@ fn restore_scroll(
     {
         return false;
     }
+    let anchored_offset = {
+        let offsets = block_offsets.borrow();
+        snapshot.block_anchor.and_then(|anchor| {
+            offsets
+                .iter()
+                .find(|block| block.id == anchor.id)
+                .map(|block| {
+                    let length = (block.end - block.start).max(0);
+                    block.start + anchor.relative.clamp(0, length)
+                })
+        })
+    };
+    let anchor = match (snapshot.anchor, anchored_offset) {
+        (Some((_, delta)), Some(offset)) => Some((offset, delta)),
+        (anchor, _) => anchor,
+    };
     let mut value = snapshot.value;
-    if let Some((offset, delta)) = snapshot.anchor {
+    if let Some((offset, delta)) = anchor {
         let char_count = view.buffer().char_count();
         if char_count > 0 {
             let iter = view.buffer().iter_at_offset(offset.min(char_count - 1));
@@ -978,6 +1034,7 @@ struct ScrollRestore {
     generation: u64,
     expected_user_scroll_epoch: u64,
     scroll: ScrollSnapshot,
+    block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
     attempt: u8,
 }
 
@@ -992,7 +1049,13 @@ fn schedule_scroll_restore(state: ScrollRestore) {
             return;
         };
         let scroll = state.scroll;
-        if !restore_scroll(&view, &scrolled, scroll, state.attempt < 2) {
+        if !restore_scroll(
+            &view,
+            &scrolled,
+            scroll,
+            &state.block_offsets,
+            state.attempt < 2,
+        ) {
             let mut retry = state;
             retry.attempt += 1;
             schedule_scroll_restore(retry);
@@ -1005,9 +1068,9 @@ fn schedule_scroll_restore(state: ScrollRestore) {
 }
 
 /// Apply parsed ops to the preview buffer (main thread only).
-pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
+pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     let had_content = tab.buffer.char_count() > 0;
-    let scroll = capture_scroll(&tab.view, &tab.scrolled);
+    let scroll = capture_scroll(tab);
     let expected_user_scroll_epoch = tab.user_scroll_epoch.get();
     let generation = tab.render_generation.get().wrapping_add(1);
     tab.render_generation.set(generation);
@@ -1019,44 +1082,55 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     tab.codeblock_ranges.borrow_mut().clear();
     tab.rule_offsets.borrow_mut().clear();
     tab.link_ranges.borrow_mut().clear();
+    tab.rendered_block_offsets.borrow_mut().clear();
     buf.set_text("");
     let base_dir = tab
         .source_path
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_default();
-    for op in ops {
-        match op {
-            RenderOp::Text { text, tags } => {
-                let start = buf.end_iter().offset();
-                let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
-                buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
-                if tags.iter().any(|t| t == "codeblock") {
-                    let end = buf.end_iter().offset();
-                    let mut ranges = tab.codeblock_ranges.borrow_mut();
-                    if let Some(last) = ranges.last_mut() {
-                        if last.1 == start {
-                            last.1 = end;
-                            continue;
+    let mut rendered_block_offsets = Vec::new();
+    for block in &batch.blocks {
+        let block_start = buf.end_iter().offset();
+        for op in &batch.ops[block.op_start..block.op_end] {
+            match op {
+                RenderOp::Text { text, tags } => {
+                    let start = buf.end_iter().offset();
+                    let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                    buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
+                    if tags.iter().any(|t| t == "codeblock") {
+                        let end = buf.end_iter().offset();
+                        let mut ranges = tab.codeblock_ranges.borrow_mut();
+                        if let Some(last) = ranges.last_mut() {
+                            if last.1 == start {
+                                last.1 = end;
+                                continue;
+                            }
                         }
+                        ranges.push((start, end));
                     }
-                    ranges.push((start, end));
                 }
+                RenderOp::Link { url, text, tags } => {
+                    let start = buf.end_iter().offset();
+                    let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                    buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
+                    let end = buf.end_iter().offset();
+                    tab.link_ranges.borrow_mut().push((start, end, url.clone()));
+                }
+                RenderOp::Image { url } => {
+                    insert_image_or_placeholder(&buf, tab, &base_dir, url);
+                }
+                RenderOp::Table { rows } => insert_table(&buf, tab, rows),
+                RenderOp::Rule => insert_rule(&buf, tab),
             }
-            RenderOp::Link { url, text, tags } => {
-                let start = buf.end_iter().offset();
-                let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
-                buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
-                let end = buf.end_iter().offset();
-                tab.link_ranges.borrow_mut().push((start, end, url.clone()));
-            }
-            RenderOp::Image { url } => {
-                insert_image_or_placeholder(&buf, tab, &base_dir, url);
-            }
-            RenderOp::Table { rows } => insert_table(&buf, tab, rows),
-            RenderOp::Rule => insert_rule(&buf, tab),
         }
+        rendered_block_offsets.push(RenderedBlockOffset {
+            id: block.id,
+            start: block_start,
+            end: buf.end_iter().offset(),
+        });
     }
+    *tab.rendered_block_offsets.borrow_mut() = rendered_block_offsets;
     tab.backing.queue_draw();
     tab.scrolled.queue_resize();
     if had_content {
@@ -1073,6 +1147,7 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
             generation,
             expected_user_scroll_epoch,
             scroll,
+            block_offsets: tab.rendered_block_offsets.clone(),
             attempt: 0,
         });
     } else {
@@ -1086,8 +1161,9 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
 /// Kept for tests; the app path parses on the worker and applies here.
 #[cfg(test)]
 pub fn render(tab: &PreviewTab, markdown: &str) {
-    let ops = crate::preview::parse(markdown);
-    apply(tab, &ops);
+    let document = crate::preview::parse_document(markdown);
+    let batch = crate::preview::render_batch(&document);
+    apply(tab, &batch);
 }
 
 /// Apply the preview's current zoom to a native table label.
@@ -1918,6 +1994,71 @@ mod tests {
         assert_eq!(
             link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
             Some("https://example.com".to_string())
+        );
+    }
+
+    #[gtk::test]
+    fn refresh_preserves_anchor_after_insertion_above_viewport() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let paragraphs = |start: i32, end: i32| {
+            (start..end)
+                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+                .collect::<String>()
+        };
+        let markdown = format!(
+            "{}\n```rust\nlet target = 42;\nlet other = 43;\n```\n\n{}",
+            paragraphs(0, 80),
+            paragraphs(100, 180)
+        );
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(&tab, &markdown);
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..60 {
+                context.iteration(false);
+            }
+        };
+        drain();
+        let adjustment = tab.scrolled.vadjustment();
+        assert!(adjustment.upper() > adjustment.page_size());
+        let target_delta = |tab: &PreviewTab| {
+            let text = rendered_text(tab);
+            let offset = text.find("let target").unwrap() as i32;
+            let iter = tab.buffer.iter_at_offset(offset);
+            tab.view.iter_location(&iter).y() - tab.view.visible_rect().y()
+        };
+        let target_offset = rendered_text(&tab).find("let target").unwrap() as i32;
+        let target_y = tab
+            .view
+            .iter_location(&tab.buffer.iter_at_offset(target_offset))
+            .y();
+        let lower = adjustment.lower();
+        let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
+        adjustment.set_value((target_y as f64).clamp(lower, upper));
+        drain();
+        let before = adjustment.value();
+        let before_delta = target_delta(&tab);
+        assert!(before > 0.0);
+
+        let edited = format!(
+            "{}{}",
+            "Inserted above the viewport.\n\n".repeat(8),
+            markdown
+        );
+        render(&tab, &edited);
+        drain();
+        let after_delta = target_delta(&tab);
+        assert!(
+            (after_delta - before_delta).abs() <= 4,
+            "insertion above viewport moved anchor: before={before_delta}, after={after_delta}"
+        );
+        assert!(
+            adjustment.value() > before,
+            "anchored refresh should advance scroll for inserted content: before={before}, after={}",
+            adjustment.value()
         );
     }
 

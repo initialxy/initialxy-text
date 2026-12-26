@@ -131,7 +131,7 @@ impl PreviewController {
         let WorkerResult::Preview {
             generation,
             source_path: result_source,
-            ops,
+            batch,
         } = result
         else {
             return false;
@@ -150,7 +150,7 @@ impl PreviewController {
                 continue;
             };
             if preview_tab.borrow().source_path.as_path() == expected_source {
-                preview_view::apply(&preview_tab.borrow(), &ops);
+                preview_view::apply(&preview_tab.borrow(), &batch);
                 applied = true;
             }
         }
@@ -213,10 +213,10 @@ mod tests {
         let result = WorkerResult::Preview {
             generation,
             source_path: source.clone(),
-            ops: vec![RenderOp::Text {
+            batch: crate::preview::RenderBatch::from_ops(vec![RenderOp::Text {
                 text: "new".into(),
                 tags: vec!["body".into()],
-            }],
+            }]),
         };
         assert!(controller.apply(result, &tabs, &source));
         let TabKind::Preview(preview) = &tabs.get(&uid).unwrap().kind else {
@@ -233,7 +233,7 @@ mod tests {
         let independent = WorkerResult::Preview {
             generation,
             source_path: source.clone(),
-            ops: Vec::new(),
+            batch: crate::preview::RenderBatch::from_ops(Vec::new()),
         };
         assert!(controller.apply(independent, &tabs, &source));
 
@@ -242,14 +242,14 @@ mod tests {
         let stale = WorkerResult::Preview {
             generation,
             source_path: source.clone(),
-            ops: Vec::new(),
+            batch: crate::preview::RenderBatch::from_ops(Vec::new()),
         };
         assert!(!controller.apply(stale, &tabs, &source));
 
         let wrong_source = WorkerResult::Preview {
             generation,
             source_path: PathBuf::from("/tmp/b.md"),
-            ops: Vec::new(),
+            batch: crate::preview::RenderBatch::from_ops(Vec::new()),
         };
         assert!(!controller.apply(wrong_source, &tabs, &source));
     }
