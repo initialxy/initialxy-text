@@ -15,6 +15,9 @@ pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Tex
 pub struct PreviewTab {
     pub view: gtk::TextView,
     pub scrolled: gtk::ScrolledWindow,
+    /// Outer widget attached to the tab stack. It keeps the backing
+    /// painter and the scrolled text view together when tabs move.
+    pub container: gtk::Overlay,
     pub buffer: gtk::TextBuffer,
     pub source_path: PathBuf,
     /// True until the initial worker parse has been applied.
@@ -84,11 +87,11 @@ impl PreviewTab {
         // positioned its lines).
         let redraw = backing.clone();
         buffer.connect_changed(move |_| redraw.queue_draw());
-        let overlay = gtk::Overlay::new();
-        overlay.set_child(Some(&backing));
-        overlay.add_overlay(&view);
+        // The TextView must remain the direct child of the scrolled
+        // window: GtkOverlay does not implement GtkScrollable, so
+        // wrapping the view in one would prevent vertical scrolling.
         let scrolled = gtk::ScrolledWindow::builder()
-            .child(&overlay)
+            .child(&view)
             .vexpand(true)
             .hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -96,6 +99,16 @@ impl PreviewTab {
             .max_content_width(640)
             .build();
         scrolled.add_css_class("preview-scroll");
+        // Put the scrolled window above the backing painter. Both
+        // occupy the same viewport, while the text view keeps its
+        // native scrolling and the painter remains behind the text.
+        let container = gtk::Overlay::builder()
+            .child(&backing)
+            .vexpand(true)
+            .hexpand(true)
+            .build();
+        container.add_css_class("preview-container");
+        container.add_overlay(&scrolled);
         let adj = scrolled.vadjustment();
         let redraw = backing.clone();
         adj.connect_value_changed(move |_| redraw.queue_draw());
@@ -104,6 +117,7 @@ impl PreviewTab {
         Self {
             view,
             scrolled,
+            container,
             buffer,
             source_path,
             loading: Cell::new(true),
@@ -123,6 +137,7 @@ impl PreviewTab {
             }
         }
         self.backing.queue_draw();
+        self.scrolled.queue_resize();
     }
 
     pub fn title(&self) -> String {
@@ -201,8 +216,11 @@ fn install_preview_css() {
     if let Some(fg) = &fg {
         css.push_str(&format!(".preview-view {{ color: {}; }}", hex_color(fg)));
     }
+    // The scrolled window and its viewport sit above the backing
+    // painter, so they must not paint an opaque background over it.
+    css.push_str(".preview-scroll, .preview-scroll viewport { background: transparent; }");
     css.push_str(&format!(
-        ".preview-scroll {{ background: {}; }}",
+        ".preview-container {{ background: {}; }}",
         hex_color(&bg)
     ));
     let provider = gtk::CssProvider::new();
@@ -255,6 +273,14 @@ fn draw_backing(
     let Some(panel) = panel_background(&scheme) else {
         return;
     };
+    // TextView iter/line coordinates are document coordinates, not
+    // visible-widget coordinates. The backing is a stationary layer
+    // behind the scrolled window, so remove the scroll offset when
+    // translating them into backing coordinates.
+    let scroll_y = view
+        .vadjustment()
+        .map(|adjustment| adjustment.value())
+        .unwrap_or(0.0);
     let left = view.left_margin() as f64;
     let right = width as f64 - view.right_margin() as f64;
     cr.set_source_rgba(
@@ -274,14 +300,16 @@ fn draw_backing(
         let last_iter = buffer.iter_at_offset(end - 1);
         // `iter_location` reports text-area coordinates (excluding
         // the view's margins); the backing paints in widget
-        // coordinates, so shift y by the top margin.
+        // coordinates, so shift y by the top margin and remove the
+        // current scroll offset.
         let first = view.iter_location(&start_iter);
         let last = view.iter_location(&last_iter);
         // 10px beyond the char boxes: the char boxes hug the
         // glyphs, so this lands ~12px above the first glyph and
         // below the last, matching the 12px horizontal inset.
-        let top = first.y() as f64 + view.top_margin() as f64 - 10.0;
-        let bottom = last.y() as f64 + last.height() as f64 + view.top_margin() as f64 + 10.0;
+        let top = first.y() as f64 + view.top_margin() as f64 - scroll_y - 10.0;
+        let bottom =
+            last.y() as f64 + last.height() as f64 + view.top_margin() as f64 - scroll_y + 10.0;
         if bottom < 0.0 || top > height as f64 {
             continue; // scrolled out of view
         }
@@ -329,11 +357,11 @@ fn draw_backing(
                 nearest_glyph(offset + 1, 1).map(|i| view.iter_location(&buffer.iter_at_offset(i)));
             let cy = match (prev, next) {
                 (Some(p), Some(n)) => {
-                    (p.y() + p.height() + n.y()) as f64 / 2.0 + view.top_margin() as f64
+                    (p.y() + p.height() + n.y()) as f64 / 2.0 + view.top_margin() as f64 - scroll_y
                 }
                 _ => {
                     let (y, line_height) = view.line_yrange(&buffer.iter_at_offset(offset));
-                    y as f64 + view.top_margin() as f64 + line_height as f64 / 2.0
+                    y as f64 + view.top_margin() as f64 + line_height as f64 / 2.0 - scroll_y
                 }
             };
             cr.move_to(left, cy);
@@ -782,6 +810,43 @@ mod tests {
         assert!(
             t.contains("alpha") && t.contains("9"),
             "table cells missing: {t}"
+        );
+    }
+    #[gtk::test]
+    fn long_preview_scrolls_with_backing_in_place() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let markdown = (0..120)
+            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+            .collect::<String>();
+        render(&tab, &markdown);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+
+        // A GtkOverlay is not GtkScrollable. Keeping the TextView as
+        // the direct child is what gives ScrolledWindow a real range.
+        assert!(tab.scrolled.child().is_some_and(|child| {
+            child.as_ptr() == tab.view.clone().upcast::<gtk::Widget>().as_ptr()
+        }));
+        let adjustment = tab.scrolled.vadjustment();
+        assert!(adjustment.page_size() > 0.0);
+        assert!(
+            adjustment.upper() > adjustment.page_size(),
+            "long preview has no scrollable range: upper={}, page={}",
+            adjustment.upper(),
+            adjustment.page_size()
+        );
+        adjustment.set_value(0.0);
+        let before = adjustment.value();
+        adjustment.set_value(adjustment.upper());
+        assert!(
+            adjustment.value() > before,
+            "vertical adjustment did not move"
         );
     }
 }
