@@ -571,6 +571,11 @@ struct CanvasRect {
 }
 
 impl PreviewDecorationLayout {
+    fn display_line_y_range(view: &gtk::TextView, iter: &gtk::TextIter) -> (i32, i32) {
+        let location = view.iter_location(iter);
+        (location.y(), location.height())
+    }
+
     fn text_column(view: &gtk::TextView, backing: &gtk::DrawingArea) -> Option<(f64, f64)> {
         let view_width = view.width();
         if view_width <= 0 {
@@ -601,20 +606,25 @@ impl PreviewDecorationLayout {
         end: i32,
         padding: f64,
     ) -> Option<CanvasRect> {
-        if end <= start {
+        if end < start || view.buffer().char_count() == 0 {
             return None;
         }
         let (left, right) = Self::text_column(view, backing)?;
         let buffer = view.buffer();
-        let first = buffer.iter_at_offset(start);
-        let mut last = buffer.iter_at_offset(end - 1);
+        let char_count = buffer.char_count();
+        let first = buffer.iter_at_offset(start.min(char_count));
+        let mut last = if end == start {
+            first
+        } else {
+            buffer.iter_at_offset((end - 1).min(char_count))
+        };
         // The range includes the code's trailing line terminator. Use
         // the preceding character for the last visible line when needed.
-        if last.ends_line() && last.offset() > start {
+        if end > start && last.ends_line() && last.offset() > start {
             last.backward_char();
         }
-        let (first_y, _) = view.line_yrange(&first);
-        let (last_y, last_height) = view.line_yrange(&last);
+        let (first_y, _) = Self::display_line_y_range(view, &first);
+        let (last_y, last_height) = Self::display_line_y_range(view, &last);
         let top = Self::buffer_y_to_backing(view, backing, first_y)? - padding;
         let bottom = Self::buffer_y_to_backing(view, backing, last_y + last_height)? + padding;
         Some(CanvasRect {
@@ -627,7 +637,7 @@ impl PreviewDecorationLayout {
 
     fn rule_center(view: &gtk::TextView, backing: &gtk::DrawingArea, offset: i32) -> Option<f64> {
         let iter = view.buffer().iter_at_offset(offset);
-        let (y, height) = view.line_yrange(&iter);
+        let (y, height) = Self::display_line_y_range(view, &iter);
         Self::buffer_y_to_backing(view, backing, y + height / 2)
     }
 }
@@ -917,7 +927,7 @@ fn capture_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow) -> Scrol
     let anchor = view
         .iter_at_location(view.left_margin(), visible.y().max(0))
         .map(|iter| {
-            let (line_y, _) = view.line_yrange(&iter);
+            let (line_y, _) = PreviewDecorationLayout::display_line_y_range(view, &iter);
             (iter.offset(), visible.y() - line_y)
         });
     ScrollSnapshot {
@@ -950,7 +960,7 @@ fn restore_scroll(
         let char_count = view.buffer().char_count();
         if char_count > 0 {
             let iter = view.buffer().iter_at_offset(offset.min(char_count - 1));
-            let (line_y, _) = view.line_yrange(&iter);
+            let (line_y, _) = PreviewDecorationLayout::display_line_y_range(view, &iter);
             let target_visible_y = line_y + delta;
             value = adjustment.value() + (target_visible_y - view.visible_rect().y()) as f64;
         }
@@ -1502,6 +1512,85 @@ mod tests {
         );
     }
     #[gtk::test]
+    fn empty_code_block_gets_panel_geometry() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(&tab, "```rust\n```\n");
+        let context = glib::MainContext::default();
+        for _ in 0..30 {
+            context.iteration(false);
+        }
+
+        let ranges = tab.codeblock_ranges.borrow().clone();
+        assert_eq!(ranges.len(), 1);
+        let (start, end) = ranges[0];
+        assert_eq!(start, end, "empty fence should have a zero-width range");
+        let panel = PreviewDecorationLayout::code_panel(
+            &tab.view,
+            &tab.backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        )
+        .expect("empty code panel geometry");
+        assert!(panel.height > 0.0);
+    }
+
+    #[gtk::test]
+    fn wrapped_code_panel_covers_display_lines() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(320, 240);
+        window.set_size_request(320, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(
+            &tab,
+            "```text\nthis is a deliberately long code line that must wrap across several display lines in a narrow preview\n```\n",
+        );
+        let context = glib::MainContext::default();
+        for _ in 0..100 {
+            context.iteration(false);
+        }
+
+        let ranges = tab.codeblock_ranges.borrow().clone();
+        assert_eq!(ranges.len(), 1);
+        let (start, end) = ranges[0];
+        let buffer = tab.buffer.clone();
+        let first = buffer.iter_at_offset(start);
+        let mut last = buffer.iter_at_offset(end - 1);
+        if last.ends_line() && last.offset() > start {
+            last.backward_char();
+        }
+        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
+        let (last_y, last_height) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
+        assert!(
+            last_y > first_y,
+            "long code line did not wrap: width={} first_y={first_y} last_y={last_y} text={:?}",
+            tab.view.width(),
+            rendered_text(&tab)
+        );
+        let panel = PreviewDecorationLayout::code_panel(
+            &tab.view,
+            &tab.backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        )
+        .expect("wrapped code panel geometry");
+        let expected_height =
+            (last_y + last_height - first_y) as f64 + 2.0 * CODE_PANEL_VERTICAL_PADDING;
+        assert!(
+            (panel.height - expected_height).abs() <= 2.0,
+            "wrapped panel height={} expected={expected_height}",
+            panel.height
+        );
+    }
+
+    #[gtk::test]
     fn quote_link_and_emphasis() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(
@@ -1750,8 +1839,8 @@ mod tests {
         if last.ends_line() && last.offset() > start {
             last.backward_char();
         }
-        let (first_y, _) = tab.view.line_yrange(&first);
-        let (last_y, last_height) = tab.view.line_yrange(&last);
+        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
+        let (last_y, last_height) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
         let expected_height =
             (last_y + last_height - first_y) as f64 + 2.0 * CODE_PANEL_VERTICAL_PADDING;
         assert!(

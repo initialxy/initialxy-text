@@ -166,7 +166,18 @@ pub fn render_document(document: &Document) -> Vec<RenderOp> {
                     }
                 }
             }
-            BlockKind::Code(code) => ops.extend(highlight_code(&code.language, &code.text)),
+            BlockKind::Code(code) => {
+                if code.text.is_empty() {
+                    // Preserve an explicit zero-width code block so the
+                    // native decoration layer can draw an empty fence.
+                    ops.push(RenderOp::Text {
+                        text: String::new(),
+                        tags: vec!["codeblock".into()],
+                    });
+                } else {
+                    ops.extend(highlight_code(&code.language, &code.text));
+                }
+            }
             BlockKind::Rule => ops.push(RenderOp::Rule),
             BlockKind::Table(table) => {
                 if !table.rows.is_empty() {
