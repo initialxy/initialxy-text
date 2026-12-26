@@ -1,0 +1,320 @@
+# Architecture
+
+`initialxy-text` is a single Rust crate with one GTK application window and
+one background worker thread. The architecture deliberately separates
+GTK ownership, pure text/model logic, concrete feature controllers, and
+filesystem/worker boundaries.
+
+The functional and look-and-feel contract is in
+[REQUIREMENTS.md](REQUIREMENTS.md). Contributor-specific invariants and
+commands are in [../AGENTS.md](../AGENTS.md).
+
+## Design boundaries
+
+- **GTK and application state stay on the main thread.** GTK objects are
+  never captured by worker jobs. Main-thread code owns the `App`, tab
+  buffers/views, pane widgets, dialogs, and configuration application.
+- **Pure logic is independent of GTK.** Workspace tree algorithms, text
+  transformations, regex/replacement helpers, Markdown parsing, and
+  configuration parsing can be tested without constructing widgets.
+- **Feature controllers are concrete, not plugins.** Find, Preview, and
+  Autofill have their own controllers and generations. There is no universal
+  `Feature` trait, runtime plug-in loader, or feature registry.
+- **Secondary work is bounded.** The worker handles one document snapshot,
+  one selection, or one file load at a time. There are no recursive walks,
+  persistent indexes, chunking, priority queues, or async runtimes.
+- **Saving is synchronous and atomic.** Close/quit continuations must be
+  able to finish before proceeding. Saves use a sibling temporary file and
+  rename rather than exposing a partially written destination.
+- **The system GTK theme remains authoritative.** Application CSS is for
+  layout and typography; syntax highlighting uses the built-in
+  GtkSourceView schemes. There is no generated theme or theme configuration
+  system.
+
+## Composition root and ownership
+
+### `src/main.rs`
+
+`main.rs` defines the `gtk::Application` (`org.initialxy.Text`) and the
+explicit `Composition` root. `Composition` owns the single application
+window through an `Rc<RefCell<Option<Rc<RefCell<App>>>>>`; activation and
+GTK file-open callbacks reuse that window instead of creating process-global
+application state.
+
+The module also defines `install_language_specs()`. It extracts the bundled
+`.lang` files from `data/language-specs/` into the cache directory and sets
+the `LanguageManager` search path before language lookup. `App::new` also
+ensures installation, so tests that construct an `App` directly get the same
+setup.
+
+### `src/app.rs`
+
+`App` is the host coordinator. It owns the window, `Workspace`, the
+`BTreeMap<TabId, TabEntry>` payload map, `PaneView`, configuration, `Palette`,
+and the concrete Find, Preview, and Autofill controllers. It also owns the
+single `Worker`, pending close/quit/save-as state, and timer generations.
+
+`App::new` constructs the widget overlay, starts the worker result receiver,
+and installs the key, close, and external-change handlers. The `App` is
+shared as `Rc<RefCell<App>>`; each controller callback that needs the host
+captures a `Weak<RefCell<App>>` rather than a strong reference.
+`App::new` installs its weak self before `Composition::ensure_window` calls
+`wire_ui()` to install the remaining UI callbacks.
+
+### State and widget ownership
+
+| Type | Responsibility |
+| --- | --- |
+| `workspace::Workspace` | Pure `Tree`/`LeafState` model: leaves, tab order, active tab, focus, and ID allocation. |
+| `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
+| `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, leaf widget retention, and safe tab reparenting. |
+| `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, and local-image cache. |
+| `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
+
+The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
+the view modules. This keeps split/merge and navigation rules independently
+testable without making `App` the owner of every widget operation.
+
+## Module map
+
+| Module | Technical responsibility |
+| --- | --- |
+| `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
+| `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
+| `src/tab.rs` | `TabId`, `TabEntry`, and editor/preview payload variants. |
+| `src/pane_view.rs` | GTK pane/stack/tab-bar view and structural reparenting safeguards. |
+| `src/palette.rs` | Reusable list palette, query/selection state, and command, Quick Open, go-to-line, and language providers. |
+| `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
+| `src/features/preview.rs` | Preview lookup/creation, source-scoped result application, debounce scheduling, and parse-job submission. |
+| `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
+| `src/features/mod.rs` | Concrete feature module exports; no plug-in abstraction or registry. |
+| `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
+| `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
+| `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
+| `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values; no GTK types. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, tags, links, image placeholders, and image caching. |
+| `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
+| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, and comment prefixes. |
+| `src/lang_specs.rs`, `build.rs` | Generated embedded language-spec table from the bundled files. |
+| `src/config.rs` | TOML parsing/loading for editor settings only; no theme state. |
+| `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
+
+## Input and command flow
+
+The window installs a capture-phase `EventControllerKey`; unhandled keys
+continue to GTK widgets. High-level commands go through `App::handle_key`
+and the typed `Action`/`COMMANDS` definitions rather than parallel string
+command languages.
+
+The palette owns rows, filtering, selection, and Quick Open's current
+one-directory location. It emits a `PaletteTarget`:
+
+- `Action(Action)` for registry commands;
+- `OpenPath(PathBuf)` for a file selected in Quick Open;
+- `NavigateDir`/`ParentDir` for palette-internal directory navigation;
+- `SetLanguage(Option<String>)` and `GoToLine` for focused-editor actions.
+
+`App` executes the returned target. Thus palette activation and keyboard
+dispatch share the same typed actions without making the palette depend on
+the whole application.
+
+Find/replace callbacks use `FindCallbacks`, and preview/autofill controllers
+expose narrow operations to the host. When a callback cannot borrow `App`
+because a GTK signal is already re-entering, `deliver_find_refresh` and
+`deliver_worker_result` defer delivery with `glib::idle_add_local_once`.
+
+## Workspace and view flow
+
+1. `Workspace` changes the pure tree or leaf/tab state.
+2. `App` updates the `tabs` payload map as needed.
+3. `PaneView::rebuild` reconciles `GtkPaned` structure, retaining valid leaf
+   containers and releasing stale ones.
+4. `PaneView::refresh_leaf` updates tab titles, dirty markers, active pages,
+   and callbacks using a signature to avoid unnecessary rebuilding.
+5. Moving a tab detaches its old widget/stack parent, cycles visibility, and
+   adds it to the destination stack. Focus and activation remain coordinated
+   by `App` and `Workspace`.
+
+These rules preserve GTK's reparenting and focus behavior; they are not
+just cosmetic implementation details.
+
+## Worker architecture
+
+### Queue and thread
+
+`Worker` owns one `std::thread::JoinHandle` and an `Arc<JobQueue>`. The queue
+is a `Mutex<VecDeque<Job>>` plus `Condvar`; it is not an `mpsc` queue and no
+async runtime is involved. The worker loop blocks on the condvar while idle,
+checks whether a dequeued job is still current, computes a plain
+`WorkerResult`, and sends it through a futures channel.
+
+The application owns the receiving `MainContext::spawn_local` task. Worker
+threads receive only owned/`Send` data, such as `Arc<str>` document
+snapshots, paths, patterns, and IDs. GTK objects and `App` are never sent to
+the worker.
+
+### Job and result contracts
+
+| Job | Input snapshot and identity | Computation | Result/application rule |
+| --- | --- | --- | --- |
+| `Find` | `Arc<str>`, `Search`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find; result is routed to the tab and checked before highlighting. |
+| `ReplaceAll` | `Arc<str>`, `Search`, template, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
+| `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
+| `Preview` | `Arc<str>`, source path, generation | `preview::parse` returns `Vec<RenderOp>` | Latest-wins Preview; result is applied only to matching source previews with the current generation. |
+| `Load` | Path and `TabId` | `files::load` returns text or an I/O error | Discrete job with no generation; result is routed to the requested tab. |
+
+`WorkerTarget` makes the destination explicit for every result: tab ID for
+Find, ReplaceAll, Autofill, and Load; source path for Preview. Delivery does
+not depend on controller registration order or a first-claim callback.
+
+Coalescing is intentionally **by job kind**. A newly submitted Find,
+Autofill, or Preview replaces any pending job of that same kind; only the
+latest pending job survives. Coalescing is not per-source, and a running job
+cannot be cancelled. ReplaceAll and Load are never coalesced. Staleness is
+therefore enforced with generations and revisions in addition to queue
+bookkeeping.
+
+### Generations and revisions
+
+`Generation` contains a submitted value and an `Arc<AtomicU64>` counter.
+`Generation::is_current()` rejects a job after a newer generation is
+submitted. The worker checks this before computing; controllers check it
+again before applying the result.
+
+ReplaceAll has two independent freshness checks:
+
+- `FindController::replace_generation` changes when the find/replace entry or
+  replacement options change, invalidating old replacement work.
+- `EditorTab::revision` changes on buffer edits. The job carries the revision
+  captured with its snapshot, and the result carries it back for comparison
+  before the document is replaced.
+
+This prevents a pending ReplaceAll from overwriting newer typing or applying
+an obsolete replacement option set. Repeated ReplaceAll invocations use the
+same generation invalidation rather than being silently coalesced.
+
+### Result delivery
+
+The worker sends `WorkerResult` values through the application-owned channel.
+The main-context receiver calls `deliver_worker_result`, which routes by
+`WorkerTarget` and applies the result through the relevant controller. The
+host uses `Weak<RefCell<App>>` and `try_borrow_mut` where re-entry is
+possible; a busy borrow is retried on the next GLib idle turn instead of
+panicking or dropping the result silently.
+
+## Feature lifecycles
+
+### Find and replace
+
+Find entry/option changes refresh the focused editor through the worker.
+Matches are stored as character offsets, and next/previous navigation uses
+the editor's tags and cursor rather than byte offsets. Replace one operates
+on the current match; Replace All submits a bounded whole-document job and
+applies a current result as one replacement/undo operation.
+
+### Markdown preview
+
+Opening a preview requires a saved Markdown source. `PreviewController`
+creates an empty `PreviewTab` with `loading = true`; the app attaches the tab
+and then submits an immutable `EditorTab::document_text()` snapshot. The
+snapshot excludes an unaccepted ghost suffix, so suggestions are not rendered
+as real document text.
+
+The worker parses Markdown into `RenderOp` values. `preview_view::apply`
+performs all GTK buffer/tag work on the main thread and clears `loading`.
+While a new parse is pending, an existing rendered preview remains visible.
+
+Live edits schedule a 300 ms debounced parse. Tab activation, focus, and
+structural moves call `refresh_loading_preview`; if another Preview job
+superseded the initial job, this submits a fresh generation rather than
+leaving an empty loading tab indefinitely. Accepting or dismissing a ghost
+also explicitly refreshes linked previews because changing only the ghost
+tag does not emit the normal document-change signal.
+
+Local images are decoded on the main thread and cached by path and
+modification time. Remote, missing, or undecodable images use placeholders;
+no image fetch or GTK texture operation is moved to the worker.
+
+### Autofill
+
+Typing schedules a 300 ms generation-checked timer. The timer submits a
+snapshot and cursor position to the single worker. A current result for the
+focused tab and cursor is inserted as a tagged ghost suffix, with the cursor
+moved back to its original position.
+
+`Tab` accepts the ghost, `Escape` dismisses it, and other unmodified keys
+dismiss it before continuing normally. The `internal_cursor_move` guard keeps
+programmatic cursor movement from scheduling another suggestion.
+
+### Files, Quick Open, and external changes
+
+File opening uses a discrete `Load` job over the path, then applies the text
+on the main thread and initializes the editor/preview state. Saves use
+`files::save_atomic` synchronously and refresh affected tabs/leaves after a
+successful save. Close, Save As, and quit continuations retain their explicit
+pending queues.
+
+Quick Open lists exactly one directory with `files::list_dir_entries`;
+directories are shown first, hidden entries are skipped, and directory
+navigation stays inside the palette. It does not recursively scan a
+workspace. External-change checks use modification metadata on the main
+thread and present native Reload/Keep Editing dialogs where required.
+
+## Main-thread invariants
+
+The following rules are architectural constraints, not optional cleanup:
+
+- **Capture, then borrow.** Never hold a `RefCell` borrow across a call that
+  can re-borrow it (signals, `set_text`, timers, or dialogs). Capture IDs and
+  values first; use `try_borrow`/`try_borrow_mut` in re-entrant handlers.
+- **Weak self before UI wiring.** `App::new` installs its weak self before
+  `wire_ui` installs closures that capture it. Do not introduce a
+  thread-local global application pointer.
+- **Generation timers, not stored `SourceId`s.** One-shot timers capture a
+  generation and bail when stale. Removing an already-fired `SourceId` can
+  unwrap-fail.
+- **Character offsets for GTK buffer operations.** `iter_at_offset`,
+  `place_cursor`, match ranges, and cursor positions use character offsets;
+  convert to byte offsets only at string slicing boundaries.
+- **Preserve GTK reparenting/focus safeguards.** Detach old parents before
+  adding moved tabs, retain valid leaves during rebuilds, and avoid stale
+  visible flags.
+- **Keep worker payloads owned and `Send`.** Never capture GTK objects or
+  mutable `App` state in a job.
+- **Keep jobs short and bounded.** If a proposed operation needs a recursive
+  walk or persistent index, redesign the feature rather than chunking it.
+- **Keep rendering and dialogs native/main-thread.** Image texture creation,
+  GTK text-buffer application, and `gtk::AlertDialog` remain on the main
+  thread.
+
+## Testing and validation
+
+Pure modules have ordinary Rust unit tests. Anything touching GTK or
+GtkSourceView uses `#[gtk::test]` and runs on the GTK main thread. The
+current suite covers command metadata, workspace/view behavior, text and
+offset helpers, regex/replacement, Markdown rendering, file helpers,
+worker coalescing/targeting/staleness, ReplaceAll revisions, and preview
+loading/retry behavior.
+
+Use the repository checks before changing architecture:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo build --release
+xvfb-run -a cargo test --release
+```
+
+The pre-commit hook runs formatting, Clippy, and debug tests; GitHub Actions
+runs the release checks. Interactive GTK changes also need keyboard and
+screenshot verification on the desktop session described in
+[../AGENTS.md](../AGENTS.md).
+
+## Related documentation
+
+- [REQUIREMENTS.md](REQUIREMENTS.md) — user-facing behavior, hotkeys, and
+  design decisions.
+- [../AGENTS.md](../AGENTS.md) — contributor workflow, invariants, and
+  interactive verification commands.
+- [../README.md](../README.md) — build and user-facing overview.

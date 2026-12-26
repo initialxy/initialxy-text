@@ -23,8 +23,8 @@ Goals:
   Secondary work (search, parsing, file loading) is offloaded to a
   single worker thread on owned snapshots — with a `std::thread`
   worker and a Mutex queue only, no async runtimes or persistent
-  indexes (design detail in `AGENTS.md`). Atomic saves remain synchronous
-  so close/quit continuations can complete.
+  indexes (design detail in [AGENTS.md](../AGENTS.md)). Atomic saves remain
+  synchronous so close/quit continuations can complete.
 - **No long-running jobs, by design.** Every job in this app is
   short and bounded: one directory listing, one document snapshot,
   one selection. There is no recursive directory walking, no
@@ -89,6 +89,9 @@ preview_view.rs native GtkTextBuffer preview rendering and image cache
 worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 ```
+
+For module ownership, data/control flow, worker routing, and concurrency
+invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 3. Look and feel — system GTK theme only
 

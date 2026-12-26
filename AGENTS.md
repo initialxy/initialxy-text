@@ -74,7 +74,7 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
   generated from `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
 - `config.rs`: TOML editor settings only (no themes — the app follows the
-  system GTK theme per `REQUIREMENTS.md` §3).
+  system GTK theme per `docs/REQUIREMENTS.md` §3).
 
 ### Worker design
 
@@ -171,6 +171,8 @@ cached by path + mtime.
 
 ## Documentation map
 
-- `REQUIREMENTS.md` — functional spec, look-and-feel contract
-  (system GTK theme only), hotkey table, decisions.
-- `README.md` — user-facing summary.
+- [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) — functional spec,
+  look-and-feel contract (system GTK theme only), hotkey table, decisions.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — module ownership,
+  data/control flow, worker routing, and concurrency invariants.
+- `README.md` — user-facing summary and contributor documentation links.

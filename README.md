@@ -7,9 +7,10 @@ Hotkeys + command palette only. No menus, no sidebar, no LSP, no
 status bar. Follows the system GTK theme (no built-in themes, no
 light/dark toggle).
 
-See [REQUIREMENTS.md](REQUIREMENTS.md) for the full spec, look-and-feel
-contract, and hotkey table, and [AGENTS.md](AGENTS.md) for
-architecture and contributor notes.
+See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full spec,
+look-and-feel contract, and hotkey table;
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the technical
+architecture; and [AGENTS.md](AGENTS.md) for contributor notes.
 
 ## Build
 

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 /// Editor settings only. The app follows the system GTK theme (see
-/// REQUIREMENTS.md §3): no TOML themes, no generated style schemes.
+/// docs/REQUIREMENTS.md §3): no TOML themes, no generated style schemes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorSettings {
     pub ruler: u32,

@@ -15,7 +15,7 @@
 //! an `Arc<AtomicU64>` counter. A job whose generation is no longer
 //! current is discarded before computing, and again when its result
 //! is applied on the main thread. All jobs are short and bounded by
-//! design — no chunking, no priority queues (see REQUIREMENTS.md §1).
+//! design — no chunking, no priority queues (see docs/REQUIREMENTS.md §1).
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
