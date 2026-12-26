@@ -1,6 +1,7 @@
 mod app;
 mod commands;
 mod config;
+pub mod document;
 mod editor;
 mod features;
 mod files;

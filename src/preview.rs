@@ -1,7 +1,12 @@
-//! Pure Markdown parsing into typed render operations.
+//! Pure Markdown parsing into typed documents and render operations.
 //! GTK rendering and image decoding live in `preview_view.rs`.
 
+use crate::document::{
+    Block, BlockId, BlockKind, CodeBlock, Document, ImageBlock, Inline, SourceMap, SourceRange,
+    TableBlock,
+};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use std::ops::Range;
 
 /// One unit of rendered output: a text run with its tag names, or an
 /// image to embed. Produced by `parse` on the worker thread, applied
@@ -31,16 +36,170 @@ pub enum RenderOp {
     Rule,
 }
 
+struct Flow {
+    inlines: Vec<Inline>,
+    start: usize,
+    end: usize,
+}
+
+/// Builds the pure document while retaining the existing event-driven
+/// inline behavior. Structural blocks are flushed in source order.
+struct DocumentBuilder<'a> {
+    document: Document,
+    source_map: SourceMap<'a>,
+    next_id: u64,
+    flow: Option<Flow>,
+    current_range: SourceRange,
+}
+
+impl<'a> DocumentBuilder<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            document: Document::default(),
+            source_map: SourceMap::new(source),
+            next_id: 1,
+            flow: None,
+            current_range: SourceRange::default(),
+        }
+    }
+
+    fn set_range(&mut self, range: Range<usize>) {
+        self.current_range = self.source_map.range(range);
+    }
+
+    fn push_inline(
+        &mut self,
+        text: String,
+        tags: Vec<String>,
+        link: Option<String>,
+        source_range: SourceRange,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let flow = self.flow.get_or_insert_with(|| Flow {
+            inlines: Vec::new(),
+            start: source_range.start,
+            end: source_range.end,
+        });
+        flow.start = flow.start.min(source_range.start);
+        flow.end = flow.end.max(source_range.end);
+        flow.inlines.push(Inline {
+            text,
+            tags,
+            link,
+            source_range,
+        });
+    }
+
+    fn push_generated(&mut self, text: String, tags: Vec<String>) {
+        let point = self.current_range.end;
+        self.push_inline(
+            text,
+            tags,
+            None,
+            SourceRange {
+                start: point,
+                end: point,
+            },
+        );
+    }
+
+    fn finish_flow(&mut self) {
+        let Some(flow) = self.flow.take() else {
+            return;
+        };
+        if flow.inlines.is_empty() {
+            return;
+        }
+        let id = BlockId(self.next_id);
+        self.next_id += 1;
+        self.document.blocks.push(Block {
+            id,
+            source_range: SourceRange {
+                start: flow.start,
+                end: flow.end,
+            },
+            kind: BlockKind::Text {
+                inlines: flow.inlines,
+            },
+        });
+    }
+
+    fn push_block(&mut self, source_range: SourceRange, kind: BlockKind) {
+        self.finish_flow();
+        let id = BlockId(self.next_id);
+        self.next_id += 1;
+        self.document.blocks.push(Block {
+            id,
+            source_range,
+            kind,
+        });
+    }
+
+    fn finish(mut self) -> Document {
+        self.finish_flow();
+        self.document
+    }
+}
+
+/// Convert the pure document to the existing renderer's operation stream.
+/// This is the compatibility boundary; GTK does not need to know about
+/// `Document`, `Block`, or `Inline` yet.
+pub fn render_document(document: &Document) -> Vec<RenderOp> {
+    let mut ops = Vec::new();
+    for block in &document.blocks {
+        match &block.kind {
+            BlockKind::Text { inlines } => {
+                for inline in inlines {
+                    if let Some(url) = &inline.link {
+                        ops.push(RenderOp::Link {
+                            url: url.clone(),
+                            text: inline.text.clone(),
+                            tags: inline.tags.clone(),
+                        });
+                    } else {
+                        ops.push(RenderOp::Text {
+                            text: inline.text.clone(),
+                            tags: inline.tags.clone(),
+                        });
+                    }
+                }
+            }
+            BlockKind::Code(code) => ops.extend(highlight_code(&code.language, &code.text)),
+            BlockKind::Rule => ops.push(RenderOp::Rule),
+            BlockKind::Table(table) => {
+                if !table.rows.is_empty() {
+                    ops.push(RenderOp::Table {
+                        rows: table.rows.clone(),
+                    });
+                }
+            }
+            BlockKind::Image(image) => ops.push(RenderOp::Image {
+                url: image.url.clone(),
+            }),
+        }
+    }
+    ops
+}
+
 /// Parse markdown into render ops. Pure: no GTK, safe off-thread.
 pub fn parse(markdown: &str) -> Vec<RenderOp> {
+    render_document(&parse_document(markdown))
+}
+
+/// Parse markdown into the pure typed document model.
+pub fn parse_document(markdown: &str) -> Document {
     let opts = Options::ENABLE_TABLES
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_HEADING_ATTRIBUTES
         | Options::ENABLE_SMART_PUNCTUATION;
-    let parser = Parser::new_ext(markdown, opts);
-    let mut ops: Vec<RenderOp> = Vec::new();
+    let parser = Parser::new_ext(markdown, opts).into_offset_iter();
+    let mut builder = DocumentBuilder::new(markdown);
+    let mut code_start = 0;
+    let mut table_start = 0;
     // Stack of active tag names (innermost last) plus list context.
     let mut active: Vec<String> = vec!["body".into()];
     let mut list_depth: usize = 0;
@@ -61,10 +220,17 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             let t: String = $text.to_string();
             if !t.is_empty() {
                 at_line_start = t.ends_with('\n');
-                ops.push(RenderOp::Text {
-                    text: t,
-                    tags: $tags,
-                });
+                let range = builder.current_range;
+                builder.push_inline(t, $tags, None, range);
+            }
+        }};
+    }
+    macro_rules! push_generated {
+        ($text:expr, $tags:expr) => {{
+            let t: String = $text.to_string();
+            if !t.is_empty() {
+                at_line_start = t.ends_with('\n');
+                builder.push_generated(t, $tags);
             }
         }};
     }
@@ -73,23 +239,14 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             let t: String = $text.to_string();
             if !t.is_empty() {
                 at_line_start = t.ends_with('\n');
-                if let Some(url) = link_url.clone() {
-                    ops.push(RenderOp::Link {
-                        url,
-                        text: t,
-                        tags: active.clone(),
-                    });
-                } else {
-                    ops.push(RenderOp::Text {
-                        text: t,
-                        tags: active.clone(),
-                    });
-                }
+                let range = builder.current_range;
+                builder.push_inline(t, active.clone(), link_url.clone(), range);
             }
         }};
     }
 
-    for event in parser {
+    for (event, range) in parser {
+        builder.set_range(range);
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
@@ -107,6 +264,8 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 Tag::Strong => active.push("bold".into()),
                 Tag::Strikethrough => active.push("strike".into()),
                 Tag::CodeBlock(kind) => {
+                    builder.finish_flow();
+                    code_start = builder.current_range.start;
                     in_code_block = true;
                     code_lang = match &kind {
                         pulldown_cmark::CodeBlockKind::Fenced(info) => {
@@ -134,6 +293,8 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     image_url = Some(dest_url.to_string());
                 }
                 Tag::Table(_) => {
+                    builder.finish_flow();
+                    table_start = builder.current_range.start;
                     in_table = true;
                     table_cells.clear();
                     table_rows.clear();
@@ -151,11 +312,11 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             Event::End(tag) => match tag {
                 TagEnd::Heading(_) => {
                     active.pop();
-                    push_text!("\n\n", vec!["body".into()]);
+                    push_generated!("\n\n", vec!["body".into()]);
                 }
                 TagEnd::Paragraph => {
                     if !in_table {
-                        push_text!("\n\n", vec!["body".into()]);
+                        push_generated!("\n\n", vec!["body".into()]);
                     }
                 }
                 TagEnd::Emphasis => {
@@ -171,23 +332,34 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     active.pop();
                     in_code_block = false;
                     let code = std::mem::take(&mut code_buf);
-                    ops.extend(highlight_code(&code_lang, &code));
+                    let language = std::mem::take(&mut code_lang);
+                    let range = SourceRange {
+                        start: code_start,
+                        end: builder.current_range.end,
+                    };
+                    builder.push_block(
+                        range,
+                        BlockKind::Code(CodeBlock {
+                            language,
+                            text: code,
+                        }),
+                    );
                     // One newline: the code text already ends with
                     // its own trailing newline, so this yields a
                     // single blank line below the box, matching the
                     // single blank line above it.
-                    push_text!("\n", vec!["body".into()]);
+                    push_generated!("\n", vec!["body".into()]);
                 }
                 TagEnd::List(_) => {
                     list_depth = list_depth.saturating_sub(1);
-                    push_text!("\n", vec!["body".into()]);
+                    push_generated!("\n", vec!["body".into()]);
                 }
                 TagEnd::Item => {
-                    push_text!("\n", vec!["body".into()]);
+                    push_generated!("\n", vec!["body".into()]);
                 }
                 TagEnd::BlockQuote(_) => {
                     active.pop();
-                    push_text!("\n\n", vec!["body".into()]);
+                    push_generated!("\n\n", vec!["body".into()]);
                 }
                 TagEnd::Link => {
                     active.pop();
@@ -197,7 +369,8 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     let url = image_url.take().unwrap_or_default();
                     active.pop();
                     if !in_table {
-                        ops.push(RenderOp::Image { url });
+                        let range = builder.current_range;
+                        builder.push_block(range, BlockKind::Image(ImageBlock { url }));
                     }
                 }
                 TagEnd::Table => {
@@ -205,7 +378,11 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     in_table = false;
                     let rows = std::mem::take(&mut table_rows);
                     if !rows.is_empty() {
-                        ops.push(RenderOp::Table { rows });
+                        let range = SourceRange {
+                            start: table_start,
+                            end: builder.current_range.end,
+                        };
+                        builder.push_block(range, BlockKind::Table(TableBlock { rows }));
                     }
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {
@@ -227,7 +404,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 } else {
                     if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
                         // Bullet prefix on the first text of an item.
-                        push_text!("• ", vec!["body".into()]);
+                        push_generated!("• ", vec!["body".into()]);
                     }
                     push_active!(&text);
                 }
@@ -241,15 +418,12 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     // to the plain `code` tag's defaults.
                     let mut tags = active.clone();
                     tags.push("code".into());
-                    if let Some(url) = link_url.clone() {
-                        ops.push(RenderOp::Link {
-                            url,
-                            text: text.to_string(),
-                            tags,
-                        });
-                    } else {
-                        push_text!(&text, tags);
+                    let range = builder.current_range;
+                    let link = link_url.clone();
+                    if link.is_none() && !text.is_empty() {
+                        at_line_start = text.ends_with('\n');
                     }
+                    builder.push_inline(text.to_string(), tags, link, range);
                 }
             }
             Event::Html(html) | Event::InlineHtml(html) => {
@@ -276,23 +450,24 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             Event::Rule => {
                 // Own line, blank lines either side: the rule must not be
                 // glued onto the surrounding paragraph text.
-                push_text!("\n", vec!["body".into()]);
-                ops.push(RenderOp::Rule);
-                push_text!("\n\n", vec!["body".into()]);
+                push_generated!("\n", vec!["body".into()]);
+                let range = builder.current_range;
+                builder.push_block(range, BlockKind::Rule);
+                push_generated!("\n\n", vec!["body".into()]);
             }
             Event::TaskListMarker(checked) => {
                 let marker = if checked { "[x] " } else { "[ ] " };
                 if in_table {
                     append_table_cell(&mut table_cells, marker);
                 } else {
-                    push_text!(marker, vec!["body".into()]);
+                    push_generated!(marker, vec!["body".into()]);
                 }
             }
             Event::FootnoteReference(_) => {}
             _ => {}
         }
     }
-    ops
+    builder.finish()
 }
 
 /// Keyword sets keyed by a Markdown fence alias. The sets are generated
@@ -704,6 +879,16 @@ mod tests {
             .map(|(text, _)| text.to_string())
             .collect()
     }
+    fn find_code(document: &Document) -> (&Block, &CodeBlock) {
+        document
+            .blocks
+            .iter()
+            .find_map(|block| match &block.kind {
+                BlockKind::Code(code) => Some((block, code)),
+                _ => None,
+            })
+            .expect("code block")
+    }
     #[test]
     fn parse_heading_and_emphasis_tags() {
         let ops = parse("# Title\n\nHello **bold** and *italic*.\n");
@@ -868,6 +1053,107 @@ mod tests {
         assert!(numbers.contains(&"123".to_string()));
         assert!(!numbers.iter().any(|text| text.contains("123abc")));
         assert!(tagged_text(&ops, "hl-keyword").is_empty());
+    }
+
+    #[test]
+    fn document_has_explicit_blocks_and_deterministic_ids() {
+        let markdown = "Before\n\n```unknown\none\ntwo\n```\n\n---\n\nAfter\n";
+        let document = parse_document(markdown);
+        let (_, code) = find_code(&document);
+        assert_eq!(code.language, "unknown");
+        assert_eq!(code.text, "one\ntwo\n");
+        assert!(document
+            .blocks
+            .iter()
+            .any(|block| { matches!(block.kind, BlockKind::Rule) }));
+
+        let ids: Vec<BlockId> = document.blocks.iter().map(|block| block.id).collect();
+        let unique: std::collections::BTreeSet<BlockId> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len());
+        for block in &document.blocks {
+            assert!(document
+                .block(block.id)
+                .is_some_and(|found| found.id == block.id));
+            assert!(block.source_range.start <= block.source_range.end);
+            assert!(block.source_range.end <= markdown.chars().count());
+        }
+        assert_eq!(document, parse_document(markdown));
+    }
+
+    #[test]
+    fn code_model_covers_empty_indented_and_multiline_blocks() {
+        for (markdown, expected, language) in [
+            ("```\n```\n", "", ""),
+            ("    indented\n    text\n", "indented\ntext\n", ""),
+            ("```unknown\none\ntwo\n```\n", "one\ntwo\n", "unknown"),
+        ] {
+            let document = parse_document(markdown);
+            let (_, code) = find_code(&document);
+            assert_eq!(code.text, expected, "markdown: {markdown:?}");
+            assert_eq!(code.language, language, "markdown: {markdown:?}");
+            let _ = render_document(&document);
+        }
+    }
+
+    #[test]
+    fn rules_are_explicit_at_document_boundaries() {
+        for (markdown, expected) in [("---\n", 1), ("---\n\n***\n", 2)] {
+            let document = parse_document(markdown);
+            let rules: Vec<&Block> = document
+                .blocks
+                .iter()
+                .filter(|block| matches!(block.kind, BlockKind::Rule))
+                .collect();
+            assert_eq!(rules.len(), expected, "markdown: {markdown:?}");
+            for rule in rules {
+                assert!(rule.source_range.start <= rule.source_range.end);
+                assert!(rule.source_range.end <= markdown.chars().count());
+            }
+            assert_eq!(
+                render_document(&document)
+                    .iter()
+                    .filter(|op| matches!(op, RenderOp::Rule))
+                    .count(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_ranges_and_unchanged_block_anchors_are_stable() {
+        let markdown = "Hello 🦀\n\n```rust\nlet crab = '🦀';\n```\n\nAfter 🦀\n";
+        let document = parse_document(markdown);
+        let (code_block, _) = find_code(&document);
+        let fence_start = markdown.find("```rust").unwrap();
+        let fence_end = markdown.rfind("```").unwrap() + 3;
+        assert_eq!(
+            code_block.source_range.start,
+            markdown[..fence_start].chars().count()
+        );
+        assert_eq!(
+            code_block.source_range.end,
+            markdown[..fence_end].chars().count()
+        );
+
+        let inline = document
+            .blocks
+            .iter()
+            .flat_map(|block| match &block.kind {
+                BlockKind::Text { inlines } => inlines.as_slice(),
+                _ => &[],
+            })
+            .find(|inline| inline.text.contains("Hello"))
+            .expect("Unicode text inline");
+        assert_eq!(inline.source_range.start, 0);
+        assert_eq!(
+            inline.source_range.end,
+            markdown[..inline.text.len()].chars().count()
+        );
+
+        let extended = parse_document(&format!("{markdown}\nNew paragraph.\n"));
+        let (extended_code, _) = find_code(&extended);
+        assert_eq!(extended_code.id, code_block.id);
+        assert_eq!(extended_code.source_range, code_block.source_range);
     }
 
     #[test]
