@@ -2191,6 +2191,67 @@ mod tests {
     }
 
     #[gtk::test]
+    fn reparent_preserves_preview_links_tables_and_selection() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        render(
+            &tab,
+            "| A | B |\n|---|---|\n| one | two |\n\n[Example](https://example.com)\n",
+        );
+        let first = gtk::Window::new();
+        first.set_default_size(480, 240);
+        first.set_child(Some(&tab.container));
+        first.present();
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..60 {
+                context.iteration(false);
+            }
+        };
+        drain();
+
+        let original_text = rendered_text(&tab);
+        let link = tab.link_ranges.borrow()[0].clone();
+        let link_offset = link.0 + 2;
+        let expected_url = link.2.clone();
+        let grid = tab.table_grids.borrow()[0].clone();
+
+        // Move the complete preview widget, as PaneView does during a
+        // split/reparent, and let the table's generation-checked sync run.
+        tab.container.unparent();
+        let second = gtk::Window::new();
+        second.set_default_size(320, 240);
+        second.set_child(Some(&tab.container));
+        second.present();
+        tab.sync_table_widths();
+        std::thread::sleep(Duration::from_millis(60));
+        drain();
+
+        assert_eq!(rendered_text(&tab), original_text);
+        assert!(grid.parent().is_some(), "table anchor was lost");
+        assert_eq!(grid.width_request(), table_width(&tab.view));
+
+        let point = preview_point_for_offset(&tab, link_offset);
+        let offset = preview_offset_at_location(
+            &tab.view,
+            &tab.container,
+            point.x() as f64,
+            point.y() as f64,
+        );
+        assert_eq!(offset, Some(link_offset));
+        assert_eq!(
+            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
+            Some(expected_url)
+        );
+
+        // Native selection still operates on the unchanged text buffer.
+        let start = tab.buffer.iter_at_offset(link.0);
+        let end = tab.buffer.iter_at_offset(link.0 + 5);
+        tab.buffer.select_range(&start, &end);
+        let (start, end) = tab.buffer.selection_bounds().expect("selection");
+        assert_eq!(tab.buffer.text(&start, &end, false), "Examp");
+    }
+
+    #[gtk::test]
     fn link_click_hit_testing_after_scrolling() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         let markdown = format!(
