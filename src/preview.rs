@@ -581,6 +581,31 @@ fn block_comment_end(chars: &[char], mut i: usize, start: &str, end: &str, neste
     chars.len()
 }
 
+fn verbatim_string_end(chars: &[char], start: usize, prefixes: &[&str]) -> Option<usize> {
+    for prefix in prefixes {
+        let Some(prefix_len) = delimiter_len_at(chars, start, prefix) else {
+            continue;
+        };
+        let quote = start + prefix_len;
+        if chars.get(quote) != Some(&'"') {
+            continue;
+        }
+        let mut i = quote + 1;
+        while i < chars.len() {
+            if chars[i] == '"' {
+                if chars.get(i + 1) == Some(&'"') {
+                    i += 2;
+                    continue;
+                }
+                return Some(i + 1);
+            }
+            i += 1;
+        }
+        return Some(chars.len());
+    }
+    None
+}
+
 fn raw_string_end(chars: &[char], start: usize, prefixes: &[&str]) -> Option<usize> {
     for prefix in prefixes {
         let Some(prefix_len) = delimiter_len_at(chars, start, prefix) else {
@@ -822,6 +847,18 @@ pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
         {
             let start = i;
             i = triple_string_end(&chars, i, chars[i]);
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-string",
+            );
+            continue;
+        }
+
+        if let Some(end) = verbatim_string_end(&chars, i, lexical.verbatim_string_prefixes) {
+            let start = i;
+            i = end;
             push_styled_code(
                 &mut ops,
                 &mut plain,
@@ -1130,6 +1167,47 @@ mod tests {
         assert!(!tagged_text(&haskell, "hl-string")
             .iter()
             .any(|text| text.contains("foo'")));
+    }
+
+    #[test]
+    fn curated_json_rules_are_strict() {
+        let ops = parse(
+            "```json\n// not a comment\n# not a comment\n'not a string' \"ok\" NULL null 0x2a\n```\n",
+        );
+        assert!(tagged_text(&ops, "hl-comment").is_empty());
+        let strings = tagged_text(&ops, "hl-string");
+        assert!(strings.contains(&"\"ok\"".to_string()));
+        assert!(!strings.iter().any(|text| text.contains("not a string")));
+        let keywords = tagged_text(&ops, "hl-keyword");
+        assert!(keywords.contains(&"null".to_string()));
+        assert!(!keywords.iter().any(|text| text == "NULL"));
+        assert!(!tagged_text(&ops, "hl-number")
+            .iter()
+            .any(|text| text.contains("0x2a")));
+    }
+
+    #[test]
+    fn curated_ruby_keywords_are_case_sensitive() {
+        let ops = parse("```ruby\n# comment\ndef value\nDef other\n\"text\"\n```\n");
+        assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
+        let keywords = tagged_text(&ops, "hl-keyword");
+        assert!(keywords.contains(&"def".to_string()));
+        assert!(!keywords.contains(&"Def".to_string()));
+        assert!(tagged_text(&ops, "hl-string").contains(&"\"text\"".to_string()));
+    }
+
+    #[test]
+    fn curated_csharp_verbatim_strings_keep_doubled_quotes() {
+        let ops = parse(
+            "```csharp\nvar text = @\"a \"\"quoted\"\" // value\";\nvar other = $@\"x \"\"y\"\"\";\nvar third = @$\"z\";\n```\n",
+        );
+        let strings = tagged_text(&ops, "hl-string");
+        assert!(strings.contains(&"@\"a \"\"quoted\"\" // value\"".to_string()));
+        assert!(strings.contains(&"$@\"x \"\"y\"\"\"".to_string()));
+        assert!(strings.contains(&"@$\"z\"".to_string()));
+        assert!(!tagged_text(&ops, "hl-comment")
+            .iter()
+            .any(|text| text.contains("// value")));
     }
 
     #[test]

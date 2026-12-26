@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 158 tests passing; pre-commit
+and initial previews use a loading state. 161 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -250,7 +250,8 @@ so the pure worker-thread preview scanner can highlight the supported
 languages without touching GTK objects off the main thread. The scanner
 consumes curated lexical metadata for comments, strings, keywords, and
 numbers; it includes focused coverage for C/C++, SQL, Python, Rust,
-JavaScript/TypeScript, Go, Java, Lua, Haskell, and Unicode cases. It is
+JavaScript/TypeScript, Go, Java, Lua, Haskell, strict JSON, case-sensitive
+Ruby, C# verbatim strings, and Unicode cases. It is
 intentionally a lightweight subset, not a claim of full GtkSourceView
 parity.
 

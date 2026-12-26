@@ -348,10 +348,11 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **158 tests**, including narrow/wide
+coverage. The current release suite has **161 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
-registry and multi-tab table zoom coverage, light/dark rendering, shared CSS
-provider coverage, and representative GtkSourceView comparisons.
+registry and multi-tab table zoom coverage, strict JSON, case-sensitive Ruby,
+C# verbatim strings, light/dark rendering, shared CSS provider coverage, and
+representative GtkSourceView comparisons.
 
 Use the repository checks before changing architecture:
 

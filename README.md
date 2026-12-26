@@ -24,7 +24,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 158):
+Tests (headless, 161):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -65,7 +65,8 @@ in `data/language-specs/` (Arch's `gtksourceview5` ships none). At
 startup the specs are synchronized to the disk cache; GtkSourceView
 loads each language on first use. Editor highlighting uses GtkSourceView;
 preview tokenization is a lightweight language-aware subset, not a claim of
-full GtkSourceView parity.
+full GtkSourceView parity. Focused coverage includes strict JSON,
+case-sensitive Ruby keywords, and C# verbatim strings.
 
 Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
 accepts, `Esc` dismisses. Long lines wrap by default (configurable,

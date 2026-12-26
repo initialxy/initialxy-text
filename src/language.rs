@@ -39,6 +39,8 @@ pub struct LexicalSpec {
     /// Quote characters whose contents are raw and have no escapes.
     pub raw_string_quotes: &'static [char],
     pub raw_string_prefixes: &'static [&'static str],
+    /// Prefixes for verbatim strings whose doubled quotes escape a quote.
+    pub verbatim_string_prefixes: &'static [&'static str],
     pub triple_quoted: bool,
     pub rust_lifetimes: bool,
     pub backslash_escapes: bool,
@@ -55,6 +57,7 @@ impl LexicalSpec {
         string_quotes: &['\'', '"', '`'],
         raw_string_quotes: &[],
         raw_string_prefixes: &[],
+        verbatim_string_prefixes: &[],
         triple_quoted: false,
         rust_lifetimes: false,
         backslash_escapes: true,
@@ -69,12 +72,17 @@ impl LexicalSpec {
         string_quotes: &['\'', '"'],
         raw_string_quotes: &[],
         raw_string_prefixes: &[],
+        verbatim_string_prefixes: &[],
         triple_quoted: false,
         rust_lifetimes: false,
         backslash_escapes: true,
         doubled_quote_escapes: false,
         keywords_case_sensitive: true,
         number_mode: NumberMode::CDlike,
+    };
+    pub const CSHARP: Self = Self {
+        verbatim_string_prefixes: &["$@", "@$", "@"],
+        ..Self::C_LIKE
     };
     pub const JAVASCRIPT: Self = Self {
         string_quotes: &['\'', '"', '`'],
@@ -96,6 +104,18 @@ impl LexicalSpec {
     pub const HASH: Self = Self {
         line_comments: &["#"],
         block_comments: &[],
+        ..Self::GENERIC
+    };
+    pub const RUBY: Self = Self {
+        keywords_case_sensitive: true,
+        ..Self::HASH
+    };
+    pub const JSON: Self = Self {
+        line_comments: &[],
+        block_comments: &[],
+        string_quotes: &['"'],
+        keywords_case_sensitive: true,
+        number_mode: NumberMode::Decimal,
         ..Self::GENERIC
     };
     pub const SQL: Self = Self {
@@ -167,7 +187,7 @@ const LANGS: &[Lang] = &[
         &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "c++", "h++"],
         LexicalSpec::C_LIKE,
     ),
-    lang_with_lexical("C#", "c-sharp", &["cs"], LexicalSpec::C_LIKE),
+    lang_with_lexical("C#", "c-sharp", &["cs"], LexicalSpec::CSHARP),
     lang_with_lexical("Java", "java", &["java"], LexicalSpec::C_LIKE),
     lang_with_lexical(
         "Python",
@@ -196,7 +216,7 @@ const LANGS: &[Lang] = &[
         "Ruby",
         "ruby",
         &["rb", "rake", "gemspec"],
-        LexicalSpec::HASH,
+        LexicalSpec::RUBY,
     ),
     lang("PHP", "php", &["php", "php3", "php4", "phtml"]),
     lang_with_lexical(
@@ -259,7 +279,12 @@ const LANGS: &[Lang] = &[
         &["xml", "xsd", "svg", "xhtml", "xspf", "smil", "rdf", "rss"],
     ),
     lang("XSLT", "xslt", &["xsl", "xslt"]),
-    lang("JSON", "json", &["json", "jsonl", "geojson", "topojson"]),
+    lang_with_lexical(
+        "JSON",
+        "json",
+        &["json", "jsonl", "geojson", "topojson"],
+        LexicalSpec::JSON,
+    ),
     lang("YAML", "yaml", &["yaml", "yml"]),
     lang("TOML", "toml", &["toml"]),
     lang("INI", "ini", &["ini", "cfg"]),
