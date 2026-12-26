@@ -18,35 +18,168 @@ struct Lang {
     name: &'static str,
     id: &'static str,
     exts: &'static [&'static str],
+    lexical: LexicalSpec,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberMode {
+    Decimal,
+    CDlike,
+}
+
+/// Lexical rules shared by the pure Markdown code-block scanner. The
+/// editor still uses GtkSourceView; this metadata describes the subset
+/// the lightweight worker tokenizer intentionally supports.
+#[derive(Clone, Copy, Debug)]
+pub struct LexicalSpec {
+    pub line_comments: &'static [&'static str],
+    pub block_comments: &'static [(&'static str, &'static str)],
+    pub nested_block_comments: bool,
+    pub string_quotes: &'static [char],
+    pub raw_string_prefixes: &'static [&'static str],
+    pub triple_quoted: bool,
+    pub rust_lifetimes: bool,
+    pub backslash_escapes: bool,
+    pub doubled_quote_escapes: bool,
+    pub keywords_case_sensitive: bool,
+    pub number_mode: NumberMode,
+}
+
+impl LexicalSpec {
+    pub const GENERIC: Self = Self {
+        line_comments: &["//", "#"],
+        block_comments: &[("/*", "*/")],
+        nested_block_comments: false,
+        string_quotes: &['\'', '"', '`'],
+        raw_string_prefixes: &[],
+        triple_quoted: false,
+        rust_lifetimes: false,
+        backslash_escapes: true,
+        doubled_quote_escapes: false,
+        keywords_case_sensitive: false,
+        number_mode: NumberMode::CDlike,
+    };
+    pub const C_LIKE: Self = Self {
+        line_comments: &["//"],
+        block_comments: &[("/*", "*/")],
+        nested_block_comments: false,
+        string_quotes: &['\'', '"'],
+        raw_string_prefixes: &[],
+        triple_quoted: false,
+        rust_lifetimes: false,
+        backslash_escapes: true,
+        doubled_quote_escapes: false,
+        keywords_case_sensitive: true,
+        number_mode: NumberMode::CDlike,
+    };
+    pub const JAVASCRIPT: Self = Self {
+        string_quotes: &['\'', '"', '`'],
+        ..Self::C_LIKE
+    };
+    pub const RUST: Self = Self {
+        nested_block_comments: true,
+        raw_string_prefixes: &["r", "br"],
+        rust_lifetimes: true,
+        ..Self::C_LIKE
+    };
+    pub const PYTHON: Self = Self {
+        line_comments: &["#"],
+        block_comments: &[],
+        string_quotes: &['\'', '"'],
+        triple_quoted: true,
+        ..Self::C_LIKE
+    };
+    pub const HASH: Self = Self {
+        line_comments: &["#"],
+        block_comments: &[],
+        ..Self::GENERIC
+    };
+    pub const SQL: Self = Self {
+        line_comments: &["--"],
+        block_comments: &[("/*", "*/")],
+        string_quotes: &['\'', '"', '`'],
+        backslash_escapes: false,
+        doubled_quote_escapes: true,
+        keywords_case_sensitive: false,
+        number_mode: NumberMode::Decimal,
+        ..Self::C_LIKE
+    };
+}
+
+pub static GENERIC_LEXICAL: LexicalSpec = LexicalSpec::GENERIC;
+
 const fn lang(name: &'static str, id: &'static str, exts: &'static [&'static str]) -> Lang {
-    Lang { name, id, exts }
+    Lang {
+        name,
+        id,
+        exts,
+        lexical: LexicalSpec::GENERIC,
+    }
+}
+
+const fn lang_with_lexical(
+    name: &'static str,
+    id: &'static str,
+    exts: &'static [&'static str],
+    lexical: LexicalSpec,
+) -> Lang {
+    Lang {
+        name,
+        id,
+        exts,
+        lexical,
+    }
 }
 
 // Keep this list aligned with the non-hidden specs in
 // data/language-specs/. TypeScript intentionally shares the working
 // JavaScript highlighter; the other entries map to their own spec.
 const LANGS: &[Lang] = &[
-    lang("C", "c", &["c", "h"]),
-    lang(
+    lang_with_lexical("C", "c", &["c", "h"], LexicalSpec::C_LIKE),
+    lang_with_lexical(
         "C++",
         "cpp",
         &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "c++", "h++"],
+        LexicalSpec::C_LIKE,
     ),
     lang("C#", "c-sharp", &["cs"]),
     lang("Java", "java", &["java"]),
-    lang("Python", "python3", &["py", "py3", "pyi"]),
-    lang("JavaScript", "js", &["js", "mjs", "cjs"]),
-    lang("TypeScript", "js", &["ts", "tsx", "mts", "cts"]),
-    lang("JSX", "jsx", &["jsx"]),
-    lang("Rust", "rust", &["rs"]),
+    lang_with_lexical(
+        "Python",
+        "python3",
+        &["py", "py3", "pyi"],
+        LexicalSpec::PYTHON,
+    ),
+    lang_with_lexical(
+        "JavaScript",
+        "js",
+        &["js", "mjs", "cjs"],
+        LexicalSpec::JAVASCRIPT,
+    ),
+    lang_with_lexical(
+        "TypeScript",
+        "js",
+        &["ts", "tsx", "mts", "cts"],
+        LexicalSpec::JAVASCRIPT,
+    ),
+    lang_with_lexical("JSX", "jsx", &["jsx"], LexicalSpec::JAVASCRIPT),
+    lang_with_lexical("Rust", "rust", &["rs"], LexicalSpec::RUST),
     lang("Go", "go", &["go"]),
     lang("Kotlin", "kotlin", &["kt", "kts"]),
     lang("Swift", "swift", &["swift"]),
-    lang("Ruby", "ruby", &["rb", "rake", "gemspec"]),
+    lang_with_lexical(
+        "Ruby",
+        "ruby",
+        &["rb", "rake", "gemspec"],
+        LexicalSpec::HASH,
+    ),
     lang("PHP", "php", &["php", "php3", "php4", "phtml"]),
-    lang("Perl", "perl", &["pl", "pm", "al", "perl", "t"]),
+    lang_with_lexical(
+        "Perl",
+        "perl",
+        &["pl", "pm", "al", "perl", "t"],
+        LexicalSpec::HASH,
+    ),
     lang("Lua", "lua", &["lua"]),
     lang("R", "r", &["r", "rout", "rhistory"]),
     lang("Julia", "julia", &["jl"]),
@@ -77,7 +210,12 @@ const LANGS: &[Lang] = &[
     lang("COBOL", "cobol", &["cbl", "cob", "cbd", "cdb", "cdc"]),
     lang("Pascal", "pascal", &["pas", "p"]),
     lang("VB.NET", "vbnet", &["vb"]),
-    lang("Shell", "sh", &["sh", "bash", "zsh", "ksh"]),
+    lang_with_lexical(
+        "Shell",
+        "sh",
+        &["sh", "bash", "zsh", "ksh"],
+        LexicalSpec::HASH,
+    ),
     lang("PowerShell", "powershell", &["ps1", "psm1", "psd1"]),
     lang("Fish", "fish", &["fish"]),
     lang("Awk", "awk", &["awk"]),
@@ -106,7 +244,7 @@ const LANGS: &[Lang] = &[
     lang("LaTeX", "latex", &["tex", "ltx", "sty", "cls"]),
     lang("Jade/Pug", "jade", &["jade", "pug"]),
     lang("ERB", "erb", &["erb", "rhtml"]),
-    lang("SQL", "sql", &["sql"]),
+    lang_with_lexical("SQL", "sql", &["sql"], LexicalSpec::SQL),
     lang("Protobuf", "proto", &["proto"]),
 ];
 
@@ -213,6 +351,23 @@ pub fn markdown_keywords(lang: &str) -> &'static [&'static str] {
     markdown_language_id(lang)
         .map(crate::lang_keywords::keywords)
         .unwrap_or(&[])
+}
+
+/// Lexical metadata for an editor language id. Unknown ids use the
+/// generic fallback so the lightweight preview scanner remains useful.
+pub fn lexical_for_language(language_id: &str) -> &'static LexicalSpec {
+    LANGS
+        .iter()
+        .find(|lang| lang.id == language_id)
+        .map(|lang| &lang.lexical)
+        .unwrap_or(&GENERIC_LEXICAL)
+}
+
+/// Resolve a Markdown fence alias before reading its lexical rules.
+pub fn lexical_for_markdown(language: &str) -> &'static LexicalSpec {
+    markdown_language_id(language)
+        .map(lexical_for_language)
+        .unwrap_or(&GENERIC_LEXICAL)
 }
 
 pub fn is_markdown(path: Option<&Path>) -> bool {

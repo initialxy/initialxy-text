@@ -302,129 +302,371 @@ fn keywords_for(lang: &str) -> &'static [&'static str] {
     crate::language::markdown_keywords(lang)
 }
 
-/// Highlight a fenced code block into render ops. Single-pass scanner:
-/// line/block comments, quoted strings, numbers and keywords get a
-/// highlight tag on top of the shared `codeblock` tag; everything else
-/// stays plain codeblock text. Bounded by the block size, no recursion.
+// Lexical scanning helpers. All operate on character slices and return
+// bounded ranges; the public renderer below converts them to render ops.
+fn delimiter_len_at(chars: &[char], start: usize, delimiter: &str) -> Option<usize> {
+    if delimiter.is_empty() {
+        return None;
+    }
+    let len = delimiter.chars().count();
+    if start + len > chars.len() {
+        return None;
+    }
+    delimiter
+        .chars()
+        .enumerate()
+        .all(|(offset, expected)| chars[start + offset] == expected)
+        .then_some(len)
+}
+
+fn block_comment_end(chars: &[char], mut i: usize, start: &str, end: &str, nested: bool) -> usize {
+    let start_len = start.chars().count();
+    let end_len = end.chars().count();
+    let mut depth = 1usize;
+    while i < chars.len() {
+        if nested && delimiter_len_at(chars, i, start).is_some() {
+            depth += 1;
+            i += start_len;
+            continue;
+        }
+        if delimiter_len_at(chars, i, end).is_some() {
+            depth -= 1;
+            i += end_len;
+            if depth == 0 {
+                return i;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn raw_string_end(chars: &[char], start: usize, prefixes: &[&str]) -> Option<usize> {
+    for prefix in prefixes {
+        let Some(prefix_len) = delimiter_len_at(chars, start, prefix) else {
+            continue;
+        };
+        let mut i = start + prefix_len;
+        let mut hashes = 0usize;
+        while chars.get(i) == Some(&'#') {
+            hashes += 1;
+            i += 1;
+        }
+        if chars.get(i) != Some(&'"') {
+            continue;
+        }
+        let mut cursor = i + 1;
+        while cursor < chars.len() {
+            if chars[cursor] == '"' {
+                let mut end = cursor + 1;
+                let mut matched = 0usize;
+                while matched < hashes && chars.get(end) == Some(&'#') {
+                    matched += 1;
+                    end += 1;
+                }
+                if matched == hashes {
+                    return Some(end);
+                }
+            }
+            cursor += 1;
+        }
+        return Some(chars.len());
+    }
+    None
+}
+
+fn triple_string_end(chars: &[char], start: usize, quote: char) -> usize {
+    let mut i = start + 3;
+    while i + 2 < chars.len() {
+        if chars[i] == quote && chars[i + 1] == quote && chars[i + 2] == quote {
+            return i + 3;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn quoted_string_end(
+    chars: &[char],
+    start: usize,
+    quote: char,
+    backslash_escapes: bool,
+    doubled_quote_escapes: bool,
+) -> usize {
+    let mut i = start + 1;
+    while i < chars.len() {
+        if backslash_escapes && chars[i] == '\\' && i + 1 < chars.len() {
+            i += 2;
+            continue;
+        }
+        if chars[i] == quote {
+            if doubled_quote_escapes && chars.get(i + 1) == Some(&quote) {
+                i += 2;
+                continue;
+            }
+            return i + 1;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+fn rust_lifetime_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'\'') {
+        return None;
+    }
+    let mut i = start + 1;
+    if !chars.get(i).is_some_and(|c| c.is_alphabetic() || *c == '_') {
+        return None;
+    }
+    i += 1;
+    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+        i += 1;
+    }
+    // A closing quote makes this a character literal, not a lifetime.
+    (chars.get(i) != Some(&'\'')).then_some(i)
+}
+
+fn scan_number(chars: &[char], start: usize, mode: crate::language::NumberMode) -> usize {
+    let mut i = start;
+    if mode == crate::language::NumberMode::CDlike
+        && chars.get(i) == Some(&'0')
+        && i + 1 < chars.len()
+    {
+        let radix = match chars[i + 1] {
+            'x' | 'X' => Some(16),
+            'b' | 'B' => Some(2),
+            'o' | 'O' => Some(8),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            let mut j = i + 2;
+            let mut digits = 0usize;
+            while j < chars.len() && (chars[j] == '_' || chars[j].is_digit(radix)) {
+                digits += usize::from(chars[j] != '_');
+                j += 1;
+            }
+            if digits > 0 {
+                return j;
+            }
+        }
+    }
+
+    let mut digits = 0usize;
+    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+        digits += usize::from(chars[i] != '_');
+        i += 1;
+    }
+    if digits == 0 {
+        return start + 1;
+    }
+    if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+        i += 1;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
+            i += 1;
+        }
+    }
+    if i < chars.len() && matches!(chars[i], 'e' | 'E') {
+        let mut exponent = i + 1;
+        if matches!(chars.get(exponent), Some('+' | '-')) {
+            exponent += 1;
+        }
+        let mut exponent_digits = 0usize;
+        while exponent < chars.len() && (chars[exponent].is_ascii_digit() || chars[exponent] == '_')
+        {
+            exponent_digits += usize::from(chars[exponent] != '_');
+            exponent += 1;
+        }
+        if exponent_digits > 0 {
+            i = exponent;
+        }
+    }
+    i
+}
+
+fn keyword_matches(chars: &[char], keyword: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        chars.iter().copied().eq(keyword.chars())
+    } else {
+        chars
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .eq(keyword.chars().map(|c| c.to_ascii_lowercase()))
+    }
+}
+
+fn push_plain_code(ops: &mut Vec<RenderOp>, plain: &mut String) {
+    if !plain.is_empty() {
+        ops.push(RenderOp::Text {
+            text: std::mem::take(plain),
+            tags: vec!["codeblock".into()],
+        });
+    }
+}
+
+fn push_styled_code(ops: &mut Vec<RenderOp>, plain: &mut String, text: String, tag: &str) {
+    push_plain_code(ops, plain);
+    ops.push(RenderOp::Text {
+        text,
+        tags: vec!["codeblock".into(), tag.into()],
+    });
+}
+
+/// Highlight a fenced code block into render ops using the language's
+/// lexical metadata. The scanner is single-pass and bounded by the block
+/// size; unknown languages use the generic fallback rules.
 pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
+    let lexical = crate::language::lexical_for_markdown(lang);
     let keywords = keywords_for(lang);
     let chars: Vec<char> = code.chars().collect();
-    let mut ops: Vec<RenderOp> = Vec::new();
-    let mut buf = String::new();
-    let mut buf_tag: Option<&'static str> = None;
-    let flush = |ops: &mut Vec<RenderOp>, buf: &mut String, tag: &mut Option<&'static str>| {
-        if !buf.is_empty() {
-            let mut tags = vec!["codeblock".to_string()];
-            if let Some(t) = *tag {
-                tags.push(t.to_string());
-            }
-            ops.push(RenderOp::Text {
-                text: std::mem::take(buf),
-                tags,
-            });
-            *tag = None;
-        }
-    };
-    let mut i = 0;
+    let mut ops = Vec::new();
+    let mut plain = String::new();
+    let mut i = 0usize;
+
     while i < chars.len() {
-        let c = chars[i];
-        let rest: String = chars[i..].iter().take(2).collect();
-        // Comments: // and # (not in strings, handled by scan order).
-        let line_comment = rest == "//" || c == '#';
-        if line_comment {
-            flush(&mut ops, &mut buf, &mut buf_tag);
+        let mut line_comment_len = 0usize;
+        for delimiter in lexical.line_comments {
+            line_comment_len =
+                line_comment_len.max(delimiter_len_at(&chars, i, delimiter).unwrap_or(0));
+        }
+        if line_comment_len > 0 {
             let start = i;
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
-            ops.push(RenderOp::Text {
-                text: chars[start..i].iter().collect(),
-                tags: vec!["codeblock".into(), "hl-comment".into()],
-            });
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-comment",
+            );
             continue;
         }
-        if rest == "/*" {
-            flush(&mut ops, &mut buf, &mut buf_tag);
-            let start = i;
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+
+        let mut block_comment: Option<(usize, &str, &str)> = None;
+        for (start_delimiter, end_delimiter) in lexical.block_comments {
+            if let Some(len) = delimiter_len_at(&chars, i, start_delimiter) {
+                if block_comment
+                    .as_ref()
+                    .is_none_or(|(best, _, _)| len > *best)
+                {
+                    block_comment = Some((len, start_delimiter, end_delimiter));
+                }
             }
-            i = (i + 2).min(chars.len());
-            ops.push(RenderOp::Text {
-                text: chars[start..i].iter().collect(),
-                tags: vec!["codeblock".into(), "hl-comment".into()],
-            });
+        }
+        if let Some((_, start_delimiter, end_delimiter)) = block_comment {
+            let start = i;
+            i = block_comment_end(
+                &chars,
+                i + start_delimiter.chars().count(),
+                start_delimiter,
+                end_delimiter,
+                lexical.nested_block_comments,
+            );
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-comment",
+            );
             continue;
         }
-        // Strings: ' " ` with backslash escapes (backtick = raw in most
-        // languages used here; escape handling is harmless either way).
-        if c == '\'' || c == '"' || c == '`' {
-            flush(&mut ops, &mut buf, &mut buf_tag);
-            let quote = c;
+
+        if lexical.triple_quoted
+            && matches!(chars[i], '\'' | '"')
+            && chars.get(i + 1) == Some(&chars[i])
+            && chars.get(i + 2) == Some(&chars[i])
+        {
+            let start = i;
+            i = triple_string_end(&chars, i, chars[i]);
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-string",
+            );
+            continue;
+        }
+
+        if let Some(end) = raw_string_end(&chars, i, lexical.raw_string_prefixes) {
+            let start = i;
+            i = end;
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-string",
+            );
+            continue;
+        }
+
+        if lexical.rust_lifetimes {
+            if let Some(end) = rust_lifetime_end(&chars, i) {
+                plain.extend(chars[i..end].iter().copied());
+                i = end;
+                continue;
+            }
+        }
+
+        if lexical.string_quotes.contains(&chars[i]) {
+            let start = i;
+            let quote = chars[i];
+            i = quoted_string_end(
+                &chars,
+                i,
+                quote,
+                lexical.backslash_escapes,
+                lexical.doubled_quote_escapes,
+            );
+            push_styled_code(
+                &mut ops,
+                &mut plain,
+                chars[start..i].iter().collect(),
+                "hl-string",
+            );
+            continue;
+        }
+
+        if chars[i].is_ascii_digit() {
+            let start = i;
+            i = scan_number(&chars, i, lexical.number_mode);
+            if i > start {
+                push_styled_code(
+                    &mut ops,
+                    &mut plain,
+                    chars[start..i].iter().collect(),
+                    "hl-number",
+                );
+                continue;
+            }
+        }
+
+        if chars[i].is_alphabetic() || chars[i] == '_' {
             let start = i;
             i += 1;
-            while i < chars.len() {
-                if chars[i] == '\\' && i + 1 < chars.len() {
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            ops.push(RenderOp::Text {
-                text: chars[start..i].iter().collect(),
-                tags: vec!["codeblock".into(), "hl-string".into()],
-            });
-            continue;
-        }
-        if c.is_ascii_digit() {
-            flush(&mut ops, &mut buf, &mut buf_tag);
-            let start = i;
-            while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_')
-            {
-                i += 1;
-            }
-            ops.push(RenderOp::Text {
-                text: chars[start..i].iter().collect(),
-                tags: vec!["codeblock".into(), "hl-number".into()],
-            });
-            continue;
-        }
-        if c.is_alphabetic() || c == '_' {
-            let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
-            let word: String = chars[start..i].iter().collect();
-            if keywords
-                .iter()
-                .any(|keyword| keyword.eq_ignore_ascii_case(&word))
-            {
-                flush(&mut ops, &mut buf, &mut buf_tag);
-                ops.push(RenderOp::Text {
-                    text: word,
-                    tags: vec!["codeblock".into(), "hl-keyword".into()],
-                });
+            if keywords.iter().any(|keyword| {
+                keyword_matches(&chars[start..i], keyword, lexical.keywords_case_sensitive)
+            }) {
+                push_styled_code(
+                    &mut ops,
+                    &mut plain,
+                    chars[start..i].iter().collect(),
+                    "hl-keyword",
+                );
             } else {
-                if buf_tag.is_some() {
-                    flush(&mut ops, &mut buf, &mut buf_tag);
-                }
-                buf.push_str(&word);
+                plain.extend(chars[start..i].iter().copied());
             }
             continue;
         }
-        if buf_tag.is_some() {
-            flush(&mut ops, &mut buf, &mut buf_tag);
-        }
-        buf.push(c);
+
+        plain.push(chars[i]);
         i += 1;
     }
-    flush(&mut ops, &mut buf, &mut buf_tag);
+    push_plain_code(&mut ops, &mut plain);
     ops
 }
 
@@ -453,6 +695,13 @@ mod tests {
                 }
                 RenderOp::Image { .. } | RenderOp::Table { .. } | RenderOp::Rule => None,
             })
+            .collect()
+    }
+    fn tagged_text(ops: &[RenderOp], tag: &str) -> Vec<String> {
+        texts(ops)
+            .into_iter()
+            .filter(|(_, tags)| tags.iter().any(|candidate| candidate == tag))
+            .map(|(text, _)| text.to_string())
             .collect()
     }
     #[test]
@@ -567,6 +816,60 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn c_sql_and_python_comments_follow_language_rules() {
+        for language in ["c", "cpp"] {
+            let ops = parse(&format!(
+                "```{language}\n#include <stdio.h>\n// comment\nint value = 42;\n```\n"
+            ));
+            let comments = tagged_text(&ops, "hl-comment");
+            assert!(comments.contains(&"// comment".to_string()));
+            assert!(!comments.iter().any(|text| text.contains("#include")));
+        }
+
+        let ops = parse("```sql\n-- comment\nSELECT 'it''s';\n```\n");
+        assert!(tagged_text(&ops, "hl-comment").contains(&"-- comment".to_string()));
+        assert!(tagged_text(&ops, "hl-string").contains(&"'it''s'".to_string()));
+        assert!(tagged_text(&ops, "hl-keyword").contains(&"SELECT".to_string()));
+
+        let ops = parse("```python\n\"\"\"doc\"\"\"\n# comment\n```\n");
+        assert!(tagged_text(&ops, "hl-string").contains(&"\"\"\"doc\"\"\"".to_string()));
+        assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
+    }
+
+    #[test]
+    fn rust_raw_strings_and_lifetimes_are_distinguished() {
+        let ops = parse("```rust\nlet x: &'static str = r#\"raw # text\"#;\nlet c = 'x';\n```\n");
+        let strings = tagged_text(&ops, "hl-string");
+        assert!(strings.contains(&"r#\"raw # text\"#".to_string()));
+        assert!(strings.contains(&"'x'".to_string()));
+        assert!(!strings.iter().any(|text| text.contains("'static")));
+    }
+
+    #[test]
+    fn keyword_case_and_numeric_boundaries_are_language_aware() {
+        let ops = parse("```rust\nlet Let = 123abc;\nlet other = 1..2;\nlet hex = 0xFF;\n```\n");
+        let keywords = tagged_text(&ops, "hl-keyword");
+        assert!(keywords.contains(&"let".to_string()));
+        assert!(!keywords.contains(&"Let".to_string()));
+        let numbers = tagged_text(&ops, "hl-number");
+        assert!(numbers.contains(&"123".to_string()));
+        assert!(numbers.contains(&"0xFF".to_string()));
+        assert!(!numbers.iter().any(|text| text.contains("123abc")));
+        assert!(!numbers.iter().any(|text| text.contains("1..2")));
+    }
+
+    #[test]
+    fn unknown_language_uses_generic_fallback() {
+        let ops = parse("```unknown\n# comment\n\"text\"\n123abc\n```\n");
+        assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
+        assert!(tagged_text(&ops, "hl-string").contains(&"\"text\"".to_string()));
+        let numbers = tagged_text(&ops, "hl-number");
+        assert!(numbers.contains(&"123".to_string()));
+        assert!(!numbers.iter().any(|text| text.contains("123abc")));
+        assert!(tagged_text(&ops, "hl-keyword").is_empty());
+    }
+
     #[test]
     fn parse_list_table_and_image() {
         let ops = parse("- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](pic.png)\n");

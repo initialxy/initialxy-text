@@ -878,10 +878,25 @@ fn capture_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow) -> Scrol
     }
 }
 
-fn restore_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow, snapshot: ScrollSnapshot) {
+fn restore_scroll(
+    view: &gtk::TextView,
+    scrolled: &gtk::ScrolledWindow,
+    snapshot: ScrollSnapshot,
+    allow_retry: bool,
+) -> bool {
     let adjustment = scrolled.vadjustment();
     let lower = adjustment.lower();
     let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
+    // Clearing a TextBuffer can temporarily leave the adjustment with
+    // no range. Do not clamp a previously scrolled document to that
+    // transient value; the caller retries after GTK lays out the lines.
+    if allow_retry
+        && snapshot.value > lower
+        && adjustment.upper() <= adjustment.page_size()
+        && view.buffer().char_count() > 0
+    {
+        return false;
+    }
     let mut value = snapshot.value;
     if let Some((offset, delta)) = snapshot.anchor {
         let char_count = view.buffer().char_count();
@@ -893,6 +908,41 @@ fn restore_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow, snapshot
         }
     }
     adjustment.set_value(value.clamp(lower, upper));
+    true
+}
+
+fn schedule_scroll_restore(
+    view: glib::WeakRef<gtk::TextView>,
+    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+    backing: glib::WeakRef<gtk::DrawingArea>,
+    render_generation: Rc<Cell<u64>>,
+    generation: u64,
+    scroll: ScrollSnapshot,
+    attempt: u8,
+) {
+    glib::idle_add_local_once(move || {
+        if render_generation.get() != generation {
+            return;
+        }
+        let (Some(view), Some(scrolled)) = (view.upgrade(), scrolled.upgrade()) else {
+            return;
+        };
+        if !restore_scroll(&view, &scrolled, scroll, attempt < 2) {
+            schedule_scroll_restore(
+                view.downgrade(),
+                scrolled.downgrade(),
+                backing.clone(),
+                render_generation.clone(),
+                generation,
+                scroll,
+                attempt + 1,
+            );
+            return;
+        }
+        if let Some(backing) = backing.upgrade() {
+            backing.queue_draw();
+        }
+    });
 }
 
 /// Apply parsed ops to the preview buffer (main thread only).
@@ -954,22 +1004,15 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
         // buffer. A newer render invalidates this callback. Initial
         // loads do not need restoration and must not overwrite a scroll
         // position established while the window is being laid out.
-        let view = tab.view.downgrade();
-        let scrolled = tab.scrolled.downgrade();
-        let backing = tab.backing.downgrade();
-        let render_generation = tab.render_generation.clone();
-        glib::idle_add_local_once(move || {
-            if render_generation.get() != generation {
-                return;
-            }
-            let (Some(view), Some(scrolled)) = (view.upgrade(), scrolled.upgrade()) else {
-                return;
-            };
-            restore_scroll(&view, &scrolled, scroll);
-            if let Some(backing) = backing.upgrade() {
-                backing.queue_draw();
-            }
-        });
+        schedule_scroll_restore(
+            tab.view.downgrade(),
+            tab.scrolled.downgrade(),
+            tab.backing.downgrade(),
+            tab.render_generation.clone(),
+            generation,
+            scroll,
+            0,
+        );
     } else {
         let backing = tab.backing.clone();
         glib::idle_add_local_once(move || backing.queue_draw());
@@ -1774,6 +1817,30 @@ mod tests {
             (tab.view.visible_rect().y() - visible_before).abs() <= 3,
             "refresh moved visible buffer anchor: before={visible_before}, after={}",
             tab.view.visible_rect().y()
+        );
+
+        // Appending after the viewport must not move the anchor.
+        let appended = format!("{markdown}Appended paragraph after the viewport.\n\n");
+        render(&tab, &appended);
+        drain();
+        assert!(
+            (adjustment.value() - after).abs() <= 3.0,
+            "later edit moved scroll: before={after}, after={}",
+            adjustment.value()
+        );
+
+        // Simulate a scroll arriving while a parse is pending: no main
+        // context iteration occurs between setting the adjustment and
+        // applying the next snapshot.
+        let target = ((adjustment.upper() - adjustment.page_size()) / 3.0).max(0.0);
+        adjustment.set_value(target);
+        let expected = adjustment.value();
+        render(&tab, &appended);
+        drain();
+        assert!(
+            (adjustment.value() - expected).abs() <= 3.0,
+            "pending-parse scroll was overwritten: expected={expected}, after={}",
+            adjustment.value()
         );
     }
 }
