@@ -1,3 +1,4 @@
+use crate::commands::{self, Action, PaletteItem, PaletteTarget};
 use crate::config::{self, Config};
 use crate::editor::{self, EditorTab};
 use crate::find;
@@ -271,7 +272,7 @@ pub struct App {
     pub palette_rows: gtk::Box,
     pub palette_scroll: gtk::ScrolledWindow,
     pub palette_mode: PaletteMode,
-    pub palette_items: Vec<(String, String, String)>, // (name, kbd hint, id)
+    pub palette_items: Vec<PaletteItem>,
     pub palette_selected: usize,
     /// Directory shown by Quick Open: one level only, navigated by
     /// drilling into subdirectories (never a recursive walk).
@@ -2079,32 +2080,26 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn refresh_palette(&mut self) {
-        // Word-wise filter: every whitespace-separated query word must
-        // appear in the label (so "toggle wrap" matches
-        // "View: Toggle Line Wrap").
+        // Word-wise filtering is shared by every palette provider.
         let query = self.palette_entry.text().to_string().to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
         self.palette_items.clear();
         match self.palette_mode {
             PaletteMode::Commands => {
-                for (name, id, shortcut) in commands() {
-                    if words.is_empty() || matches(name) {
-                        self.palette_items.push((
-                            name.to_string(),
-                            shortcut.to_string(),
-                            id.to_string(),
-                        ));
+                for command in commands::COMMANDS {
+                    if words.is_empty() || matches(command.name) {
+                        self.palette_items.push(PaletteItem::action(command.action));
                     }
                 }
             }
             PaletteMode::QuickOpen => {
-                // One level only: `..` to go up, then the entries of
-                // `quick_open_dir` (directories first). Selecting a
-                // directory drills in; a file opens.
                 if self.quick_open_dir.parent().is_some() {
-                    self.palette_items
-                        .push(("..".into(), String::new(), "up:".into()));
+                    self.palette_items.push(PaletteItem {
+                        label: "..".into(),
+                        hint: String::new(),
+                        target: PaletteTarget::ParentDir,
+                    });
                 }
                 for path in list_dir_entries(&self.quick_open_dir) {
                     let is_dir = path.is_dir();
@@ -2115,29 +2110,38 @@ paned:hover {{ background: @accent_color; }}
                     if !words.is_empty() && !matches(&name) {
                         continue;
                     }
-                    let display = if is_dir { format!("{name}/") } else { name };
-                    let id = if is_dir {
-                        format!("dir:{path:?}")
+                    let target = if is_dir {
+                        PaletteTarget::NavigateDir(path.clone())
                     } else {
-                        format!("file:{path:?}")
+                        PaletteTarget::OpenPath(path.clone())
                     };
-                    self.palette_items.push((display, String::new(), id));
+                    self.palette_items.push(PaletteItem {
+                        label: if is_dir { format!("{name}/") } else { name },
+                        hint: String::new(),
+                        target,
+                    });
                 }
                 self.palette_items.truncate(100);
             }
             PaletteMode::GoToLine => {
-                // Single pseudo-item; Enter uses the query text directly.
-                self.palette_items
-                    .push(("Go to line…".into(), String::new(), "goto".into()));
+                self.palette_items.push(PaletteItem {
+                    label: "Go to line…".into(),
+                    hint: String::new(),
+                    target: PaletteTarget::GoToLine,
+                });
             }
             PaletteMode::SetLanguage => {
                 for (name, id) in crate::language::language_names() {
                     if words.is_empty() || matches(name) {
-                        self.palette_items.push((
-                            name.to_string(),
-                            String::new(),
-                            format!("lang:{id}"),
-                        ));
+                        self.palette_items.push(PaletteItem {
+                            label: name.to_string(),
+                            hint: String::new(),
+                            target: PaletteTarget::SetLanguage(if id.is_empty() {
+                                None
+                            } else {
+                                Some(id.to_string())
+                            }),
+                        });
                     }
                 }
             }
@@ -2169,29 +2173,29 @@ paned:hover {{ background: @accent_color; }}
                 self.palette_rows.append(&h);
             }
         }
-        for (i, (name, kbd, id)) in self.palette_items.iter().enumerate() {
+        for (i, item) in self.palette_items.iter().enumerate() {
             let btn = gtk::Button::new();
             btn.add_css_class("palette-row");
             if i == self.palette_selected {
                 btn.add_css_class("active");
             }
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let name_label = gtk::Label::new(Some(name));
+            let name_label = gtk::Label::new(Some(&item.label));
             name_label.set_halign(gtk::Align::Start);
             name_label.set_hexpand(true);
             row.append(&name_label);
-            if !kbd.is_empty() {
-                let k = gtk::Label::new(Some(kbd));
+            if !item.hint.is_empty() {
+                let k = gtk::Label::new(Some(&item.hint));
                 k.add_css_class("kbd");
                 row.append(&k);
             }
             btn.set_child(Some(&row));
-            let id = id.clone();
+            let target = item.target.clone();
             let app = self_rc();
             btn.connect_clicked(move |_| {
                 if let Some(app) = app.upgrade() {
                     let mut app = app.borrow_mut();
-                    app.activate_palette_id(&id);
+                    app.activate_palette_target(target.clone());
                 }
             });
             self.palette_rows.append(&btn);
@@ -2199,10 +2203,10 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn activate_palette_item(&mut self) {
-        let Some((_, _, id)) = self.palette_items.get(self.palette_selected).cloned() else {
+        let Some(item) = self.palette_items.get(self.palette_selected).cloned() else {
             return;
         };
-        if self.palette_mode == PaletteMode::GoToLine {
+        if item.target == PaletteTarget::GoToLine {
             let query = self.palette_entry.text().to_string();
             self.close_palette();
             if let Ok(n) = query.trim().parse::<i32>() {
@@ -2210,108 +2214,119 @@ paned:hover {{ background: @accent_color; }}
             }
             return;
         }
-        self.activate_palette_id(&id);
+        self.activate_palette_target(item.target);
     }
 
-    /// Activate a palette row: Quick Open directory navigation stays
-    /// in the palette; everything else closes it and runs the action.
-    fn activate_palette_id(&mut self, id: &str) {
+    /// Quick Open navigation stays in the palette; all other destinations
+    /// close it and are executed by the host.
+    fn activate_palette_target(&mut self, target: PaletteTarget) {
         if self.palette_mode == PaletteMode::QuickOpen {
-            if id == "up:" {
-                if let Some(parent) = self.quick_open_dir.parent() {
-                    self.quick_open_dir = parent.to_path_buf();
+            match &target {
+                PaletteTarget::ParentDir => {
+                    if let Some(parent) = self.quick_open_dir.parent() {
+                        self.quick_open_dir = parent.to_path_buf();
+                        self.palette_entry.set_text("");
+                        self.refresh_palette();
+                    }
+                    return;
+                }
+                PaletteTarget::NavigateDir(path) => {
+                    self.quick_open_dir = path.clone();
                     self.palette_entry.set_text("");
                     self.refresh_palette();
+                    return;
                 }
-                return;
-            }
-            if let Some(rest) = id.strip_prefix("dir:") {
-                self.quick_open_dir = PathBuf::from(rest);
-                self.palette_entry.set_text("");
-                self.refresh_palette();
-                return;
+                _ => {}
             }
         }
         self.close_palette();
-        self.run_palette_id(id);
+        self.run_palette_target(target);
     }
 
-    fn run_palette_id(&mut self, id: &str) {
-        if let Some(rest) = id.strip_prefix("lang:") {
-            if let Some(e) = self.focused_editor() {
-                e.borrow_mut()
-                    .set_language(if rest.is_empty() { None } else { Some(rest) });
-            }
-            return;
-        }
-        if let Some(rest) = id.strip_prefix("file:") {
-            let path = rest.parse::<PathBuf>().ok();
-            if let Some(path) = path {
-                self.open_path(path);
-            }
-            return;
-        }
-        match id {
-            "new" => self.new_tab(),
-            "open" => self.open_dialog(),
-            "save" => {
-                if let Some(e) = self.focused_editor() {
-                    self.request_save(e, PendingKind::AfterSaveAs);
+    fn run_palette_target(&mut self, target: PaletteTarget) {
+        match target {
+            PaletteTarget::Action(action) => self.run_action(action),
+            PaletteTarget::OpenPath(path) => self.open_path(path),
+            PaletteTarget::SetLanguage(id) => {
+                if let Some(editor) = self.focused_editor() {
+                    editor.borrow_mut().set_language(id.as_deref());
                 }
             }
-            "save_as" => {
-                if let Some(e) = self.focused_editor() {
-                    self.save_as_dialog(e, PendingKind::AfterSaveAs);
+            PaletteTarget::ParentDir | PaletteTarget::NavigateDir(_) | PaletteTarget::GoToLine => {}
+        }
+    }
+
+    fn run_action(&mut self, action: Action) {
+        match action {
+            Action::NewTab => self.new_tab(),
+            Action::OpenFile => self.open_dialog(),
+            Action::Save => {
+                if let Some(editor) = self.focused_editor() {
+                    self.request_save(editor, PendingKind::AfterSaveAs);
                 }
             }
-            "save_all" => self.save_all(),
-            "close_tab" => {
-                let id = self.focused_leaf;
+            Action::SaveAs => {
+                if let Some(editor) = self.focused_editor() {
+                    self.save_as_dialog(editor, PendingKind::AfterSaveAs);
+                }
+            }
+            Action::SaveAll => self.save_all(),
+            Action::CloseTab => {
+                let leaf_id = self.focused_leaf;
                 self.close_tab_checked(
-                    id,
+                    leaf_id,
                     self.focused_leaf_rc()
-                        .map(|l| l.borrow().active)
+                        .map(|leaf| leaf.borrow().active)
                         .unwrap_or(0),
                 );
             }
-            "close_all_pane" => {
-                let id = self.focused_leaf;
-                self.close_all_checked(id);
+            Action::CloseAllPane => {
+                let leaf_id = self.focused_leaf;
+                self.close_all_checked(leaf_id);
             }
-            "quit" => self.begin_quit(),
-            "next_tab" => self.next_tab(1),
-            "prev_tab" => self.next_tab(-1),
-            "focus_left" => self.focus_pane(Dir::Left),
-            "focus_right" => self.focus_pane(Dir::Right),
-            "focus_up" => self.focus_pane(Dir::Up),
-            "focus_down" => self.focus_pane(Dir::Down),
-            "move_left" => self.move_tab(Dir::Left),
-            "move_right" => self.move_tab(Dir::Right),
-            "move_up" => self.move_tab(Dir::Up),
-            "move_down" => self.move_tab(Dir::Down),
-            "find" => self.open_find(false),
-            "replace" => self.open_find(true),
-            "go_to_line" => self.open_palette(PaletteMode::GoToLine),
-            "delete_line" => self.delete_line(),
-            "format_json" => self.format_json(),
-            "join_lines" => self.join_lines(),
-            "sort_lines_asc" => self.sort_lines(true),
-            "sort_lines_desc" => self.sort_lines(false),
-            "move_line_up" => self.move_line(-1),
-            "move_line_down" => self.move_line(1),
-            "toggle_comment" => self.toggle_comment(),
-            "select_next" => self.select_next_occurrence(),
-            "preview" => self.open_preview(false),
-            "preview_side" => self.open_preview(true),
-            "toggle_wrap" => self.toggle_wrap(),
-            "open_config" => self.open_config(),
-            "quick_open" => self.open_palette(PaletteMode::QuickOpen),
-            "set_language" => self.open_palette(PaletteMode::SetLanguage),
-            "zoom_in" => self.set_zoom(self.zoom + 1.0),
-            "zoom_out" => self.set_zoom(self.zoom - 1.0),
-            "zoom_reset" => self.set_zoom(13.0),
-            "fullscreen" => self.toggle_fullscreen(),
-            _ => {}
+            Action::Quit => self.begin_quit(),
+            Action::NextTab => self.next_tab(1),
+            Action::PreviousTab => self.next_tab(-1),
+            Action::FocusLeft => self.focus_pane(Dir::Left),
+            Action::FocusRight => self.focus_pane(Dir::Right),
+            Action::FocusUp => self.focus_pane(Dir::Up),
+            Action::FocusDown => self.focus_pane(Dir::Down),
+            Action::MoveLeft => self.move_tab(Dir::Left),
+            Action::MoveRight => self.move_tab(Dir::Right),
+            Action::MoveUp => self.move_tab(Dir::Up),
+            Action::MoveDown => self.move_tab(Dir::Down),
+            Action::Find => self.open_find(false),
+            Action::Replace => self.open_find(true),
+            Action::GoToLine => self.open_palette(PaletteMode::GoToLine),
+            Action::DeleteLine => self.delete_line(),
+            Action::FormatJson => self.format_json(),
+            Action::JoinLines => self.join_lines(),
+            Action::SortLinesAsc => self.sort_lines(true),
+            Action::SortLinesDesc => self.sort_lines(false),
+            Action::MoveLineUp => self.move_line(-1),
+            Action::MoveLineDown => self.move_line(1),
+            Action::ToggleComment => self.toggle_comment(),
+            Action::SelectNext => self.select_next_occurrence(),
+            Action::Preview => self.open_preview(false),
+            Action::PreviewSide => self.open_preview(true),
+            Action::ToggleWrap => self.toggle_wrap(),
+            Action::OpenConfig => self.open_config(),
+            Action::QuickOpen => self.open_palette(PaletteMode::QuickOpen),
+            Action::SetLanguage => self.open_palette(PaletteMode::SetLanguage),
+            Action::ZoomIn => self.set_zoom(self.zoom + 1.0),
+            Action::ZoomOut => self.set_zoom(self.zoom - 1.0),
+            Action::ZoomReset => self.set_zoom(13.0),
+            Action::Fullscreen => self.toggle_fullscreen(),
+            Action::Undo => {
+                if let Some(editor) = self.focused_editor() {
+                    editor.borrow().buffer.undo();
+                }
+            }
+            Action::Redo => {
+                if let Some(editor) = self.focused_editor() {
+                    editor.borrow().buffer.redo();
+                }
+            }
         }
     }
 
@@ -2604,19 +2619,11 @@ paned:hover {{ background: @accent_color; }}
                     return true;
                 }
                 Some('z' | 'Z') => {
-                    if shift {
-                        if let Some(e) = self.focused_editor() {
-                            e.borrow().buffer.redo();
-                        }
-                    } else if let Some(e) = self.focused_editor() {
-                        e.borrow().buffer.undo();
-                    }
+                    self.run_action(if shift { Action::Redo } else { Action::Undo });
                     return true;
                 }
                 Some('y' | 'Y') => {
-                    if let Some(e) = self.focused_editor() {
-                        e.borrow().buffer.redo();
-                    }
+                    self.run_action(Action::Redo);
                     return true;
                 }
                 Some('d' | 'D') => {
@@ -2824,64 +2831,6 @@ fn show_choice(
             callback(idx);
         },
     );
-}
-
-/// (name, id, shortcut). `run_palette_id` dispatches by id.
-fn commands() -> &'static [(&'static str, &'static str, &'static str)] {
-    &[
-        ("File: New Tab", "new", "Ctrl+N"),
-        ("File: Open File…", "open", "Ctrl+O"),
-        ("File: Save", "save", "Ctrl+S"),
-        ("File: Save As…", "save_as", "Ctrl+Shift+S"),
-        ("File: Save All", "save_all", "Ctrl+K Ctrl+S"),
-        ("File: Close Tab", "close_tab", "Ctrl+W"),
-        (
-            "File: Close All Tabs in Pane",
-            "close_all_pane",
-            "Ctrl+K Ctrl+W",
-        ),
-        ("File: Quit", "quit", "Ctrl+Q"),
-        ("Tab: Next Tab", "next_tab", "Ctrl+Tab"),
-        ("Tab: Previous Tab", "prev_tab", "Ctrl+Shift+Tab"),
-        ("View: Focus Pane Left", "focus_left", "Ctrl+K Ctrl+←"),
-        ("View: Focus Pane Right", "focus_right", "Ctrl+K Ctrl+→"),
-        ("View: Focus Pane Up", "focus_up", "Ctrl+K Ctrl+↑"),
-        ("View: Focus Pane Down", "focus_down", "Ctrl+K Ctrl+↓"),
-        ("View: Move Tab to Left Split", "move_left", "Ctrl+Shift+←"),
-        (
-            "View: Move Tab to Right Split",
-            "move_right",
-            "Ctrl+Shift+→",
-        ),
-        ("View: Move Tab to Up Split", "move_up", "Ctrl+Shift+↑"),
-        ("View: Move Tab to Down Split", "move_down", "Ctrl+Shift+↓"),
-        ("Find: Find", "find", "Ctrl+F"),
-        ("Find: Replace", "replace", "Ctrl+H"),
-        ("Go to Line…", "go_to_line", "Ctrl+G"),
-        ("Edit: Delete Line", "delete_line", "Ctrl+Shift+K"),
-        ("Edit: Format JSON Document", "format_json", "Shift+Alt+F"),
-        ("Edit: Join Lines", "join_lines", "Ctrl+J"),
-        ("Edit: Sort Lines Ascending", "sort_lines_asc", ""),
-        ("Edit: Sort Lines Descending", "sort_lines_desc", ""),
-        ("Edit: Move Line Up", "move_line_up", "Alt+↑"),
-        ("Edit: Move Line Down", "move_line_down", "Alt+↓"),
-        ("Edit: Toggle Comment", "toggle_comment", "Ctrl+/"),
-        ("Edit: Select Next Occurrence", "select_next", "Ctrl+D"),
-        ("Markdown: Open Preview", "preview", "Ctrl+Shift+V"),
-        (
-            "Markdown: Open Preview to the Side",
-            "preview_side",
-            "Ctrl+K V",
-        ),
-        ("View: Toggle Line Wrap", "toggle_wrap", "Alt+Z"),
-        ("Preferences: Open Config File", "open_config", ""),
-        ("File: Quick Open…", "quick_open", "Ctrl+P"),
-        ("File: Set Language…", "set_language", ""),
-        ("View: Zoom In", "zoom_in", "Ctrl+="),
-        ("View: Zoom Out", "zoom_out", "Ctrl+-"),
-        ("View: Reset Zoom", "zoom_reset", "Ctrl+0"),
-        ("View: Toggle Fullscreen", "fullscreen", "F11"),
-    ]
 }
 
 /// Quick Open: list ONE directory level (like `ls`), never recursive.
@@ -3300,13 +3249,15 @@ mod tests {
         let _ = std::fs::remove_file(p1);
     }
     #[test]
-    fn commands_have_unique_ids() {
-        let mut ids: Vec<&str> = commands().iter().map(|(_, id, _)| *id).collect();
-        ids.sort_unstable();
-        let unique = ids.len();
-        ids.dedup();
-        assert_eq!(ids.len(), unique, "palette command ids must be unique");
-        assert!(!commands().is_empty());
+    fn commands_have_unique_actions() {
+        let mut actions: Vec<_> = commands::COMMANDS
+            .iter()
+            .map(|command| command.action)
+            .collect();
+        actions.sort_unstable();
+        actions.dedup();
+        assert_eq!(actions.len(), commands::COMMANDS.len());
+        assert!(!commands::COMMANDS.is_empty());
     }
     #[gtk::test]
     fn handle_key_ctrl_n_and_tab_cycle() {
