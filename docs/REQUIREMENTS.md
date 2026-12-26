@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 151 tests passing; pre-commit
+and initial previews use a loading state. 153 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -133,9 +133,10 @@ and typography; there is no app-level theme or light/dark toggle.
   code blocks at 0.92×, and table text uses the base size. Tables
   use native `GtkGrid` cells with wrapping, theme borders, header
   styling, and padding proportional to the base size. Code panels and
-  horizontal rules are painted by a native backing layer using the
-  active GtkSourceView scheme; their geometry follows display lines,
-  scrolling, zoom, and the allocated pane width. Wrapped table cells and
+  horizontal rules reserve symmetric layout spacing through a zoom-aware
+  `rule` tag and are painted by a native backing layer using the active
+  GtkSourceView scheme; their geometry follows display lines, scrolling,
+  zoom, and the allocated pane width. Wrapped table cells and
   the scrolled window's content minimum keep narrow panes from being
   inflated by an anchored table.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and

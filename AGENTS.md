@@ -24,14 +24,14 @@ The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
 asynchronous initial preview rendering, a typed Markdown document model,
-stable scroll anchors, and source-scoped preview scheduling. 151 tests
+stable scroll anchors, layout-spaced rules, and source-scoped preview scheduling. 153 tests
 passing, zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 151 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 153 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -80,7 +80,8 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
   character source ranges.
 - `preview.rs`: pure Markdown parsing into `Document`/`RenderBatch` and
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
-  decorations/tables/images, loading state, and scroll anchors.
+  decorations/tables/images, layout-spaced rules, loading state, and scroll
+  anchors.
 - `language.rs`: curated language/comment metadata and Markdown aliases;
   `lang_specs.rs` and `lang_keywords.rs` are generated from
   `data/language-specs/`.

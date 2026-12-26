@@ -44,10 +44,9 @@ pub struct PreviewTab {
     /// a `GtkTextTag` background only covers the text runs, so it
     /// cannot produce a real container.
     pub codeblock_ranges: Rc<RefCell<Vec<(i32, i32)>>>,
-    /// Buffer offsets of horizontal rules (the empty line each rule
-    /// owns). The backing drawing area paints the rule line; a
-    /// `GtkSeparator` anchor renders in a theme color too close to
-    /// the background to see on the dark scheme.
+    /// Buffer offsets of the rule-owned newlines. A dedicated `rule`
+    /// tag reserves layout spacing; the backing drawing area paints
+    /// the line at the same display-line position.
     pub rule_offsets: Rc<RefCell<Vec<i32>>>,
     /// Backing layer under the (transparent) view: paints the scheme
     /// background plus the code-block boxes. Kept for redraws on
@@ -369,6 +368,11 @@ impl PreviewTab {
                 set_line_spacing(&tag, line_padding(&context, body_size, factor, family));
             }
         }
+        let extra = rule_padding(body_size);
+        if let Some(tag) = table.lookup("rule") {
+            let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
+            set_line_spacing(&tag, (body_padding.0 + extra.0, body_padding.1 + extra.1));
+        }
         self.table_css_provider
             .load_from_string(&table_padding_css(body_size));
         let grids = self.table_grids.borrow().clone();
@@ -449,6 +453,8 @@ fn size_units(body_size: f64, factor: f64) -> i32 {
 /// A single preview line-height ratio for proportional prose and fenced code.
 /// Editor line height is intentionally independent; this is internal to preview.
 const PREVIEW_LINE_HEIGHT: f64 = 1.5;
+const RULE_LINE_WIDTH: f64 = 1.0;
+const RULE_SPACING_RATIO: f64 = 0.60;
 
 /// Calculate above/below padding from actual font metrics. Pango's natural
 /// line box differs between proportional and monospace families; adding the
@@ -462,6 +468,14 @@ fn line_padding(context: &pango::Context, body_size: f64, factor: f64, family: &
     let target = (body_size * PREVIEW_LINE_HEIGHT).round();
     let extra = (target - natural).max(0.0) as i32;
     (extra / 2, extra - extra / 2)
+}
+
+/// Extra layout space on each side of a rule's own newline. Keeping
+/// this in the tag lets GTK reserve the space during layout instead of
+/// relying on draw-time guesses about neighboring glyphs.
+fn rule_padding(body_size: f64) -> (i32, i32) {
+    let spacing = (body_size * RULE_SPACING_RATIO).round() as i32;
+    (spacing, spacing)
 }
 
 fn set_line_spacing(tag: &gtk::TextTag, padding: (i32, i32)) {
@@ -487,6 +501,7 @@ fn table_padding_css(body_size: f64) -> String {
 /// Size-bearing tags and their factor relative to the body size.
 const SIZED_TAGS: &[(&str, f64)] = &[
     ("body", 1.0),
+    ("rule", 1.0),
     ("h1", 1.9),
     ("h2", 1.5),
     ("h3", 1.3),
@@ -754,7 +769,7 @@ fn draw_backing(
             };
             cr.move_to(left, cy);
             cr.line_to(right, cy);
-            cr.set_line_width(1.0);
+            cr.set_line_width(RULE_LINE_WIDTH);
             let _ = cr.stroke();
         }
     }
@@ -804,6 +819,7 @@ fn make_tags(
     let code_padding = line_padding(&context, body_size, 0.92, "monospace");
     let body_above = body_padding.0;
     let body_below = body_padding.1;
+    let rule_extra = rule_padding(body_size);
     m.insert(
         "body".into(),
         mk(
@@ -812,6 +828,20 @@ fn make_tags(
                 ("size", &pt(1.0)),
                 ("pixels_above_lines", &body_above),
                 ("pixels_below_lines", &body_below),
+            ],
+        ),
+    );
+    // The parser places a generated newline before each Rule op. Tag
+    // that newline when it is inserted so GTK gives the rule its own
+    // deliberate layout height while retaining the flat text stream.
+    m.insert(
+        "rule".into(),
+        mk(
+            "rule",
+            &[
+                ("size", &pt(1.0)),
+                ("pixels_above_lines", &(body_above + rule_extra.0)),
+                ("pixels_below_lines", &(body_below + rule_extra.1)),
             ],
         ),
     );
@@ -1316,12 +1346,27 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
     tab.table_grids.borrow_mut().push(grid);
 }
 
-/// Record a horizontal rule's offset; the backing drawing area
-/// paints the line across the text width. The surrounding `\n` /
-/// `\n\n` ops give the rule its own empty line, so no anchor is
-/// needed.
+/// Record a horizontal rule's own newline and give that newline the
+/// `rule` tag. The parser has already emitted the preceding generated
+/// newline; tagging it reserves real layout space without adding an
+/// anchor or changing the text-buffer/find/selection contract.
 fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab) {
-    tab.rule_offsets.borrow_mut().push(buf.end_iter().offset());
+    let end = buf.end_iter().offset();
+    let rule_offset = if end > 0 && buf.iter_at_offset(end - 1).ends_line() {
+        end - 1
+    } else {
+        // Compatibility for hand-built render batches: ensure a rule
+        // still has its own layout-spaced line when no newline precedes it.
+        let mut iter = buf.end_iter();
+        buf.insert_with_tags_by_name(&mut iter, "\n", &["rule"]);
+        end
+    };
+    if rule_offset < end {
+        let start = buf.iter_at_offset(rule_offset);
+        let after = buf.iter_at_offset(rule_offset + 1);
+        buf.apply_tag_by_name("rule", &start, &after);
+    }
+    tab.rule_offsets.borrow_mut().push(rule_offset);
 }
 
 fn insert_muted_text(buf: &gtk::TextBuffer, text: &str) {
@@ -1427,6 +1472,49 @@ mod tests {
         );
     }
     #[gtk::test]
+    fn rule_spacing_is_layout_owned_and_zoom_aware() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(&tab, "Before.\n\n---\n\nAfter.\n");
+        let context = glib::MainContext::default();
+        for _ in 0..50 {
+            context.iteration(false);
+        }
+
+        let rules = tab.rule_offsets.borrow().clone();
+        assert_eq!(rules.len(), 1);
+        let rule_iter = tab.buffer.iter_at_offset(rules[0]);
+        assert!(rule_iter.ends_line(), "rule must own a newline");
+        let body = tab.buffer.tag_table().lookup("body").expect("body tag");
+        let rule = tab.buffer.tag_table().lookup("rule").expect("rule tag");
+        let extra = rule_padding(13.0);
+        assert_eq!(
+            rule.property::<i32>("pixels-above-lines"),
+            body.property::<i32>("pixels-above-lines") + extra.0
+        );
+        assert_eq!(
+            rule.property::<i32>("pixels-below-lines"),
+            body.property::<i32>("pixels-below-lines") + extra.1
+        );
+        let rule_height = tab.view.line_yrange(&rule_iter).1;
+        let next_height = tab
+            .view
+            .line_yrange(&tab.buffer.iter_at_offset(rules[0] + 1))
+            .1;
+        assert!(
+            rule_height >= next_height + extra.0 + extra.1 - 1,
+            "rule newline did not reserve layout space: rule={rule_height}, next={next_height}, extra={extra:?}"
+        );
+
+        let old_above = rule.property::<i32>("pixels-above-lines");
+        tab.set_body_size(18.0);
+        assert!(rule.property::<i32>("pixels-above-lines") > old_above);
+    }
+
+    #[gtk::test]
     fn prose_and_code_lines_share_preview_line_height() {
         let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         let window = gtk::Window::new();
@@ -1488,6 +1576,12 @@ mod tests {
             (wrapped as f64 - expected).abs() <= 3.0,
             "wrapped line delta {wrapped} should be near the {expected}px preview line height"
         );
+    }
+    #[test]
+    fn rule_spacing_scales_with_base_size() {
+        assert_eq!(rule_padding(13.0), (8, 8));
+        assert_eq!(rule_padding(20.0), (12, 12));
+        assert!(rule_padding(20.0).0 > rule_padding(13.0).0);
     }
     #[test]
     fn table_padding_scales_with_base_size() {

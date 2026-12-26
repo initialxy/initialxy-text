@@ -76,7 +76,7 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays, leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, local-image cache, decoration ranges, and derived block-offset scroll anchors. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -102,7 +102,7 @@ testable without making `App` the owner of every widget operation.
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
 | `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, shared Markdown fence aliases, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
@@ -345,7 +345,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **151 tests**, including narrow/wide
+coverage. The current release suite has **153 tests**, including narrow/wide
 preview allocation, light/dark rendering, and shared CSS provider coverage.
 
 Use the repository checks before changing architecture:
