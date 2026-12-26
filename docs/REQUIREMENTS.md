@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 161 tests passing; pre-commit
+and initial previews use a loading state. 165 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -89,6 +89,7 @@ language.rs    extension/shebang → GtkSourceView language id
 document.rs    pure typed Markdown blocks, inlines, IDs, and source ranges
 preview.rs     pure pulldown-cmark events → Document and RenderBatch
 preview_view.rs native GtkTextBuffer rendering, decorations, tables, images, and scroll anchors
+preview_style.rs shared preview surface/syntax color and semantic-style resolution
 worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 lang_keywords.rs generated: pure keyword sets for Markdown code blocks
@@ -104,11 +105,13 @@ preview syntax colors use GtkSourceView's built-in Adwaita/Adwaita-dark
 scheme selected by the system dark preference. The app supplies layout
 and typography; there is no app-level theme or light/dark toggle.
 
-- **No app-defined palette or generated schemes.** No `Theme` struct,
-  TOML theme sections, or generated GtkSourceView style schemes. GTK
-  chrome uses theme variables; editor and preview syntax colors are read
-  from the active built-in scheme. The older find-match/find-current tag
-  colors remain a targeted cleanup item, not an app theme setting.
+- **No app-defined theme palette or generated schemes.** No `Theme` struct,
+  TOML theme sections, or generated GtkSourceView style schemes.
+  `preview_style.rs` only centralizes derivation of preview surface and
+  syntax colors from the active built-in scheme for CSS, tags, and painting.
+  GTK chrome uses theme variables; editor and preview syntax colors are read
+  from that scheme. The older find-match/find-current tag colors remain a
+  targeted cleanup item, not an app theme setting.
 - **No app-level light/dark toggle.** The app has no separate theme
   switch or dark-mode setting. GTK follows the system theme
   automatically; changing the system theme changes the app. Syntax
@@ -221,8 +224,8 @@ applies immediately to all open editors.
 
 The editor exposes a curated set of 67 primary languages, plus
 TypeScript as an alias of JavaScript (68 user-facing entries). The
-authoritative list and extension aliases are in `LANGS` in
-`src/language.rs`. It covers common programming, web, systems,
+authoritative list and all extension aliases, special filenames, shebangs,
+and Markdown fence aliases are in `LANGS` in `src/language.rs`. It covers common programming, web, systems,
 scientific, and configuration languages, including Python, JavaScript,
 TypeScript, Java, C, C++, C#, Go, Rust, Shell, SQL, HTML, CSS, JSON,
 YAML, TOML, Ruby, PHP, Swift, Kotlin, Lua, R, and many others.
@@ -244,6 +247,7 @@ filename, shebang fallback, else plain text. A palette command
 persisted).
 
 Markdown fenced code blocks use the same language registry and aliases.
+Keyword lookup and curated lexical metadata also resolve through this registry.
 `build.rs` generates `src/lang_keywords.rs` from keyword/reserved-word
 contexts in the retained specs (including shared keyword dependencies),
 so the pure worker-thread preview scanner can highlight the supported

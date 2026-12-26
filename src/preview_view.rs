@@ -2,9 +2,9 @@
 //! No WebKit. Proportional prose, monospace code, native decorations, and
 //! native table grids.
 
-use crate::appearance::system_scheme as active_scheme;
 use crate::document::BlockId;
 use crate::preview::{RenderBatch, RenderOp};
+use crate::preview_style::{hex_color, PreviewPalette};
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
@@ -493,28 +493,6 @@ const SIZED_TAGS: &[(&str, f64)] = &[
     ("codeblock", 0.92),
 ];
 
-fn scheme_color(
-    scheme: &sourceview5::StyleScheme,
-    style_id: &str,
-    prop: &str,
-) -> Option<gtk::gdk::RGBA> {
-    let style = scheme.style(style_id)?;
-    let value = match prop {
-        "background" => style.background()?,
-        _ => style.foreground()?,
-    };
-    gtk::gdk::RGBA::parse(&value).ok()
-}
-
-fn hex_color(color: &gtk::gdk::RGBA) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
-        (color.red() * 255.0).round() as u32,
-        (color.green() * 255.0).round() as u32,
-        (color.blue() * 255.0).round() as u32
-    )
-}
-
 /// Paint the preview surface with the editor scheme's text
 /// background/foreground via a display CSS provider (gtk4-rs has no
 /// `override_*` helpers). Colors come from the scheme, never hardcoded.
@@ -525,17 +503,14 @@ pub(crate) fn new_preview_css_provider() -> gtk::CssProvider {
 }
 
 fn install_preview_css(provider: &gtk::CssProvider) {
-    let Some(scheme) = active_scheme() else {
+    let palette = PreviewPalette::current();
+    let Some(bg) = &palette.background else {
         return;
     };
-    let Some(bg) = scheme_color(&scheme, "text", "background") else {
-        return;
-    };
-    let fg = scheme_color(&scheme, "text", "foreground");
     // The view itself stays transparent: the backing drawing area
     // paints the scheme background (and the code-block boxes).
     let mut css = ".preview-view { background: transparent; }".to_string();
-    if let Some(fg) = &fg {
+    if let Some(fg) = &palette.foreground {
         css.push_str(&format!(".preview-view {{ color: {}; }}", hex_color(fg)));
     }
     // The scrolled window and its viewport sit above the backing
@@ -543,7 +518,7 @@ fn install_preview_css(provider: &gtk::CssProvider) {
     css.push_str(".preview-scroll, .preview-scroll viewport { background: transparent; }");
     css.push_str(&format!(
         ".preview-container {{ background: {}; }}",
-        hex_color(&bg)
+        hex_color(bg)
     ));
     css.push_str(
         r#"
@@ -568,20 +543,6 @@ fn install_preview_css(provider: &gtk::CssProvider) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
-}
-
-/// Shade the scheme background slightly toward the foreground so code
-/// blocks read as a distinct panel without introducing a new palette.
-fn panel_background(scheme: &sourceview5::StyleScheme) -> Option<gtk::gdk::RGBA> {
-    let bg = scheme_color(scheme, "text", "background")?;
-    let fg = scheme_color(scheme, "text", "foreground")?;
-    let mix = |a: f32, b: f32| a + (b - a) * 0.20;
-    Some(gtk::gdk::RGBA::new(
-        mix(bg.red(), fg.red()),
-        mix(bg.green(), fg.green()),
-        mix(bg.blue(), fg.blue()),
-        1.0,
-    ))
 }
 
 /// Geometry shared by code panels, rules, and link hit-testing. All
@@ -684,16 +645,14 @@ fn draw_backing(
     width: i32,
     height: i32,
 ) {
-    let Some(scheme) = active_scheme() else {
-        return;
-    };
-    let Some(bg) = scheme_color(&scheme, "text", "background") else {
+    let palette = PreviewPalette::current();
+    let Some(bg) = &palette.background else {
         return;
     };
     cr.set_source_rgba(bg.red() as f64, bg.green() as f64, bg.blue() as f64, 1.0);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
-    let Some(panel) = panel_background(&scheme) else {
+    let Some(panel) = &palette.panel_background else {
         return;
     };
     cr.set_source_rgba(
@@ -730,19 +689,12 @@ fn draw_backing(
         let _ = cr.fill();
     }
 
-    let rule_color = scheme_color(&scheme, "def:comment", "foreground")
-        .or_else(|| scheme_color(&scheme, "text", "foreground"));
-    if let Some(color) = rule_color {
-        let alpha = if scheme_color(&scheme, "def:comment", "foreground").is_some() {
-            1.0
-        } else {
-            0.35
-        };
+    if let Some(rule) = &palette.rule {
         cr.set_source_rgba(
-            color.red() as f64,
-            color.green() as f64,
-            color.blue() as f64,
-            alpha,
+            rule.color.red() as f64,
+            rule.color.green() as f64,
+            rule.color.blue() as f64,
+            rule.alpha as f64,
         );
         let Some((left, right)) = PreviewDecorationLayout::text_column(view, backing) else {
             return;
@@ -817,12 +769,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
             .create_tag(Some(name), props)
             .unwrap_or_else(|| gtk::TextTag::new(Some(name)))
     };
-    let scheme = active_scheme();
-    let fg = |style_id: &str| {
-        scheme
-            .as_ref()
-            .and_then(|s| scheme_color(s, style_id, "foreground"))
-    };
+    let palette = PreviewPalette::current();
     let mut m = HashMap::new();
     m.insert("body".into(), mk("body", &[]));
     // The parser places a generated newline before each Rule op. Tag
@@ -840,15 +787,12 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
         mk("italic", &[("style", &pango::Style::Italic)]),
     );
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    let panel_hex = scheme
-        .as_ref()
-        .and_then(panel_background)
-        .map(|c| hex_color(&c));
+    let panel_hex = palette.panel_background.as_ref().map(hex_color);
     // Inline code: monospace, warm accent foreground (the scheme's
     // preprocessor color, VS Code's yellowish code tone) on the
     // code-panel tint; no size, so it inherits the enclosing
     // heading/body size.
-    let code_fg = fg("def:preprocessor").map(|c| hex_color(&c));
+    let code_fg = palette.inline_code_foreground.as_ref().map(hex_color);
     let code = match (&panel_hex, &code_fg) {
         (Some(bg), Some(fg)) => mk(
             "code",
@@ -881,7 +825,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
             ],
         ),
     );
-    let link_hex = fg("def:link").map(|c| hex_color(&c));
+    let link_hex = palette.link_foreground.as_ref().map(hex_color);
     let link = match &link_hex {
         Some(hex) => mk(
             "link",
@@ -900,35 +844,23 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
             &[("style", &pango::Style::Italic), ("left_margin", &16)],
         ),
     );
-    let muted_hex = fg("def:comment").map(|c| hex_color(&c));
+    let muted_hex = palette.muted_foreground.as_ref().map(hex_color);
     let muted = match &muted_hex {
         Some(hex) => mk("muted", &[("foreground", &hex.as_str())]),
         None => mk("muted", &[]),
     };
     m.insert("muted".into(), muted);
-    // Keywords fall back through `def:statement` (the Adwaita
-    // schemes leave `def:keyword` unstyled, so the editor itself
-    // renders keywords with the statement color).
-    let entries: [(&str, &[&str]); 4] = [
-        (
-            "hl-keyword",
-            &["def:keyword", "def:statement", "def:function"],
-        ),
-        ("hl-string", &["def:string"]),
-        ("hl-comment", &["def:comment"]),
-        ("hl-number", &["def:constant", "def:number"]),
+    // PreviewPalette owns the scheme fallback order, including the
+    // Adwaita keyword-to-statement fallback and bold flag.
+    let syntax_styles = [
+        ("hl-keyword", &palette.keyword),
+        ("hl-string", &palette.string),
+        ("hl-comment", &palette.comment),
+        ("hl-number", &palette.number),
     ];
-    for (name, style_ids) in entries {
-        let style_id = style_ids
-            .iter()
-            .find(|id| fg(id).is_some())
-            .copied()
-            .unwrap_or(style_ids[0]);
-        let color = fg(style_id).map(|c| hex_color(&c));
-        let bold = scheme
-            .as_ref()
-            .and_then(|s| s.style(style_id))
-            .is_some_and(|style| style.is_bold());
+    for (name, style) in syntax_styles {
+        let color = style.foreground.as_ref().map(hex_color);
+        let bold = style.bold;
         let tag = match &color {
             Some(hex) if bold => mk(name, &[("foreground", &hex.as_str()), ("weight", &700)]),
             Some(hex) => mk(name, &[("foreground", &hex.as_str())]),

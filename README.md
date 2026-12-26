@@ -24,7 +24,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 161):
+Tests (headless, 165):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -54,12 +54,15 @@ Markdown preview parsing, including the initial render, runs on the worker.
 The native preview uses typed document rendering, continuous code panels
 and rules, native tables/images, source-scoped refreshes, and stable scroll
 anchors. A newly opened preview has a loading state and refreshes if
-activation finds it still pending.
+activation finds it still pending. Preview surface and syntax colors are
+resolved by `preview_style.rs` from the same built-in scheme; this is not an
+additional application theme.
 
 Syntax highlighting for a curated set of common programming, web,
 systems, scientific, and configuration languages. The editor and
 Markdown fenced-code preview share the language registry in
-`src/language.rs`; TypeScript files highlight as JavaScript. The
+`src/language.rs`, including aliases, special filenames, shebangs, generated
+keywords, and lexical metadata; TypeScript files highlight as JavaScript. The
 80-file bundle (67 visible specs plus shared dependencies) is
 in `data/language-specs/` (Arch's `gtksourceview5` ships none). At
 startup the specs are synchronized to the disk cache; GtkSourceView

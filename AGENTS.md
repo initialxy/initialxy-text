@@ -26,14 +26,15 @@ composition/worker routing, ReplaceAll snapshot validation, and
 asynchronous initial preview rendering, a typed Markdown document model,
 stable scroll anchors, layout-spaced rules, shared find-tag construction,
 PreviewTags typography, shared table styling, reparent-integration coverage,
-JSON/Ruby/C# lexical coverage, and source-scoped preview scheduling. 161 tests
-passing, zero compiler warnings. Fix history is in `git log`.
+JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
+preview color resolution, and language-registry metadata. 165 tests passing,
+zero compiler warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 161 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 165 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -66,6 +67,8 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
 
 - `appearance.rs`: shared system dark-preference selection of the built-in
   Adwaita/Adwaita-dark GtkSourceView scheme.
+- `preview_style.rs`: shared preview surface/syntax color and semantic-style
+  resolver for CSS, text tags, and backing painting; it is not an app theme.
 - `commands.rs`: typed actions, metadata, hotkey/palette dispatch.
 - `workspace.rs`: pure pane/tree/tab identity; `tab.rs`: GTK-backed entries.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
@@ -86,9 +89,10 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
   decorations/tables/images, `PreviewTags` typography, layout-spaced rules,
   loading state, and scroll anchors.
-- `language.rs`: curated language/comment metadata, strict JSON/Ruby/C#
-  lexical rules, and Markdown aliases; `lang_specs.rs` and `lang_keywords.rs`
-  are generated from `data/language-specs/`.
+- `language.rs`: the shared language registry for display names, IDs,
+  extensions, special filenames, shebangs, Markdown aliases, keyword lookup,
+  and curated lexical rules; `lang_specs.rs` and `lang_keywords.rs` are
+  generated from `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
 - `config.rs`: TOML editor settings only (no themes — GTK chrome follows the
   system theme and syntax uses the built-in scheme per

@@ -104,8 +104,9 @@ testable without making `App` the owner of every widget operation.
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
+| `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the built-in scheme without defining an app theme. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
-| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, shared Markdown fence aliases, and curated preview lexical metadata. |
+| `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings only, including the optional base `font_size`; no theme state. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
@@ -348,11 +349,12 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **161 tests**, including narrow/wide
+coverage. The current release suite has **165 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, strict JSON, case-sensitive Ruby,
-C# verbatim strings, light/dark rendering, shared CSS provider coverage, and
-representative GtkSourceView comparisons.
+C# verbatim strings, light/dark rendering, shared preview color resolution,
+language-registry consistency, shared CSS provider coverage, and representative
+GtkSourceView comparisons.
 
 Use the repository checks before changing architecture:
 

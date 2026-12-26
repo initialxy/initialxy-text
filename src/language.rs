@@ -19,6 +19,13 @@ struct Lang {
     id: &'static str,
     exts: &'static [&'static str],
     lexical: LexicalSpec,
+    /// Additional Markdown fence spellings not already covered by the
+    /// display name, GtkSourceView id, or extensions.
+    markdown_aliases: &'static [&'static str],
+    /// Exact special filenames such as Makefile and Dockerfile.
+    filenames: &'static [&'static str],
+    /// Interpreter names accepted after a shebang.
+    shebangs: &'static [&'static str],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +166,9 @@ const fn lang(name: &'static str, id: &'static str, exts: &'static [&'static str
         id,
         exts,
         lexical: LexicalSpec::GENERIC,
+        markdown_aliases: &[],
+        filenames: &[],
+        shebangs: &[],
     }
 }
 
@@ -173,6 +183,29 @@ const fn lang_with_lexical(
         id,
         exts,
         lexical,
+        markdown_aliases: &[],
+        filenames: &[],
+        shebangs: &[],
+    }
+}
+
+const fn lang_with_aliases(
+    name: &'static str,
+    id: &'static str,
+    exts: &'static [&'static str],
+    lexical: LexicalSpec,
+    markdown_aliases: &'static [&'static str],
+    filenames: &'static [&'static str],
+    shebangs: &'static [&'static str],
+) -> Lang {
+    Lang {
+        name,
+        id,
+        exts,
+        lexical,
+        markdown_aliases,
+        filenames,
+        shebangs,
     }
 }
 
@@ -187,19 +220,41 @@ const LANGS: &[Lang] = &[
         &["cpp", "cc", "cxx", "hpp", "hh", "hxx", "c++", "h++"],
         LexicalSpec::C_LIKE,
     ),
-    lang_with_lexical("C#", "c-sharp", &["cs"], LexicalSpec::CSHARP),
-    lang_with_lexical("Java", "java", &["java"], LexicalSpec::C_LIKE),
-    lang_with_lexical(
+    lang_with_aliases(
+        "C#",
+        "c-sharp",
+        &["cs"],
+        LexicalSpec::CSHARP,
+        &["csharp"],
+        &[],
+        &[],
+    ),
+    lang_with_aliases(
+        "Java",
+        "java",
+        &["java"],
+        LexicalSpec::C_LIKE,
+        &[],
+        &[],
+        &["java"],
+    ),
+    lang_with_aliases(
         "Python",
         "python3",
         &["py", "py3", "pyi"],
         LexicalSpec::PYTHON,
+        &[],
+        &[],
+        &["python", "python3"],
     ),
-    lang_with_lexical(
+    lang_with_aliases(
         "JavaScript",
         "js",
         &["js", "mjs", "cjs"],
         LexicalSpec::JAVASCRIPT,
+        &[],
+        &[],
+        &["node", "nodejs", "deno", "bun"],
     ),
     lang_with_lexical(
         "TypeScript",
@@ -210,33 +265,127 @@ const LANGS: &[Lang] = &[
     lang_with_lexical("JSX", "jsx", &["jsx"], LexicalSpec::JAVASCRIPT),
     lang_with_lexical("Rust", "rust", &["rs"], LexicalSpec::RUST),
     lang_with_lexical("Go", "go", &["go"], LexicalSpec::GO),
-    lang_with_lexical("Kotlin", "kotlin", &["kt", "kts"], LexicalSpec::C_LIKE),
+    lang_with_aliases(
+        "Kotlin",
+        "kotlin",
+        &["kt", "kts"],
+        LexicalSpec::C_LIKE,
+        &[],
+        &[],
+        &["kotlin"],
+    ),
     lang_with_lexical("Swift", "swift", &["swift"], LexicalSpec::C_LIKE),
-    lang_with_lexical(
+    lang_with_aliases(
         "Ruby",
         "ruby",
         &["rb", "rake", "gemspec"],
         LexicalSpec::RUBY,
+        &[],
+        &["Rakefile", "Gemfile", "Capfile"],
+        &["ruby"],
     ),
-    lang("PHP", "php", &["php", "php3", "php4", "phtml"]),
-    lang_with_lexical(
+    lang_with_aliases(
+        "PHP",
+        "php",
+        &["php", "php3", "php4", "phtml"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["php"],
+    ),
+    lang_with_aliases(
         "Perl",
         "perl",
         &["pl", "pm", "al", "perl", "t"],
         LexicalSpec::HASH,
+        &[],
+        &[],
+        &["perl"],
     ),
-    lang_with_lexical("Lua", "lua", &["lua"], LexicalSpec::LUA),
-    lang("R", "r", &["r", "rout", "rhistory"]),
-    lang("Julia", "julia", &["jl"]),
-    lang_with_lexical("Scala", "scala", &["scala"], LexicalSpec::C_LIKE),
-    lang_with_lexical("Haskell", "haskell", &["hs"], LexicalSpec::HASKELL),
-    lang("Common Lisp", "commonlisp", &["lisp", "asd"]),
+    lang_with_aliases("Lua", "lua", &["lua"], LexicalSpec::LUA, &[], &[], &["lua"]),
+    lang_with_aliases(
+        "R",
+        "r",
+        &["r", "rout", "rhistory"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["r", "Rscript"],
+    ),
+    lang_with_aliases(
+        "Julia",
+        "julia",
+        &["jl"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["julia"],
+    ),
+    lang_with_aliases(
+        "Scala",
+        "scala",
+        &["scala"],
+        LexicalSpec::C_LIKE,
+        &[],
+        &[],
+        &["scala"],
+    ),
+    lang_with_aliases(
+        "Haskell",
+        "haskell",
+        &["hs"],
+        LexicalSpec::HASKELL,
+        &[],
+        &[],
+        &["ghc", "runghc"],
+    ),
+    lang_with_aliases(
+        "Common Lisp",
+        "commonlisp",
+        &["lisp", "asd"],
+        LexicalSpec::GENERIC,
+        &["common-lisp"],
+        &[],
+        &[],
+    ),
     lang("Scheme", "scheme", &["scm", "ss"]),
-    lang("OCaml", "ocaml", &["ml", "mli", "mll", "mly"]),
+    lang_with_aliases(
+        "OCaml",
+        "ocaml",
+        &["ml", "mli", "mll", "mly"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["ocaml"],
+    ),
     lang("F#", "fsharp", &["fs", "fsi", "fsx"]),
-    lang("Erlang", "erlang", &["erl", "hrl"]),
-    lang("Dart", "dart", &["dart"]),
-    lang("Objective-C", "objc", &["m", "mm"]),
+    lang_with_aliases(
+        "Erlang",
+        "erlang",
+        &["erl", "hrl"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["erl", "erlang"],
+    ),
+    lang_with_aliases(
+        "Dart",
+        "dart",
+        &["dart"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["dart"],
+    ),
+    lang_with_aliases(
+        "Objective-C",
+        "objc",
+        &["m", "mm"],
+        LexicalSpec::GENERIC,
+        &["objectivec"],
+        &[],
+        &[],
+    ),
     lang("Vala", "vala", &["vala", "vapi"]),
     lang("GDScript", "gdscript", &["gd"]),
     lang("Haxe", "haxe", &["hx"]),
@@ -254,20 +403,87 @@ const LANGS: &[Lang] = &[
     lang("Ada", "ada", &["adb", "ads"]),
     lang("COBOL", "cobol", &["cbl", "cob", "cbd", "cdb", "cdc"]),
     lang("Pascal", "pascal", &["pas", "p"]),
-    lang("VB.NET", "vbnet", &["vb"]),
-    lang_with_lexical(
+    lang_with_aliases(
+        "VB.NET",
+        "vbnet",
+        &["vb"],
+        LexicalSpec::GENERIC,
+        &["vb"],
+        &[],
+        &[],
+    ),
+    lang_with_aliases(
         "Shell",
         "sh",
         &["sh", "bash", "zsh", "ksh"],
         LexicalSpec::HASH,
+        &[],
+        &[],
+        &["bash", "sh", "zsh", "ksh"],
     ),
-    lang("PowerShell", "powershell", &["ps1", "psm1", "psd1"]),
-    lang("Fish", "fish", &["fish"]),
-    lang("Awk", "awk", &["awk"]),
-    lang("Tcl", "tcl", &["tcl", "tk"]),
-    lang("Makefile", "makefile", &["makefile", "mk", "mak", "make"]),
-    lang("CMake", "cmake", &["cmake"]),
-    lang("Docker", "docker", &["docker"]),
+    lang_with_aliases(
+        "PowerShell",
+        "powershell",
+        &["ps1", "psm1", "psd1"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["pwsh", "powershell"],
+    ),
+    lang_with_aliases(
+        "Fish",
+        "fish",
+        &["fish"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["fish"],
+    ),
+    lang_with_aliases(
+        "Awk",
+        "awk",
+        &["awk"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["awk"],
+    ),
+    lang_with_aliases(
+        "Tcl",
+        "tcl",
+        &["tcl", "tk"],
+        LexicalSpec::GENERIC,
+        &[],
+        &[],
+        &["tcl"],
+    ),
+    lang_with_aliases(
+        "Makefile",
+        "makefile",
+        &["makefile", "mk", "mak", "make"],
+        LexicalSpec::GENERIC,
+        &[],
+        &["Makefile", "GNUmakefile"],
+        &[],
+    ),
+    lang_with_aliases(
+        "CMake",
+        "cmake",
+        &["cmake"],
+        LexicalSpec::GENERIC,
+        &["cmakelists.txt"],
+        &["CMakeLists.txt"],
+        &[],
+    ),
+    lang_with_aliases(
+        "Docker",
+        "docker",
+        &["docker"],
+        LexicalSpec::GENERIC,
+        &["dockerfile"],
+        &["Dockerfile"],
+        &[],
+    ),
     lang("Terraform", "terraform", &["tf", "tfvars", "hcl"]),
     lang("HTML", "html", &["html", "htm"]),
     lang("CSS", "css", &["css"]),
@@ -311,13 +527,11 @@ pub fn language_for_path(path: &Path) -> Option<&'static str> {
 
 /// Special filenames with no extension, then the extension table.
 pub fn language_for_filename(name: &str) -> Option<&'static str> {
-    match name {
-        "Makefile" | "GNUmakefile" => Some("makefile"),
-        "Dockerfile" => Some("docker"),
-        "CMakeLists.txt" => Some("cmake"),
-        "Rakefile" | "Gemfile" | "Capfile" => Some("ruby"),
-        _ => language_for_path(Path::new(name)),
-    }
+    LANGS
+        .iter()
+        .find(|lang| lang.filenames.contains(&name))
+        .map(|lang| lang.id)
+        .or_else(|| language_for_path(Path::new(name)))
 }
 
 /// Shebang fallback, e.g. `#!/usr/bin/env python3` -> python3.
@@ -326,29 +540,10 @@ pub fn language_for_shebang(text: &str) -> Option<&'static str> {
     let first = first.strip_prefix("#!")?;
     let prog = first.split_whitespace().last().unwrap_or("");
     let base = prog.rsplit('/').next().unwrap_or(prog);
-    Some(match base {
-        "python" | "python3" => "python3",
-        "node" | "nodejs" | "deno" | "bun" => "js",
-        "java" => "java",
-        "bash" | "sh" | "zsh" | "ksh" => "sh",
-        "kotlin" => "kotlin",
-        "ruby" => "ruby",
-        "perl" => "perl",
-        "php" => "php",
-        "lua" => "lua",
-        "r" | "Rscript" => "r",
-        "julia" => "julia",
-        "scala" => "scala",
-        "erl" | "erlang" => "erlang",
-        "dart" => "dart",
-        "tcl" => "tcl",
-        "awk" => "awk",
-        "fish" => "fish",
-        "pwsh" | "powershell" => "powershell",
-        "ocaml" => "ocaml",
-        "ghc" | "runghc" => "haskell",
-        _ => return None,
-    })
+    LANGS
+        .iter()
+        .find(|lang| lang.shebangs.contains(&base))
+        .map(|lang| lang.id)
 }
 
 pub fn detect_language(path: Option<&Path>, text: &str) -> Option<&'static str> {
@@ -365,10 +560,11 @@ pub fn language_names() -> Vec<(&'static str, &'static str)> {
     names
 }
 
-/// Resolve a Markdown fence info string to a supported editor language.
-/// The table's names, IDs, and extensions cover the usual fence aliases;
-/// the few punctuation-heavy names need explicit aliases.
-pub fn markdown_language_id(lang: &str) -> Option<&'static str> {
+fn language_by_id(language_id: &str) -> Option<&'static Lang> {
+    LANGS.iter().find(|lang| lang.id == language_id)
+}
+
+fn markdown_lang(lang: &str) -> Option<&'static Lang> {
     let normalized = lang.trim().to_ascii_lowercase();
     LANGS
         .iter()
@@ -380,19 +576,20 @@ pub fn markdown_language_id(lang: &str) -> Option<&'static str> {
                     .iter()
                     .any(|extension| extension.eq_ignore_ascii_case(&normalized))
         })
-        .map(|candidate| candidate.id)
-        .or(match normalized.as_str() {
-            "csharp" | "c#" => Some("c-sharp"),
-            "objectivec" => Some("objc"),
-            "vb" | "vb.net" => Some("vbnet"),
-            "common lisp" | "common-lisp" => Some("commonlisp"),
-            "jade/pug" => Some("jade"),
-            "restructuredtext" => Some("rst"),
-            "dockerfile" => Some("docker"),
-            "makefile" => Some("makefile"),
-            "cmakelists.txt" => Some("cmake"),
-            _ => None,
+        .or_else(|| {
+            LANGS.iter().find(|candidate| {
+                candidate
+                    .markdown_aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(&normalized))
+            })
         })
+}
+
+/// Resolve a Markdown fence info string through the same registry used
+/// for filenames, shebangs, keywords, and lexical metadata.
+pub fn markdown_language_id(lang: &str) -> Option<&'static str> {
+    markdown_lang(lang).map(|lang| lang.id)
 }
 
 /// Keywords for the lightweight Markdown code-block highlighter. The
@@ -406,9 +603,7 @@ pub fn markdown_keywords(lang: &str) -> &'static [&'static str] {
 /// Lexical metadata for an editor language id. Unknown ids use the
 /// generic fallback so the lightweight preview scanner remains useful.
 pub fn lexical_for_language(language_id: &str) -> &'static LexicalSpec {
-    LANGS
-        .iter()
-        .find(|lang| lang.id == language_id)
+    language_by_id(language_id)
         .map(|lang| &lang.lexical)
         .unwrap_or(&GENERIC_LEXICAL)
 }
@@ -505,6 +700,40 @@ mod tests {
             assert_eq!(language_for_shebang(shebang), expected, "{shebang}");
         }
     }
+    #[test]
+    fn registry_aliases_resolve_consistently() {
+        for lang in LANGS {
+            for alias in lang.markdown_aliases {
+                assert_eq!(
+                    markdown_language_id(alias),
+                    Some(lang.id),
+                    "Markdown alias {alias} for {} ({})",
+                    lang.name,
+                    lang.id
+                );
+            }
+            for filename in lang.filenames {
+                assert_eq!(
+                    language_for_filename(filename),
+                    Some(lang.id),
+                    "filename {filename} for {} ({})",
+                    lang.name,
+                    lang.id
+                );
+            }
+            for shebang in lang.shebangs {
+                let text = format!("#!/usr/bin/env {shebang}\n");
+                assert_eq!(
+                    language_for_shebang(&text),
+                    Some(lang.id),
+                    "shebang {shebang} for {} ({})",
+                    lang.name,
+                    lang.id
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_visible_spec_has_an_editor_entry() {
         for (name, contents) in crate::lang_specs::SPECS {
