@@ -126,6 +126,7 @@ impl PaneView {
         widget.set_visible(false);
         widget.set_visible(true);
         widget.queue_resize();
+        entry.sync_preview_tables();
     }
 
     pub fn remove_tab(&mut self, leaf_id: LeafId, entry: &TabEntry) {

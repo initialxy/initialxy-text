@@ -55,7 +55,7 @@ Non-goals (explicitly out of scope):
 | Language | **Rust** (stable, 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and extracted at startup (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
-| Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags. No browser engine, no web process — preview costs almost no memory (§7). |
+| Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** + **`GtkGrid`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags and native table grids. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §4. |
 | Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
@@ -85,7 +85,7 @@ files.rs       bounded directory listing and atomic file I/O
 find.rs        find/replace regex scanning, $n expansion, search options
 language.rs    extension/shebang → GtkSourceView language id
 preview.rs     pure pulldown-cmark events → typed render operations
-preview_view.rs native GtkTextBuffer preview rendering and image cache
+preview_view.rs native GtkTextBuffer preview rendering, table grids, and image cache
 worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 ```
@@ -121,7 +121,8 @@ user's GTK theme. There is no app-level theming.
   dimmed only (reduced opacity, no custom hue).
 - **Markdown preview** — default `GtkTextView` colors. Tags carry
   weight, size, and family only (headings 28/21/17/15 px bold,
-  body 15 px, code/tables monospace); no foreground/background
+  body 15 px, code monospace); tables use native `GtkGrid` cells
+  with wrapping, theme borders, and header styling; no foreground/background
   colors.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and
   controls. Layout only: tab bar min-height 36 px, 4 px base

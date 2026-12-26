@@ -1,5 +1,5 @@
 //! Native Markdown preview: pulldown-cmark events -> GtkTextBuffer with tags.
-//! No WebKit. Proportional font, monospace only for code/tables.
+//! No WebKit. Proportional prose, monospace code, and native table grids.
 
 use crate::preview::RenderOp;
 use gtk::prelude::*;
@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
 
@@ -22,6 +22,7 @@ pub struct PreviewTab {
     pub source_path: PathBuf,
     /// True until the initial worker parse has been applied.
     pub loading: Cell<bool>,
+    body_size: Cell<f64>,
     /// Decoded local images by path, keyed with their mtime so an
     /// unchanged image is never re-decoded on re-render.
     pub image_cache: RefCell<ImageCache>,
@@ -39,6 +40,11 @@ pub struct PreviewTab {
     /// background plus the code-block boxes. Kept for redraws on
     /// buffer/zoom changes; scroll redraws are wired in `new`.
     pub backing: gtk::DrawingArea,
+    /// Native table grids anchored in the text buffer. They are removed
+    /// explicitly before each refresh so old cells cannot leak into the
+    /// next document snapshot.
+    pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
+    table_sync_generation: Rc<Cell<u64>>,
 }
 
 impl PreviewTab {
@@ -114,26 +120,95 @@ impl PreviewTab {
         adj.connect_value_changed(move |_| redraw.queue_draw());
         let redraw = backing.clone();
         adj.connect_changed(move |_| redraw.queue_draw());
-        Self {
+        let tab = Self {
             view,
             scrolled,
             container,
             buffer,
             source_path,
             loading: Cell::new(true),
+            body_size: Cell::new(body_size),
             image_cache: RefCell::new(HashMap::new()),
             codeblock_ranges,
             rule_offsets,
             backing,
+            table_grids: Rc::new(RefCell::new(Vec::new())),
+            table_sync_generation: Rc::new(Cell::new(0)),
+        };
+        tab.install_table_resize_handler();
+        tab
+    }
+
+    fn install_table_resize_handler(&self) {
+        let view = self.view.downgrade();
+        let grids = Rc::downgrade(&self.table_grids);
+        self.container.add_tick_callback(move |_, _| {
+            let Some(view) = view.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let Some(grids) = grids.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            sync_table_widths(&view, &grids);
+            glib::ControlFlow::Continue
+        });
+        let view = self.view.downgrade();
+        let grids = Rc::downgrade(&self.table_grids);
+        self.scrolled.hadjustment().connect_changed(move |_| {
+            if let (Some(view), Some(grids)) = (view.upgrade(), grids.upgrade()) {
+                sync_table_widths(&view, &grids);
+            }
+        });
+        let view = self.view.downgrade();
+        let grids = Rc::downgrade(&self.table_grids);
+        self.scrolled.vadjustment().connect_changed(move |_| {
+            if let (Some(view), Some(grids)) = (view.upgrade(), grids.upgrade()) {
+                sync_table_widths(&view, &grids);
+            }
+        });
+    }
+
+    /// Resynchronize anchored tables after a tab is reparented. Clear
+    /// the old minimum first so the new pane can actually shrink; the
+    /// generation-checked timeout then applies the new allocation.
+    pub fn sync_table_widths(&self) {
+        let generation = self.table_sync_generation.clone();
+        let next = generation.get().wrapping_add(1);
+        generation.set(next);
+        let grids = self.table_grids.borrow().clone();
+        for grid in grids {
+            grid.set_width_request(-1);
         }
+        self.view.queue_resize();
+        let view = self.view.downgrade();
+        let grids = Rc::downgrade(&self.table_grids);
+        glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            if generation.get() != next {
+                return;
+            }
+            if let (Some(view), Some(grids)) = (view.upgrade(), grids.upgrade()) {
+                force_table_widths(&view, &grids);
+            }
+        });
     }
 
     /// Re-apply the editor zoom to the size-bearing tags (Ctrl+/−).
     pub fn set_body_size(&self, body_size: f64) {
+        self.body_size.set(body_size);
         let table = self.buffer.tag_table();
         for (name, factor) in SIZED_TAGS {
             if let Some(tag) = table.lookup(name) {
                 tag.set_property("size", size_units(body_size, *factor));
+            }
+        }
+        let grids = self.table_grids.borrow().clone();
+        for grid in grids {
+            let mut child = grid.first_child();
+            while let Some(widget) = child {
+                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                    set_table_label_size(label, body_size);
+                }
+                child = widget.next_sibling();
             }
         }
         self.backing.queue_draw();
@@ -164,7 +239,6 @@ const SIZED_TAGS: &[(&str, f64)] = &[
     ("h3", 1.3),
     ("h4", 1.1),
     ("codeblock", 0.92),
-    ("table", 0.92),
 ];
 
 /// The active editor style scheme, matching `App::system_scheme`:
@@ -223,6 +297,22 @@ fn install_preview_css() {
         ".preview-container {{ background: {}; }}",
         hex_color(&bg)
     ));
+    css.push_str(
+        r#"
+.preview-table { border: 1px solid @borders; }
+.preview-table .preview-table-cell,
+.preview-table .preview-table-header {
+    padding: 6px 8px;
+    border-right: 1px solid @borders;
+    border-bottom: 1px solid @borders;
+}
+.preview-table .preview-table-header {
+    background: @theme_selected_bg_color;
+    color: @theme_selected_fg_color;
+    font-weight: 700;
+}
+"#,
+    );
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
     if let Some(display) = gtk::gdk::Display::default() {
@@ -495,10 +585,6 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
             &[("style", &pango::Style::Italic), ("left_margin", &16)],
         ),
     );
-    m.insert(
-        "table".into(),
-        mk("table", &[("family", &mono), ("size", &code_size)]),
-    );
     let muted_hex = fg("def:comment").map(|c| hex_color(&c));
     let muted = match &muted_hex {
         Some(hex) => mk("muted", &[("foreground", &hex.as_str())]),
@@ -542,6 +628,10 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
 /// Apply parsed ops to the preview buffer (main thread only).
 pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     let buf = tab.buffer.clone();
+    let old_grids = std::mem::take(&mut *tab.table_grids.borrow_mut());
+    for grid in old_grids {
+        tab.view.remove(&grid);
+    }
     tab.codeblock_ranges.borrow_mut().clear();
     tab.rule_offsets.borrow_mut().clear();
     buf.set_text("");
@@ -571,10 +661,12 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
             RenderOp::Image { url } => {
                 insert_image_or_placeholder(&buf, tab, &base_dir, url);
             }
+            RenderOp::Table { rows } => insert_table(&buf, tab, rows),
             RenderOp::Rule => insert_rule(&buf, tab),
         }
     }
     tab.backing.queue_draw();
+    tab.scrolled.queue_resize();
     // Layout may not be final yet at first paint; redraw once the
     // main loop has laid the view out.
     let backing = tab.backing.clone();
@@ -588,6 +680,116 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
 pub fn render(tab: &PreviewTab, markdown: &str) {
     let ops = crate::preview::parse(markdown);
     apply(tab, &ops);
+}
+
+/// Apply the preview's current zoom to a native table label.
+fn set_table_label_size(label: &gtk::Label, body_size: f64) {
+    let attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrSize::new(size_units(body_size, 0.92)));
+    label.set_attributes(Some(&attributes));
+}
+
+fn table_width(view: &gtk::TextView) -> i32 {
+    // During a split/reparent, the viewport can be allocated before the
+    // text view. Use the smaller allocation so an old grid width request
+    // cannot keep the text view artificially wide and prevent that resize.
+    let parent_width = view
+        .parent()
+        .map(|parent| parent.width())
+        .unwrap_or_else(|| view.width());
+    let width = view.width().min(parent_width);
+    (width - view.left_margin() - view.right_margin()).max(1)
+}
+
+fn sync_table_widths(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid>>>) {
+    sync_table_widths_impl(view, grids, false);
+}
+
+fn force_table_widths(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid>>>) {
+    sync_table_widths_impl(view, grids, true);
+}
+
+fn sync_table_widths_impl(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid>>>, force: bool) {
+    let width = table_width(view);
+    if width <= 1 {
+        return;
+    }
+    let grids = grids.borrow().clone();
+    // A negative request marks a reparent reset in progress. Automatic
+    // adjustment/tick callbacks must not immediately restore the old size.
+    if !force && grids.iter().any(|grid| grid.width_request() < 0) {
+        return;
+    }
+    let mut changed = false;
+    for grid in grids {
+        if grid.width_request() != width {
+            grid.set_width_request(width);
+            changed = true;
+        }
+    }
+    if changed {
+        view.queue_resize();
+    }
+}
+
+/// Insert a native grid for a complete Markdown table. The grid is a
+/// child of the text view at a buffer anchor, so it scrolls with the
+/// document while the surrounding prose keeps its existing tags and
+/// selection behavior.
+fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return;
+    }
+    let grid = gtk::Grid::new();
+    grid.add_css_class("preview-table");
+    grid.set_hexpand(true);
+    let initial_width = table_width(&tab.view);
+    grid.set_width_request(if initial_width > 1 {
+        initial_width
+    } else {
+        560
+    });
+    grid.set_column_spacing(0);
+    grid.set_row_spacing(0);
+    for (row_index, row) in rows.iter().enumerate() {
+        for column_index in 0..columns {
+            let text = row.get(column_index).map(String::as_str).unwrap_or("");
+            let label = gtk::Label::new(Some(text));
+            label.set_xalign(0.0);
+            label.set_halign(gtk::Align::Fill);
+            label.set_hexpand(true);
+            label.set_wrap(true);
+            label.set_wrap_mode(pango::WrapMode::WordChar);
+            label.set_selectable(true);
+            set_table_label_size(&label, tab.body_size.get());
+            label.set_width_chars(12);
+            label.set_max_width_chars(40);
+            label.add_css_class(if row_index == 0 {
+                "preview-table-header"
+            } else {
+                "preview-table-cell"
+            });
+            grid.attach(&label, column_index as i32, row_index as i32, 1, 1);
+        }
+    }
+    let mut iter = buf.end_iter();
+    let anchor = buf.create_child_anchor(&mut iter);
+    tab.view.add_child_at_anchor(&grid, &anchor);
+    tab.view.queue_resize();
+    buf.insert(&mut buf.end_iter(), "\n\n");
+    let view = tab.view.downgrade();
+    let grid_ref = grid.downgrade();
+    glib::idle_add_local_once(move || {
+        if let (Some(view), Some(grid)) = (view.upgrade(), grid_ref.upgrade()) {
+            let width = table_width(&view);
+            if width > 1 {
+                grid.set_width_request(width);
+                view.queue_resize();
+            }
+        }
+    });
+    tab.table_grids.borrow_mut().push(grid);
 }
 
 /// Record a horizontal rule's offset; the backing drawing area
@@ -695,11 +897,45 @@ mod tests {
             text.contains("Hello bold world."),
             "paragraph missing: {text}"
         );
-        assert!(text.contains("1"), "table missing: {text}");
+        let grids = tab.table_grids.borrow().clone();
+        assert_eq!(grids.len(), 1, "table should use one native grid");
+        let labels = grid_labels(&grids[0]);
+        let cell_text = labels
+            .iter()
+            .map(|label| label.text().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            cell_text.contains("a") && cell_text.contains("b") && cell_text.contains("1"),
+            "table cells missing: {cell_text}"
+        );
         assert!(
             text.contains("image:"),
             "remote image placeholder missing: {text}"
         );
+    }
+    fn grid_labels(grid: &gtk::Grid) -> Vec<gtk::Label> {
+        let mut labels = Vec::new();
+        let mut child = grid.first_child();
+        while let Some(widget) = child {
+            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+                labels.push(label.clone());
+            }
+            child = widget.next_sibling();
+        }
+        labels
+    }
+    fn table_label_size(label: &gtk::Label) -> i32 {
+        let attributes = label.attributes().expect("table label attributes");
+        let iterator = attributes.iterator();
+        let size = iterator
+            .get(pango::AttrType::Size)
+            .and_then(|attr| {
+                attr.downcast_ref::<pango::AttrSize>()
+                    .map(|size| size.size())
+            })
+            .expect("table label size attribute");
+        size
     }
     fn rendered_text(tab: &PreviewTab) -> String {
         let s = tab.buffer.start_iter();
@@ -807,10 +1043,64 @@ mod tests {
             t.contains("first") && t.contains("second"),
             "ordered list missing: {t}"
         );
+        let grids = tab.table_grids.borrow().clone();
+        assert_eq!(grids.len(), 1);
+        let cell_text = grid_labels(&grids[0])
+            .iter()
+            .map(|label| label.text().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
         assert!(
-            t.contains("alpha") && t.contains("9"),
-            "table cells missing: {t}"
+            cell_text.contains("alpha") && cell_text.contains("9"),
+            "table cells missing: {cell_text}"
         );
+    }
+    #[gtk::test]
+    fn table_grid_layout_zoom_and_refresh() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        render(
+            &tab,
+            "| Layer | Choice | Why |\n|---|---|---|\n| Language | Rust (stable, 1.100) | Single fast binary, no runtime, good regex ecosystem. |\n| GUI toolkit | GTK4 via gtk4 (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |\n",
+        );
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        let grids = tab.table_grids.borrow().clone();
+        assert_eq!(grids.len(), 1);
+        let grid = grids[0].clone();
+        let expected_width = table_width(&tab.view);
+        assert_eq!(grid.width_request(), expected_width);
+        let labels = grid_labels(&grid);
+        assert_eq!(labels.len(), 9);
+        assert!(labels.iter().all(|label| label.wraps()));
+        assert!(labels.iter().all(|label| label.is_selectable()));
+        assert!(labels[0].has_css_class("preview-table-header"));
+        let old_size = table_label_size(&labels[0]);
+        tab.set_body_size(18.0);
+        assert!(table_label_size(&labels[0]) > old_size);
+        tab.sync_table_widths();
+        assert!(
+            grid.width_request() < 0,
+            "reparent reset should clear the old minimum"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        assert!(
+            grid.width_request() > 0,
+            "reparent sync should restore a width"
+        );
+        render(&tab, "No table now.\n");
+        assert!(tab.table_grids.borrow().is_empty());
+        assert!(grid.parent().is_none(), "old grid should be detached");
     }
     #[gtk::test]
     fn long_preview_scrolls_with_backing_in_place() {

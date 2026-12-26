@@ -69,7 +69,7 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, and local-image cache. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, native table grids, and local-image cache. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -93,12 +93,20 @@ testable without making `App` the owner of every widget operation.
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
 | `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, tags, links, image placeholders, and image caching. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, tags, links, native table grids, image placeholders, and image caching. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
 | `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, and comment prefixes. |
 | `src/lang_specs.rs`, `build.rs` | Generated embedded language-spec table from the bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings only; no theme state. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
+
+Tables remain structured in `RenderOp::Table` until the main thread
+creates a native `GtkGrid` at a `GtkTextChildAnchor`. Cell labels wrap
+and follow preview zoom; the grids scroll with the text view and are
+detached before every refresh. Reparenting clears the old grid minimum
+and uses a generation-checked short timeout to apply the new viewport
+width, preventing a stale table from locking a split open. No browser
+engine or second parser is involved.
 
 ## Input and command flow
 

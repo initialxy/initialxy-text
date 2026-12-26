@@ -15,6 +15,10 @@ pub enum RenderOp {
     Image {
         url: String,
     },
+    /// A complete GFM table, ready for native GTK grid rendering.
+    Table {
+        rows: Vec<Vec<String>>,
+    },
     /// A horizontal rule, rendered as a full-width separator widget
     /// (a fixed run of dashes never reaches the column edge).
     Rule,
@@ -35,6 +39,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
     let mut list_depth: usize = 0;
     let mut in_table = false;
     let mut table_cells: Vec<String> = Vec::new();
+    let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut link_url: Option<String> = None;
     let mut at_line_start = true;
     // Code blocks accumulate raw text so the whole block can be
@@ -108,6 +113,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 Tag::Table(_) => {
                     in_table = true;
                     table_cells.clear();
+                    table_rows.clear();
                 }
                 Tag::TableHead => {}
                 Tag::TableRow => {}
@@ -167,16 +173,20 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 TagEnd::Image => {
                     let url = link_url.take().unwrap_or_default();
                     active.pop();
-                    ops.push(RenderOp::Image { url });
+                    if !in_table {
+                        ops.push(RenderOp::Image { url });
+                    }
                 }
                 TagEnd::Table => {
+                    flush_table_row(&mut table_rows, &mut table_cells);
                     in_table = false;
-                    if !table_cells.is_empty() {
-                        flush_table_row_ops(&mut ops, &mut table_cells);
+                    let rows = std::mem::take(&mut table_rows);
+                    if !rows.is_empty() {
+                        ops.push(RenderOp::Table { rows });
                     }
                 }
                 TagEnd::TableHead | TagEnd::TableRow => {
-                    flush_table_row_ops(&mut ops, &mut table_cells);
+                    flush_table_row(&mut table_rows, &mut table_cells);
                 }
                 TagEnd::TableCell => {}
                 TagEnd::FootnoteDefinition => {}
@@ -187,13 +197,10 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             Event::Text(text) => {
                 if in_code_block {
                     code_buf.push_str(&text);
+                } else if in_table {
+                    append_table_cell(&mut table_cells, &text);
                 } else if active.last().map(|s| s == "__image__").unwrap_or(false) {
                     push_text!(&text, vec!["muted".into()]);
-                } else if in_table {
-                    if table_cells.last().is_none() {
-                        table_cells.push(String::new());
-                    }
-                    table_cells.last_mut().unwrap().push_str(&text);
                 } else {
                     if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
                         // Bullet prefix on the first text of an item.
@@ -204,10 +211,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
             }
             Event::Code(text) => {
                 if in_table {
-                    if table_cells.last().is_none() {
-                        table_cells.push(String::new());
-                    }
-                    table_cells.last_mut().unwrap().push_str(&text);
+                    append_table_cell(&mut table_cells, &text);
                 } else {
                     // Keep the enclosing tags (heading/bold/...) so inline
                     // code inherits their size/weight instead of resetting
@@ -218,10 +222,26 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 }
             }
             Event::Html(html) | Event::InlineHtml(html) => {
-                push_text!(&html, vec!["muted".into()]);
+                if in_table {
+                    append_table_cell(&mut table_cells, &html);
+                } else {
+                    push_text!(&html, vec!["muted".into()]);
+                }
             }
-            Event::SoftBreak => push_active!(" "),
-            Event::HardBreak => push_text!("\n", vec!["body".into()]),
+            Event::SoftBreak => {
+                if in_table {
+                    append_table_cell(&mut table_cells, " ");
+                } else {
+                    push_active!(" ");
+                }
+            }
+            Event::HardBreak => {
+                if in_table {
+                    append_table_cell(&mut table_cells, "\n");
+                } else {
+                    push_text!("\n", vec!["body".into()]);
+                }
+            }
             Event::Rule => {
                 // Own line, blank lines either side: the rule must not be
                 // glued onto the surrounding paragraph text.
@@ -230,7 +250,12 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 push_text!("\n\n", vec!["body".into()]);
             }
             Event::TaskListMarker(checked) => {
-                push_text!(if checked { "[x] " } else { "[ ] " }, vec!["body".into()]);
+                let marker = if checked { "[x] " } else { "[ ] " };
+                if in_table {
+                    append_table_cell(&mut table_cells, marker);
+                } else {
+                    push_text!(marker, vec!["body".into()]);
+                }
             }
             Event::FootnoteReference(_) => {}
             _ => {}
@@ -698,26 +723,17 @@ pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
     ops
 }
 
-fn flush_table_row_ops(ops: &mut Vec<RenderOp>, cells: &mut Vec<String>) {
-    if cells.is_empty() {
-        return;
+fn append_table_cell(cells: &mut Vec<String>, text: &str) {
+    if cells.last().is_none() {
+        cells.push(String::new());
     }
-    let widths: Vec<usize> = cells.iter().map(|c| c.chars().count()).collect();
-    let line: String = cells
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("{c:<width$}", width = widths[i]))
-        .collect::<Vec<_>>()
-        .join("  |  ");
-    ops.push(RenderOp::Text {
-        text: line,
-        tags: vec!["table".into()],
-    });
-    ops.push(RenderOp::Text {
-        text: "\n".into(),
-        tags: vec!["body".into()],
-    });
-    cells.clear();
+    cells.last_mut().unwrap().push_str(text);
+}
+
+fn flush_table_row(rows: &mut Vec<Vec<String>>, cells: &mut Vec<String>) {
+    if !cells.is_empty() {
+        rows.push(std::mem::take(cells));
+    }
 }
 
 #[cfg(test)]
@@ -728,7 +744,7 @@ mod tests {
         ops.iter()
             .filter_map(|op| match op {
                 RenderOp::Text { text, tags } => Some((text.as_str(), tags.as_slice())),
-                RenderOp::Image { .. } | RenderOp::Rule => None,
+                RenderOp::Image { .. } | RenderOp::Table { .. } | RenderOp::Rule => None,
             })
             .collect()
     }
@@ -741,6 +757,32 @@ mod tests {
         );
         assert!(texts(&ops).contains(&("bold", &["body".to_string(), "bold".to_string()])));
         assert!(texts(&ops).contains(&("italic", &["body".to_string(), "italic".to_string()])));
+    }
+    #[test]
+    fn requirements_tech_stack_table_is_structured() {
+        let ops = parse(include_str!("../docs/REQUIREMENTS.md"));
+        let rows = ops
+            .iter()
+            .find_map(|op| match op {
+                RenderOp::Table { rows }
+                    if rows
+                        .first()
+                        .is_some_and(|row| row.first().map(String::as_str) == Some("Layer")) =>
+                {
+                    Some(rows)
+                }
+                _ => None,
+            })
+            .expect("tech stack table");
+        assert!(rows.len() >= 6);
+        assert!(rows.iter().all(|row| row.len() == 3));
+        assert_eq!(
+            rows[0].iter().map(String::as_str).collect::<Vec<_>>(),
+            ["Layer", "Choice", "Why"]
+        );
+        assert!(rows
+            .iter()
+            .any(|row| row.first().map(String::as_str) == Some("Language")));
     }
     #[test]
     fn rule_is_on_its_own_line() {
@@ -796,9 +838,9 @@ mod tests {
         let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
         assert!(joined.contains("one") && joined.contains("two"), "{joined}");
         assert!(
-            texts(&ops)
-                .iter()
-                .any(|(_, tags)| *tags == ["table".to_string()]),
+            ops.contains(&RenderOp::Table {
+                rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()],],
+            }),
             "ops: {ops:?}"
         );
         assert!(ops

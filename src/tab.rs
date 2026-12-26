@@ -47,6 +47,13 @@ impl TabEntry {
         }
     }
 
+    /// Let a preview refresh anchored child layout after a pane move.
+    pub fn sync_preview_tables(&self) {
+        if let TabKind::Preview(preview) = &self.kind {
+            preview.borrow().sync_table_widths();
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         matches!(&self.kind, TabKind::Editor(editor) if editor.borrow().dirty)
     }
