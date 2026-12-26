@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 148 tests passing; pre-commit
+and initial previews use a loading state. 150 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -134,7 +134,9 @@ user's GTK theme. There is no app-level theming.
   styling, and padding proportional to the base size. Code panels and
   horizontal rules are painted by a native backing layer using the
   active GtkSourceView scheme; their geometry follows display lines,
-  scrolling, zoom, and the allocated pane width.
+  scrolling, zoom, and the allocated pane width. Wrapped table cells and
+  the scrolled window's content minimum keep narrow panes from being
+  inflated by an anchored table.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and
   controls. Layout only: tab bar min-height 36 px, 4 px base
   spacing unit, palette rows 13 px, find bar top-right. The dirty

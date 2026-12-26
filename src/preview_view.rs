@@ -159,6 +159,11 @@ impl PreviewTab {
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .max_content_width(640)
             .build();
+        // Let the viewport shrink to its outer allocation even when an
+        // anchored table or a long child requests a wider minimum. The
+        // text view still owns wrapping and native vertical scrolling.
+        scrolled.set_min_content_width(1);
+        scrolled.set_propagate_natural_width(false);
         scrolled.add_css_class("preview-scroll");
         let user_scroll_epoch = Rc::new(Cell::<u64>::new(0));
         let scroll_controller =
@@ -1174,14 +1179,19 @@ fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
 
 fn allocated_text_width(view: &gtk::TextView) -> i32 {
     // During a split/reparent, the viewport can be allocated before the
-    // text view. Use the smaller allocation so an old child request cannot
-    // keep either the text view or its decorations artificially wide.
-    let view_width = view.width();
-    let parent_width = view
-        .parent()
-        .map(|parent| parent.width())
-        .unwrap_or(view_width);
-    view_width.min(parent_width)
+    // text view. A wide table can also inflate both the view and its direct
+    // scrolled parent, so use the smallest non-zero ancestor allocation:
+    // the outer preview container remains the authority in that case too.
+    let mut width = view.width();
+    let mut ancestor = view.parent();
+    while let Some(widget) = ancestor {
+        let ancestor_width = widget.width();
+        if ancestor_width > 0 {
+            width = width.min(ancestor_width);
+        }
+        ancestor = widget.parent();
+    }
+    width
 }
 
 fn table_width(view: &gtk::TextView) -> i32 {
@@ -1217,6 +1227,9 @@ fn sync_table_widths_impl(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid
     }
     if changed {
         view.queue_resize();
+        if let Some(parent) = view.parent() {
+            parent.queue_resize();
+        }
     }
 }
 
@@ -1251,7 +1264,10 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
             label.set_wrap_mode(pango::WrapMode::WordChar);
             label.set_selectable(true);
             set_table_label_size(&label, tab.body_size.get());
-            label.set_width_chars(12);
+            // Keep the minimum small so a multi-column table does not
+            // inflate the text view beyond a narrow pane. The grid still
+            // receives the full allocated width and labels wrap.
+            label.set_width_chars(1);
             label.set_max_width_chars(40);
             label.add_css_class(if row_index == 0 {
                 "preview-table-header"
@@ -1661,6 +1677,84 @@ mod tests {
             "wrapped panel height={} expected={expected_height}",
             panel.height
         );
+    }
+
+    #[gtk::test]
+    fn narrow_preview_wraps_long_code() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
+        render(
+            &tab,
+            "```text\nthis is a deliberately long code line that should wrap across several display lines when the preview pane is narrow\n```\n",
+        );
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
+        let context = glib::MainContext::default();
+        for _ in 0..100 {
+            context.iteration(false);
+        }
+        let ranges = tab.codeblock_ranges.borrow().clone();
+        let (start, end) = ranges[0];
+        let first = tab.buffer.iter_at_offset(start);
+        let mut last = tab.buffer.iter_at_offset(end - 1);
+        if last.ends_line() && last.offset() > start {
+            last.backward_char();
+        }
+        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
+        let (last_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
+        assert!(
+            tab.view.width() <= tab.container.width(),
+            "code view exceeded its container: view={} container={}",
+            tab.view.width(),
+            tab.container.width()
+        );
+        assert!(
+            last_y > first_y,
+            "long code line did not wrap: view={} scrolled={} first_y={first_y} last_y={last_y}",
+            tab.view.width(),
+            tab.scrolled.width()
+        );
+    }
+
+    #[gtk::test]
+    fn narrow_preview_table_stays_within_allocation() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
+        render(
+            &tab,
+            "| Language | Choice | Why |\n|---|---|---|\n| Rust | Native | Fast and small |\n| GTK | Native | System theme |\n",
+        );
+
+        // Simulate the stale child allocation caused by an anchored table:
+        // the outer container is narrow, but the view and scrolled parent
+        // still report the old wide allocation.
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
+        tab.scrolled
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
+        tab.view
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
+        tab.backing
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
+        sync_table_widths(&tab.view, &tab.table_grids);
+
+        let grids = tab.table_grids.borrow().clone();
+        let grid = &grids[0];
+        let available = table_width(&tab.view);
+        assert_eq!(allocated_text_width(&tab.view), tab.container.width());
+        assert_eq!(available, 436);
+        assert!(
+            grid.width_request() <= available,
+            "table request exceeds outer allocation: request={} available={available}",
+            grid.width_request()
+        );
+        assert_eq!(tab.scrolled.min_content_width(), 1);
+        assert!(!tab.scrolled.propagates_natural_width());
+        assert!(grid_labels(grid)
+            .iter()
+            .all(|label| label.width_chars() == 1));
     }
 
     #[gtk::test]

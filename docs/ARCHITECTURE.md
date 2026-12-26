@@ -117,9 +117,12 @@ creates a native `GtkGrid` at a `GtkTextChildAnchor`. Cell labels wrap
 and follow preview zoom; the grids scroll with the text view and are
 detached before every refresh. Reparenting clears the old grid minimum
 and uses a generation-checked short timeout to apply the new viewport
-width, preventing a stale table from locking a split open. Code panels
-and rules use the same allocated-width and GTK coordinate conversions.
-No browser engine or second parser is involved.
+width, preventing a stale table from locking a split open. The scrolled
+window allows a content minimum smaller than its child, and width
+calculations use the smallest non-zero ancestor allocation so an
+anchored table cannot inflate the outer preview. Code panels and rules
+use the same allocated-width and GTK coordinate conversions. No browser
+engine or second parser is involved.
 
 ## Input and command flow
 
