@@ -2,8 +2,10 @@
 
 use crate::editor::{self, EditorTab};
 use crate::find::{self, Search};
+use crate::preview_view::PreviewTab;
 use crate::tab::TabId;
 use crate::worker::{Generation, Job, Worker, WorkerResult};
+use crate::workspace::LeafId;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::rc::Rc;
@@ -22,9 +24,75 @@ pub enum FindAction {
 pub struct FindCallbacks {
     pub refresh: Rc<dyn Fn()>,
     pub action: Rc<dyn Fn(FindAction)>,
+    pub focus: Rc<dyn Fn()>,
+}
+
+/// A read-only view of the GTK surface used by find navigation and
+/// highlighting. Editor and preview tabs both expose this small surface;
+/// replacement remains editor-only in `App`.
+#[derive(Clone)]
+pub struct FindSurface {
+    buffer: gtk::TextBuffer,
+    view: gtk::TextView,
+    find_tag: gtk::TextTag,
+    current_tag: gtk::TextTag,
+}
+
+/// Common find input for editable documents and rendered previews.
+pub trait FindDocument {
+    fn find_surface(&self) -> FindSurface;
+    fn find_text(&self) -> String;
+}
+
+impl FindDocument for EditorTab {
+    fn find_surface(&self) -> FindSurface {
+        FindSurface {
+            buffer: self.buffer.clone().upcast(),
+            view: self.view.clone().upcast(),
+            find_tag: self.find_tag.clone(),
+            current_tag: self.current_tag.clone(),
+        }
+    }
+
+    fn find_text(&self) -> String {
+        self.text()
+    }
+}
+
+impl FindDocument for PreviewTab {
+    fn find_surface(&self) -> FindSurface {
+        FindSurface {
+            buffer: self.buffer.clone(),
+            view: self.view.clone(),
+            find_tag: self.find_tag.clone(),
+            current_tag: self.current_tag.clone(),
+        }
+    }
+
+    fn find_text(&self) -> String {
+        let start = self.buffer.start_iter();
+        let end = self.buffer.end_iter();
+        self.buffer.text(&start, &end, false).to_string()
+    }
+}
+
+// `App` often passes a temporary `RefCell` borrow directly. Forward the
+// trait through that guard so generic find operations retain the same
+// call sites for editors and previews.
+impl<T: FindDocument> FindDocument for std::cell::Ref<'_, T> {
+    fn find_surface(&self) -> FindSurface {
+        (**self).find_surface()
+    }
+
+    fn find_text(&self) -> String {
+        (**self).find_text()
+    }
 }
 
 pub struct FindController {
+    /// Leaf identity keeps independent pane searches and worker results
+    /// from being applied to one another.
+    pub leaf_id: LeafId,
     container: gtk::Box,
     pub entry: gtk::Entry,
     pub replace_entry: gtk::Entry,
@@ -38,6 +106,8 @@ pub struct FindController {
     close_btn: gtk::Button,
     replace_btn: gtk::Button,
     replace_all_btn: gtk::Button,
+    replace_row: gtk::Box,
+    wired: bool,
     pub use_regex: bool,
     pub case: bool,
     pub word: bool,
@@ -48,7 +118,7 @@ pub struct FindController {
 }
 
 impl FindController {
-    pub fn new() -> Self {
+    pub fn new(leaf_id: LeafId) -> Self {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
         container.set_halign(gtk::Align::End);
         container.set_valign(gtk::Align::Start);
@@ -112,6 +182,7 @@ impl FindController {
         container.set_visible(false);
 
         Self {
+            leaf_id,
             container,
             entry,
             replace_entry,
@@ -125,6 +196,8 @@ impl FindController {
             close_btn,
             replace_btn,
             replace_all_btn,
+            replace_row: row2,
+            wired: false,
             use_regex: true,
             case: false,
             word: false,
@@ -139,7 +212,21 @@ impl FindController {
         &self.container
     }
 
+    /// Logical open state, independent of temporary ancestor visibility
+    /// during GTK reparenting.
+    pub fn is_open(&self) -> bool {
+        self.container.property::<bool>("visible")
+    }
+
     pub fn wire(&mut self, callbacks: FindCallbacks) {
+        if self.wired {
+            return;
+        }
+        self.wired = true;
+        let focus = callbacks.focus.clone();
+        let focus_ctrl = gtk::EventControllerFocus::new();
+        focus_ctrl.connect_enter(move |_| focus());
+        self.container.add_controller(focus_ctrl);
         let replace_generation = self.replace_generation.clone();
         let refresh = callbacks.refresh.clone();
         self.entry.connect_changed(move |_| {
@@ -229,24 +316,37 @@ impl FindController {
 
     pub fn open(&self, replace: bool) {
         self.container.set_visible(true);
-        if replace {
+        if replace && self.replace_row.property::<bool>("visible") {
             self.replace_entry.grab_focus();
         } else {
             self.entry.grab_focus();
         }
     }
 
-    pub fn close(&mut self) {
-        self.container.set_visible(false);
-        self.matches.clear();
-        self.current = 0;
+    /// Markdown previews are read-only: keep search available but do not
+    /// show replacement controls that cannot modify the rendered buffer.
+    pub fn set_replace_visible(&self, visible: bool) {
+        self.replace_row.set_visible(visible);
     }
 
-    pub fn clear_highlights(&self, editor: &EditorTab) {
-        let start = editor.buffer.start_iter();
-        let end = editor.buffer.end_iter();
-        editor.buffer.remove_tag(&editor.find_tag, &start, &end);
-        editor.buffer.remove_tag(&editor.current_tag, &start, &end);
+    pub fn close(&mut self) {
+        self.container.set_visible(false);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.replace_generation.fetch_add(1, Ordering::SeqCst);
+        self.matches.clear();
+        self.current = 0;
+        self.count_label.set_text("No results");
+        self.error_label.set_visible(false);
+    }
+
+    pub fn clear_highlights<D: FindDocument>(&self, document: &D) {
+        let surface = document.find_surface();
+        let start = surface.buffer.start_iter();
+        let end = surface.buffer.end_iter();
+        surface.buffer.remove_tag(&surface.find_tag, &start, &end);
+        surface
+            .buffer
+            .remove_tag(&surface.current_tag, &start, &end);
     }
 
     pub fn toggle_regex(&self) {
@@ -267,7 +367,7 @@ impl FindController {
         self.word = self.word_btn.is_active();
     }
 
-    pub fn refresh(&mut self, editor: &EditorTab, tab_id: TabId, worker: &Worker) {
+    pub fn refresh<D: FindDocument>(&mut self, document: &D, tab_id: TabId, worker: &Worker) {
         self.sync_options();
         let pattern = self.entry.text().to_string();
         if pattern.is_empty() {
@@ -276,14 +376,15 @@ impl FindController {
             self.current = 0;
             self.count_label.set_text("No results");
             self.error_label.set_visible(false);
-            self.clear_highlights(editor);
+            self.clear_highlights(document);
             return;
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         worker.submit(Job::Find {
             gen: Generation::new(self.generation.clone(), generation),
+            leaf_id: self.leaf_id,
             tab_uid: tab_id,
-            text: Arc::from(editor.text()),
+            text: Arc::from(document.find_text()),
             search: Search {
                 pattern,
                 use_regex: self.use_regex,
@@ -293,21 +394,25 @@ impl FindController {
         });
     }
 
-    pub fn apply_result(
+    pub fn apply_result<D: FindDocument>(
         &mut self,
         result: WorkerResult,
-        editor: &EditorTab,
+        document: &D,
         focused_tab: TabId,
     ) -> bool {
         let WorkerResult::Find {
             generation,
+            leaf_id,
             tab_uid,
             outcome,
         } = result
         else {
             return false;
         };
-        if generation != self.generation.load(Ordering::SeqCst) || focused_tab != tab_uid {
+        if generation != self.generation.load(Ordering::SeqCst)
+            || self.leaf_id != leaf_id
+            || focused_tab != tab_uid
+        {
             return false;
         }
         match outcome {
@@ -317,9 +422,9 @@ impl FindController {
                     self.current = 0;
                 }
                 self.error_label.set_visible(false);
-                self.apply_find_highlights(editor);
+                self.apply_find_highlights(document);
                 self.update_count();
-                self.scroll_to_current(editor);
+                self.scroll_to_current(document);
             }
             Err(error) => {
                 self.error_label
@@ -330,18 +435,21 @@ impl FindController {
         true
     }
 
-    pub fn apply_find_highlights(&self, editor: &EditorTab) {
-        let start = editor.buffer.start_iter();
-        let end = editor.buffer.end_iter();
-        editor.buffer.remove_tag(&editor.find_tag, &start, &end);
-        editor.buffer.remove_tag(&editor.current_tag, &start, &end);
+    pub fn apply_find_highlights<D: FindDocument>(&self, document: &D) {
+        let surface = document.find_surface();
+        let start = surface.buffer.start_iter();
+        let end = surface.buffer.end_iter();
+        surface.buffer.remove_tag(&surface.find_tag, &start, &end);
+        surface
+            .buffer
+            .remove_tag(&surface.current_tag, &start, &end);
         for (index, (start, end)) in self.matches.iter().enumerate() {
-            let start = editor.buffer.iter_at_offset(*start as i32);
-            let end = editor.buffer.iter_at_offset(*end as i32);
+            let start = surface.buffer.iter_at_offset(*start as i32);
+            let end = surface.buffer.iter_at_offset(*end as i32);
             if index == self.current {
-                editor.buffer.apply_tag(&editor.current_tag, &start, &end);
+                surface.buffer.apply_tag(&surface.current_tag, &start, &end);
             } else {
-                editor.buffer.apply_tag(&editor.find_tag, &start, &end);
+                surface.buffer.apply_tag(&surface.find_tag, &start, &end);
             }
         }
     }
@@ -355,27 +463,30 @@ impl FindController {
         }
     }
 
-    fn scroll_to_current(&self, editor: &EditorTab) {
+    fn scroll_to_current<D: FindDocument>(&self, document: &D) {
         let Some((start, _)) = self.matches.get(self.current) else {
             return;
         };
-        let mut iter = editor.buffer.iter_at_offset(*start as i32);
-        editor.buffer.select_range(&iter, &iter);
-        editor.view.scroll_to_iter(&mut iter, 0.25, false, 0.0, 0.0);
+        let surface = document.find_surface();
+        let mut iter = surface.buffer.iter_at_offset(*start as i32);
+        surface.buffer.select_range(&iter, &iter);
+        surface
+            .view
+            .scroll_to_iter(&mut iter, 0.25, false, 0.0, 0.0);
     }
 
-    pub fn next(&mut self, editor: &EditorTab) {
+    pub fn next<D: FindDocument>(&mut self, document: &D) {
         if self.matches.is_empty() {
             return;
         }
         let from = self.current;
         self.current = (from + 1) % self.matches.len();
-        self.shift_current_highlight(editor, from, self.current);
+        self.shift_current_highlight(document, from, self.current);
         self.update_count();
-        self.scroll_to_current(editor);
+        self.scroll_to_current(document);
     }
 
-    pub fn prev(&mut self, editor: &EditorTab) {
+    pub fn prev<D: FindDocument>(&mut self, document: &D) {
         if self.matches.is_empty() {
             return;
         }
@@ -385,25 +496,28 @@ impl FindController {
         } else {
             from - 1
         };
-        self.shift_current_highlight(editor, from, self.current);
+        self.shift_current_highlight(document, from, self.current);
         self.update_count();
-        self.scroll_to_current(editor);
+        self.scroll_to_current(document);
     }
 
-    fn shift_current_highlight(&self, editor: &EditorTab, from: usize, to: usize) {
+    fn shift_current_highlight<D: FindDocument>(&self, document: &D, from: usize, to: usize) {
         if from == to {
             return;
         }
+        let surface = document.find_surface();
         if let Some((start, end)) = self.matches.get(from).copied() {
-            let start = editor.buffer.iter_at_offset(start as i32);
-            let end = editor.buffer.iter_at_offset(end as i32);
-            editor.buffer.remove_tag(&editor.current_tag, &start, &end);
-            editor.buffer.apply_tag(&editor.find_tag, &start, &end);
+            let start = surface.buffer.iter_at_offset(start as i32);
+            let end = surface.buffer.iter_at_offset(end as i32);
+            surface
+                .buffer
+                .remove_tag(&surface.current_tag, &start, &end);
+            surface.buffer.apply_tag(&surface.find_tag, &start, &end);
         }
         if let Some((start, end)) = self.matches.get(to).copied() {
-            let start = editor.buffer.iter_at_offset(start as i32);
-            let end = editor.buffer.iter_at_offset(end as i32);
-            editor.buffer.apply_tag(&editor.current_tag, &start, &end);
+            let start = surface.buffer.iter_at_offset(start as i32);
+            let end = surface.buffer.iter_at_offset(end as i32);
+            surface.buffer.apply_tag(&surface.current_tag, &start, &end);
         }
     }
 
@@ -453,6 +567,7 @@ impl FindController {
         worker.submit(Job::ReplaceAll {
             gen: Generation::new(self.replace_generation.clone(), generation),
             document_generation,
+            leaf_id: self.leaf_id,
             tab_uid: tab_id,
             text: Arc::from(editor.text()),
             search: Search {
@@ -476,6 +591,7 @@ impl FindController {
         let WorkerResult::ReplaceAll {
             generation,
             document_revision,
+            leaf_id,
             tab_uid,
             outcome,
         } = result
@@ -483,6 +599,7 @@ impl FindController {
             return false;
         };
         if generation != self.replace_generation.load(Ordering::SeqCst)
+            || self.leaf_id != leaf_id
             || focused_tab != tab_uid
             || editor.document_revision() != document_revision
         {

@@ -24,8 +24,10 @@ use std::thread::JoinHandle;
 
 use crate::find::Search;
 use crate::tab::TabId;
+use crate::workspace::LeafId;
 use futures_channel::mpsc::UnboundedSender;
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum JobKind {
     Find,
@@ -54,6 +56,7 @@ impl Generation {
 pub enum Job {
     Find {
         gen: Generation,
+        leaf_id: LeafId,
         tab_uid: TabId,
         text: Arc<str>,
         search: Search,
@@ -61,6 +64,7 @@ pub enum Job {
     ReplaceAll {
         gen: Generation,
         document_generation: Generation,
+        leaf_id: LeafId,
         tab_uid: TabId,
         text: Arc<str>,
         search: Search,
@@ -85,6 +89,7 @@ pub enum Job {
 }
 
 impl Job {
+    #[cfg(test)]
     fn kind(&self) -> JobKind {
         match self {
             Job::Find { .. } => JobKind::Find,
@@ -95,14 +100,16 @@ impl Job {
         }
     }
 
-    /// Latest-wins kinds (keystroke/debounce driven): a new job of
-    /// the same kind replaces any pending one. Discrete actions
-    /// (ReplaceAll, Load) are never coalesced.
-    fn coalesces(&self) -> bool {
-        matches!(
-            self,
-            Job::Find { .. } | Job::Autofill { .. } | Job::Preview { .. }
-        )
+    /// Latest-wins work is coalesced within its destination. Finds in
+    /// separate panes must both survive; Preview retains the existing
+    /// single latest-preview policy. Discrete actions are never coalesced.
+    fn coalesces_with(&self, pending: &Job) -> bool {
+        match (self, pending) {
+            (Job::Find { leaf_id: a, .. }, Job::Find { leaf_id: b, .. }) => a == b,
+            (Job::Autofill { tab_uid: a, .. }, Job::Autofill { tab_uid: b, .. }) => a == b,
+            (Job::Preview { .. }, Job::Preview { .. }) => true,
+            _ => false,
+        }
     }
 
     /// True while this job's generation is still the latest submitted.
@@ -124,8 +131,8 @@ impl Job {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerTarget {
-    Find(TabId),
-    ReplaceAll(TabId),
+    Find(LeafId, TabId),
+    ReplaceAll(LeafId, TabId),
     Autofill(TabId),
     Preview(std::path::PathBuf),
     Load(TabId),
@@ -134,6 +141,7 @@ pub enum WorkerTarget {
 pub enum WorkerResult {
     Find {
         generation: u64,
+        leaf_id: LeafId,
         tab_uid: TabId,
         /// Char-offset matches, or the regex error message.
         outcome: Result<Vec<(usize, usize)>, String>,
@@ -142,6 +150,7 @@ pub enum WorkerResult {
         generation: u64,
         /// Editor revision captured with the input snapshot.
         document_revision: u64,
+        leaf_id: LeafId,
         tab_uid: TabId,
         /// The fully replaced document, or the regex error message.
         outcome: Result<String, String>,
@@ -168,8 +177,12 @@ impl WorkerResult {
     /// rather than controller registration order or a first-claim hook.
     pub fn target(&self) -> WorkerTarget {
         match self {
-            WorkerResult::Find { tab_uid, .. } => WorkerTarget::Find(*tab_uid),
-            WorkerResult::ReplaceAll { tab_uid, .. } => WorkerTarget::ReplaceAll(*tab_uid),
+            WorkerResult::Find {
+                leaf_id, tab_uid, ..
+            } => WorkerTarget::Find(*leaf_id, *tab_uid),
+            WorkerResult::ReplaceAll {
+                leaf_id, tab_uid, ..
+            } => WorkerTarget::ReplaceAll(*leaf_id, *tab_uid),
             WorkerResult::Autofill { tab_uid, .. } => WorkerTarget::Autofill(*tab_uid),
             WorkerResult::Preview { source_path, .. } => WorkerTarget::Preview(source_path.clone()),
             WorkerResult::Load { uid, .. } => WorkerTarget::Load(*uid),
@@ -197,9 +210,7 @@ impl JobQueue {
         let mut queue = self.state.lock().unwrap();
         // Coalesce latest-wins kinds: drop any pending job of the
         // same kind — only the latest submission is ever run.
-        if job.coalesces() {
-            queue.retain(|pending| pending.kind() != job.kind());
-        }
+        queue.retain(|pending| !job.coalesces_with(pending));
         queue.push_back(job);
         self.available.notify_one();
     }
@@ -266,18 +277,21 @@ fn run_job(job: Job) -> WorkerResult {
     match job {
         Job::Find {
             gen,
+            leaf_id,
             tab_uid,
             text,
             search,
             ..
         } => WorkerResult::Find {
             generation: gen.value,
+            leaf_id,
             tab_uid,
             outcome: compute_find(&text, &search),
         },
         Job::ReplaceAll {
             gen,
             document_generation,
+            leaf_id,
             tab_uid,
             text,
             search,
@@ -286,6 +300,7 @@ fn run_job(job: Job) -> WorkerResult {
         } => WorkerResult::ReplaceAll {
             generation: gen.value,
             document_revision: document_generation.value,
+            leaf_id,
             tab_uid,
             outcome: compute_replace_all(&text, &search, &template),
         },
@@ -355,10 +370,11 @@ mod tests {
     fn result_targets_are_explicit() {
         let find = WorkerResult::Find {
             generation: 1,
+            leaf_id: LeafId(3),
             tab_uid: TabId(7),
             outcome: Ok(Vec::new()),
         };
-        assert_eq!(find.target(), WorkerTarget::Find(TabId(7)));
+        assert_eq!(find.target(), WorkerTarget::Find(LeafId(3), TabId(7)));
         let preview = WorkerResult::Preview {
             generation: 2,
             source_path: std::path::PathBuf::from("/tmp/a.md"),
@@ -386,6 +402,7 @@ mod tests {
     fn find_job(counter: &Arc<AtomicU64>, generation: u64) -> Job {
         Job::Find {
             gen: Generation::new(counter.clone(), generation),
+            leaf_id: LeafId(3),
             tab_uid: TabId(7),
             text: Arc::from("hello"),
             search: search("ell", false),
@@ -396,6 +413,7 @@ mod tests {
         Job::ReplaceAll {
             gen: Generation::new(replace_counter.clone(), 1),
             document_generation: Generation::new(document_counter.clone(), 1),
+            leaf_id: LeafId(3),
             tab_uid: TabId(7),
             text: Arc::from("a a"),
             search: search("a", false),
@@ -474,6 +492,23 @@ mod tests {
         queue.submit(find_job(&c, 2));
         // Only the latest find job survives in the queue.
         assert_eq!(queue.pending_kinds(), vec![JobKind::Find]);
+    }
+
+    #[test]
+    fn find_jobs_in_different_panes_are_not_coalesced() {
+        let queue = JobQueue::new();
+        let c = counter();
+        let mut first = find_job(&c, 1);
+        let mut second = find_job(&c, 1);
+        if let Job::Find { leaf_id, .. } = &mut first {
+            *leaf_id = LeafId(1);
+        }
+        if let Job::Find { leaf_id, .. } = &mut second {
+            *leaf_id = LeafId(2);
+        }
+        queue.submit(first);
+        queue.submit(second);
+        assert_eq!(queue.pending_kinds(), vec![JobKind::Find, JobKind::Find]);
     }
 
     #[test]

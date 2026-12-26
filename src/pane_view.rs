@@ -22,7 +22,10 @@ pub type PanedResizeCallback = Rc<dyn Fn(Vec<LeafId>, Vec<LeafId>, f64)>;
 pub type PanedFractionCallback = Rc<dyn Fn(&[LeafId], &[LeafId]) -> f64>;
 
 pub struct LeafView {
-    pub container: gtk::Box,
+    /// The overlay keeps the tab stack as the main child and hosts one
+    /// find bar per leaf above it. This is what lets adjacent panes keep
+    /// independent, simultaneously visible searches.
+    pub container: gtk::Overlay,
     pub tabbar: gtk::Box,
     pub stack: gtk::Stack,
     pub tab_sig: Option<(usize, Vec<(String, bool)>)>,
@@ -30,18 +33,24 @@ pub struct LeafView {
 
 impl LeafView {
     fn new() -> Self {
-        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let container = gtk::Overlay::new();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let tabbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         tabbar.add_css_class("tabbar");
         let stack = gtk::Stack::new();
-        container.append(&tabbar);
-        container.append(&stack);
+        content.append(&tabbar);
+        content.append(&stack);
+        container.set_child(Some(&content));
         Self {
             container,
             tabbar,
             stack,
             tab_sig: None,
         }
+    }
+
+    pub fn add_find_bar(&self, find: &gtk::Widget) {
+        self.container.add_overlay(find);
     }
 }
 
@@ -132,6 +141,12 @@ impl PaneView {
     pub fn remove_tab(&mut self, leaf_id: LeafId, entry: &TabEntry) {
         if let Some(leaf) = self.leaves.get(&leaf_id) {
             leaf.stack.remove(&entry.widget());
+        }
+    }
+
+    pub fn add_find_bar(&self, leaf_id: LeafId, find: &gtk::Widget) {
+        if let Some(leaf) = self.leaves.get(&leaf_id) {
+            leaf.add_find_bar(find);
         }
     }
 

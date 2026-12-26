@@ -12,6 +12,13 @@ pub enum RenderOp {
         text: String,
         tags: Vec<String>,
     },
+    /// A run of link text and its destination. The renderer records the
+    /// corresponding buffer range for native click hit-testing.
+    Link {
+        url: String,
+        text: String,
+        tags: Vec<String>,
+    },
     Image {
         url: String,
     },
@@ -41,6 +48,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
     let mut table_cells: Vec<String> = Vec::new();
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut link_url: Option<String> = None;
+    let mut image_url: Option<String> = None;
     let mut at_line_start = true;
     // Code blocks accumulate raw text so the whole block can be
     // syntax-highlighted on End instead of streaming plain text ops.
@@ -61,9 +69,24 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
         }};
     }
     macro_rules! push_active {
-        ($text:expr) => {
-            push_text!($text, active.clone())
-        };
+        ($text:expr) => {{
+            let t: String = $text.to_string();
+            if !t.is_empty() {
+                at_line_start = t.ends_with('\n');
+                if let Some(url) = link_url.clone() {
+                    ops.push(RenderOp::Link {
+                        url,
+                        text: t,
+                        tags: active.clone(),
+                    });
+                } else {
+                    ops.push(RenderOp::Text {
+                        text: t,
+                        tags: active.clone(),
+                    });
+                }
+            }
+        }};
     }
 
     for event in parser {
@@ -108,7 +131,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     // Alt text arrives as Text events (rendered muted);
                     // the image itself is emitted as an op at End.
                     active.push("__image__".into());
-                    link_url = Some(dest_url.to_string());
+                    image_url = Some(dest_url.to_string());
                 }
                 Tag::Table(_) => {
                     in_table = true;
@@ -171,7 +194,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     link_url = None;
                 }
                 TagEnd::Image => {
-                    let url = link_url.take().unwrap_or_default();
+                    let url = image_url.take().unwrap_or_default();
                     active.pop();
                     if !in_table {
                         ops.push(RenderOp::Image { url });
@@ -218,7 +241,15 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                     // to the plain `code` tag's defaults.
                     let mut tags = active.clone();
                     tags.push("code".into());
-                    push_text!(&text, tags);
+                    if let Some(url) = link_url.clone() {
+                        ops.push(RenderOp::Link {
+                            url,
+                            text: text.to_string(),
+                            tags,
+                        });
+                    } else {
+                        push_text!(&text, tags);
+                    }
                 }
             }
             Event::Html(html) | Event::InlineHtml(html) => {
@@ -239,7 +270,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 if in_table {
                     append_table_cell(&mut table_cells, "\n");
                 } else {
-                    push_text!("\n", vec!["body".into()]);
+                    push_active!("\n");
                 }
             }
             Event::Rule => {
@@ -743,7 +774,9 @@ mod tests {
     fn texts(ops: &[RenderOp]) -> Vec<(&str, &[String])> {
         ops.iter()
             .filter_map(|op| match op {
-                RenderOp::Text { text, tags } => Some((text.as_str(), tags.as_slice())),
+                RenderOp::Text { text, tags } | RenderOp::Link { text, tags, .. } => {
+                    Some((text.as_str(), tags.as_slice()))
+                }
                 RenderOp::Image { .. } | RenderOp::Table { .. } | RenderOp::Rule => None,
             })
             .collect()
@@ -784,6 +817,23 @@ mod tests {
             .iter()
             .any(|row| row.first().map(String::as_str) == Some("Language")));
     }
+    #[test]
+    fn links_keep_their_destination_and_inline_tags() {
+        let ops = parse("[Example **bold**](https://example.com/a?b=1)\n");
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            RenderOp::Link { url, text, tags }
+                if url == "https://example.com/a?b=1"
+                    && text == "Example "
+                    && tags.contains(&"link".to_string())
+        )));
+        assert!(ops.iter().any(|op| matches!(
+            op,
+            RenderOp::Link { text, tags, .. }
+                if text == "bold" && tags.contains(&"bold".to_string())
+        )));
+    }
+
     #[test]
     fn rule_is_on_its_own_line() {
         let ops = parse("Before.\n\n---\n\nAfter.\n");

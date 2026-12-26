@@ -3,13 +3,14 @@
 Personal, single-machine (Arch Linux) plain-text editor. Extremely light,
 fast, minimal UI. No release targets beyond "works on this box".
 
-Status: **implemented and working** — tabs/splits, find & replace,
-auto-fill, Markdown preview, command palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme, and
-worker-thread offloading (find, replace-all, auto-fill, initial/live
-preview parsing, and file open). ReplaceAll results are guarded against
-stale document snapshots, and initial previews use a loading state.
-90 tests passing; pre-commit hook and GitHub Actions CI in place.
+Status: **implemented and working** — tabs/splits, independent per-pane
+find & replace, read-only preview find, auto-fill, Markdown preview with
+native links, command palette, JSON formatting, join/sort lines,
+set-language, line wrap, system GTK theme, and worker-thread offloading
+(find, replace-all, auto-fill, initial/live preview parsing, and file
+open). ReplaceAll results are guarded against stale document snapshots,
+and initial previews use a loading state. 115 tests passing; pre-commit
+hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
 
@@ -168,6 +169,9 @@ applies immediately to all open editors.
 - A pane is a leaf of a binary split tree built on `GtkPaned`
   (horizontal / vertical). Each leaf holds a tab stack.
 - Tab bar is shown **only when the leaf has > 1 tab**.
+- Each leaf owns its find bar, query, options, and match state. Searches
+  in adjacent panes remain independent and can stay open simultaneously;
+  moving or closing a leaf retains the state of the remaining leaves.
 - **There is no "create empty pane" hotkey.** Splitting happens only
   by moving the current tab: `Ctrl+Shift+←` / `→` / `↑` / `↓` moves
   it into the pane on that side, creating a split in that direction
@@ -258,9 +262,10 @@ on the main thread.
   scaled/bold headings, bold/italic/strikethrough,
   indented/bulleted/numbered/task lists, blockquote indent,
   horizontal rules, and clickable links (open in the default
-  browser). Only code spans/blocks and tables use monospace
-  (tables as aligned columns). **Local images are rendered
-  inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +
+  browser). `Ctrl+F` searches the rendered preview text read-only; the
+  replacement controls are hidden for preview tabs. Only code
+  spans/blocks and tables use monospace (tables as aligned columns).
+  **Local images are rendered inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +
   `Image::from_paintable`, capped at 560 px wide): relative paths
   resolve against the Markdown file's directory. Remote `http(s)`
   images are **not** fetched — they render as a placeholder
@@ -353,7 +358,8 @@ advanced. `$1` expansion is our own code either way.
   replaces every match in one undo step. Replace all also rejects stale
   worker results if the document or replacement options change while
   the job is pending. Both work in regex and plain modes. Find/replace
-  operates on the focused editor tab only (no multi-file search — non-goal).
+  operates independently on the active tab in each pane (no multi-file
+  search — non-goal); Markdown previews support find only.
 
 ## 10. Decisions
 

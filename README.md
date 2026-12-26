@@ -40,7 +40,7 @@ immediately.
 
 - `Ctrl+N` new tab · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+W` close tab · `Ctrl+Q` quit
 - `Ctrl+Shift+P` command palette · `Ctrl+P` quick open · `Ctrl+G` go to line
-- `Ctrl+F` find · `Ctrl+H` replace (regex on by default; `Alt+R`/`Alt+C`/`Alt+W` toggles; `Ctrl+Alt+Enter` replace one, `Ctrl+Shift+Enter` replace all)
+- `Ctrl+F` find · `Ctrl+H` replace (independent per pane; regex on by default; `Alt+R`/`Alt+C`/`Alt+W` toggles; `Ctrl+Alt+Enter` replace one, `Ctrl+Shift+Enter` replace all; preview find is read-only)
 - `Ctrl+Shift+V` Markdown preview · `Ctrl+K V` preview in a right split
 - `Ctrl+Shift+←/→/↑/↓` move the current tab into a split pane
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes

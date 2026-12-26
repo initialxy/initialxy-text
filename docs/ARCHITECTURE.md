@@ -51,8 +51,10 @@ setup.
 
 `App` is the host coordinator. It owns the window, `Workspace`, the
 `BTreeMap<TabId, TabEntry>` payload map, `PaneView`, configuration, `Palette`,
-and the concrete Find, Preview, and Autofill controllers. It also owns the
-single `Worker`, pending close/quit/save-as state, and timer generations.
+and the concrete Find, Preview, and Autofill controllers. Find has one
+`FindController` per `LeafId`, so each pane retains its own bar and query. It
+also owns the single `Worker`, pending close/quit/save-as state, and timer
+generations.
 
 `App::new` constructs the widget overlay, starts the worker result receiver,
 and installs the key, close, and external-change handlers. The `App` is
@@ -67,9 +69,9 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | --- | --- |
 | `workspace::Workspace` | Pure `Tree`/`LeafState` model: leaves, tab order, active tab, focus, and ID allocation. |
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
-| `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, leaf widget retention, and safe tab reparenting. |
+| `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays, leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, native table grids, and local-image cache. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, and local-image cache. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -127,10 +129,11 @@ one-directory location. It emits a `PaletteTarget`:
 dispatch share the same typed actions without making the palette depend on
 the whole application.
 
-Find/replace callbacks use `FindCallbacks`, and preview/autofill controllers
-expose narrow operations to the host. When a callback cannot borrow `App`
-because a GTK signal is already re-entering, `deliver_find_refresh` and
-`deliver_worker_result` defer delivery with `glib::idle_add_local_once`.
+Find/replace callbacks use `FindCallbacks` and carry their originating
+`LeafId`; preview/autofill controllers expose narrow operations to the host.
+When a callback cannot borrow `App` because a GTK signal is already
+re-entering, `deliver_find_refresh` and `deliver_worker_result` defer delivery
+with `glib::idle_add_local_once`.
 
 ## Workspace and view flow
 
@@ -166,22 +169,23 @@ the worker.
 
 | Job | Input snapshot and identity | Computation | Result/application rule |
 | --- | --- | --- | --- |
-| `Find` | `Arc<str>`, `Search`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find; result is routed to the tab and checked before highlighting. |
-| `ReplaceAll` | `Arc<str>`, `Search`, template, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
+| `Find` | `Arc<str>`, `Search`, `LeafId`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find within a leaf; result is routed to that leaf/tab and checked before highlighting. |
+| `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
 | `Preview` | `Arc<str>`, source path, generation | `preview::parse` returns `Vec<RenderOp>` | Latest-wins Preview; result is applied only to matching source previews with the current generation. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error | Discrete job with no generation; result is routed to the requested tab. |
 
-`WorkerTarget` makes the destination explicit for every result: tab ID for
-Find, ReplaceAll, Autofill, and Load; source path for Preview. Delivery does
-not depend on controller registration order or a first-claim callback.
+`WorkerTarget` makes the destination explicit for every result: leaf and tab
+IDs for Find and ReplaceAll, tab ID for Autofill and Load, and source path for
+Preview. Delivery does not depend on controller registration order or a
+first-claim callback.
 
-Coalescing is intentionally **by job kind**. A newly submitted Find,
-Autofill, or Preview replaces any pending job of that same kind; only the
-latest pending job survives. Coalescing is not per-source, and a running job
-cannot be cancelled. ReplaceAll and Load are never coalesced. Staleness is
-therefore enforced with generations and revisions in addition to queue
-bookkeeping.
+Coalescing is intentionally **by job kind and destination**. A newly submitted
+Find replaces only a pending Find for the same leaf; Finds in adjacent panes
+survive together. Autofill is scoped by tab, while Preview retains the existing
+single latest-preview policy. A running job cannot be cancelled. ReplaceAll and
+Load are never coalesced. Staleness is therefore enforced with generations and
+revisions in addition to queue bookkeeping.
 
 ### Generations and revisions
 
@@ -215,11 +219,13 @@ panicking or dropping the result silently.
 
 ### Find and replace
 
-Find entry/option changes refresh the focused editor through the worker.
-Matches are stored as character offsets, and next/previous navigation uses
-the editor's tags and cursor rather than byte offsets. Replace one operates
-on the current match; Replace All submits a bounded whole-document job and
-applies a current result as one replacement/undo operation.
+Each leaf's find entry/option changes refresh that leaf's active editor or
+preview through the worker. Matches are stored as character offsets, and
+next/previous navigation uses the document's tags and cursor rather than byte
+offsets. Preview searches are read-only. Replace one operates on the current
+match in an editor; Replace All submits a bounded whole-document job and
+applies a current result as one replacement/undo operation in the originating
+leaf.
 
 ### Markdown preview
 
@@ -231,7 +237,11 @@ as real document text.
 
 The worker parses Markdown into `RenderOp` values. `preview_view::apply`
 performs all GTK buffer/tag work on the main thread and clears `loading`.
-While a new parse is pending, an existing rendered preview remains visible.
+`RenderOp::Link` retains each destination and rendered character range;
+a `GtkGestureClick` hit-tests those ranges and opens the URL asynchronously
+with `gtk::UriLauncher`. Visible preview find jobs are resubmitted after a
+render replaces the buffer. While a new parse is pending, an existing
+rendered preview remains visible.
 
 Live edits schedule a 300 ms debounced parse. Tab activation, focus, and
 structural moves call `refresh_loading_preview`; if another Preview job

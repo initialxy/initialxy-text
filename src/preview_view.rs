@@ -11,6 +11,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
+pub type LinkRange = (i32, i32, String);
 
 pub struct PreviewTab {
     pub view: gtk::TextView,
@@ -19,6 +20,8 @@ pub struct PreviewTab {
     /// painter and the scrolled text view together when tabs move.
     pub container: gtk::Overlay,
     pub buffer: gtk::TextBuffer,
+    pub find_tag: gtk::TextTag,
+    pub current_tag: gtk::TextTag,
     pub source_path: PathBuf,
     /// True until the initial worker parse has been applied.
     pub loading: Cell<bool>,
@@ -44,6 +47,9 @@ pub struct PreviewTab {
     /// explicitly before each refresh so old cells cannot leak into the
     /// next document snapshot.
     pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
+    /// Rendered link text ranges and destinations, used for click
+    /// hit-testing without changing the read-only text buffer.
+    pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
     table_sync_generation: Rc<Cell<u64>>,
 }
 
@@ -55,6 +61,12 @@ impl PreviewTab {
         let buffer = gtk::TextBuffer::new(None);
         // Create the tag table in the buffer (apply inserts by name).
         let _ = make_tags(&buffer, body_size);
+        let find_tag = buffer
+            .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
+            .unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
+        let current_tag = buffer
+            .create_tag(Some("find-current"), &[("background", &"orange")])
+            .unwrap_or_else(|| gtk::TextTag::new(Some("find-current")));
         let view = gtk::TextView::builder()
             .buffer(&buffer)
             .editable(false)
@@ -125,6 +137,8 @@ impl PreviewTab {
             scrolled,
             container,
             buffer,
+            find_tag,
+            current_tag,
             source_path,
             loading: Cell::new(true),
             body_size: Cell::new(body_size),
@@ -133,9 +147,11 @@ impl PreviewTab {
             rule_offsets,
             backing,
             table_grids: Rc::new(RefCell::new(Vec::new())),
+            link_ranges: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
         };
         tab.install_table_resize_handler();
+        tab.install_link_handler();
         tab
     }
 
@@ -192,6 +208,28 @@ impl PreviewTab {
         });
     }
 
+    fn install_link_handler(&self) {
+        let gesture = gtk::GestureClick::new();
+        gesture.set_button(1);
+        let view = self.view.downgrade();
+        let ranges = self.link_ranges.clone();
+        gesture.connect_pressed(move |_, n_press, x, y| {
+            if n_press != 1 {
+                return;
+            }
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            let Some(iter) = view.iter_at_location(x as i32, y as i32) else {
+                return;
+            };
+            if let Some(url) = link_at_offset(&ranges.borrow(), iter.offset()) {
+                open_preview_link(&view, &url);
+            }
+        });
+        self.view.add_controller(gesture);
+    }
+
     /// Re-apply the editor zoom to the size-bearing tags (Ctrl+/−).
     pub fn set_body_size(&self, body_size: f64) {
         self.body_size.set(body_size);
@@ -223,6 +261,33 @@ impl PreviewTab {
             .unwrap_or_default();
         format!("{name} — Preview")
     }
+}
+
+fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
+    ranges
+        .iter()
+        .find(|(start, end, _)| offset >= *start && offset < *end)
+        .map(|(_, _, url)| url.clone())
+}
+
+fn open_preview_link(view: &gtk::TextView, url: &str) {
+    let Some(window) = view
+        .root()
+        .and_then(|root| root.downcast::<gtk::Window>().ok())
+    else {
+        return;
+    };
+    let launcher = gtk::UriLauncher::new(url);
+    let callback_url = url.to_string();
+    launcher.launch(
+        Some(&window),
+        None::<&gtk::gio::Cancellable>,
+        move |result| {
+            if let Err(error) = result {
+                eprintln!("initialxy-text: cannot open link {callback_url}: {error}");
+            }
+        },
+    );
 }
 
 /// TextTag `size` is in points; the editor zoom is in pixels, so
@@ -634,6 +699,7 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     }
     tab.codeblock_ranges.borrow_mut().clear();
     tab.rule_offsets.borrow_mut().clear();
+    tab.link_ranges.borrow_mut().clear();
     buf.set_text("");
     let base_dir = tab
         .source_path
@@ -657,6 +723,13 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
                     }
                     ranges.push((start, end));
                 }
+            }
+            RenderOp::Link { url, text, tags } => {
+                let start = buf.end_iter().offset();
+                let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
+                let end = buf.end_iter().offset();
+                tab.link_ranges.borrow_mut().push((start, end, url.clone()));
             }
             RenderOp::Image { url } => {
                 insert_image_or_placeholder(&buf, tab, &base_dir, url);
@@ -1018,6 +1091,14 @@ mod tests {
             "link tag missing: {:?}",
             tag_names_at(&tab, loff)
         );
+        let ranges = tab.link_ranges.borrow();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0].2, "https://example.com");
+        assert_eq!(
+            link_at_offset(&ranges, loff),
+            Some("https://example.com".to_string())
+        );
+        assert_eq!(link_at_offset(&ranges, ranges[0].0 - 1), None);
     }
     #[gtk::test]
     fn empty_and_missing_image() {
