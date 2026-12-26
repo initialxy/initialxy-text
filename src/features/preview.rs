@@ -27,6 +27,11 @@ impl PreviewController {
         self.generation.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    #[cfg(test)]
+    pub fn generation_value(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     /// Find an existing preview for a source without changing focus or tabs.
     pub fn locate(
         &self,
@@ -46,15 +51,10 @@ impl PreviewController {
         })
     }
 
-    /// Build a preview tab and perform the existing initial main-thread render.
-    pub fn create_tab(
-        &self,
-        source_path: PathBuf,
-        text: &str,
-        workspace: &mut Workspace,
-    ) -> TabEntry {
+    /// Build an empty preview tab. The app submits the initial snapshot after
+    /// attaching the tab so worker results cannot arrive before it is visible.
+    pub fn create_tab(&self, source_path: PathBuf, workspace: &mut Workspace) -> TabEntry {
         let preview = PreviewTab::new(source_path);
-        preview_view::render(&preview, text);
         let uid = workspace.allocate_tab_id();
         TabEntry {
             kind: TabKind::Preview(Rc::new(RefCell::new(preview))),
@@ -86,7 +86,7 @@ impl PreviewController {
         worker.submit(Job::Preview {
             gen: Generation::new(self.generation.clone(), generation),
             source_path,
-            text: Arc::from(editor.text()),
+            text: Arc::from(editor.document_text()),
         });
     }
 
@@ -138,11 +138,21 @@ mod tests {
         let leaf = workspace.create_leaf();
         workspace.attach_root(leaf);
         let source = PathBuf::from("/tmp/a.md");
-        let entry = controller.create_tab(source.clone(), "# old", &mut workspace);
+        let entry = controller.create_tab(source.clone(), &mut workspace);
         let uid = entry.uid;
         workspace.add_tab(leaf, uid);
         let mut tabs = BTreeMap::new();
         tabs.insert(uid, entry);
+        let TabKind::Preview(preview) = &tabs.get(&uid).unwrap().kind else {
+            panic!("expected preview tab");
+        };
+        {
+            let preview = preview.borrow();
+            assert!(preview.loading.get());
+            let start = preview.buffer.start_iter();
+            let end = preview.buffer.end_iter();
+            assert_eq!(preview.buffer.text(&start, &end, false), "");
+        }
 
         assert_eq!(
             controller.locate(&tabs, &workspace, &source),
@@ -170,6 +180,7 @@ mod tests {
         let start = preview.buffer.start_iter();
         let end = preview.buffer.end_iter();
         assert_eq!(preview.buffer.text(&start, &end, false), "new");
+        assert!(!preview.loading.get());
 
         let wrong_source = WorkerResult::Preview {
             generation,

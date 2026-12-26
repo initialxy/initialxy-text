@@ -19,7 +19,7 @@ use gtk4 as gtk;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
 // ---------- Tabs & panes ----------
@@ -307,12 +307,20 @@ paned:hover {{ background: @accent_color; }}
             .refresh_leaf(&self.workspace, &self.tabs, leaf_id, activate, close);
     }
 
+    fn refresh_all_leaves(&mut self) {
+        let ids: Vec<LeafId> = self.workspace.leaves.keys().copied().collect();
+        for id in ids {
+            self.refresh_leaf(id);
+        }
+    }
+
     fn activate_tab(&mut self, leaf_id: LeafId, index: usize) {
         if self.workspace.leaf(leaf_id).is_some() {
             self.workspace.set_active(leaf_id, index);
             self.workspace.focused_leaf = Some(leaf_id);
             self.refresh_leaf(leaf_id);
             self.focus_active_view(leaf_id);
+            self.refresh_loading_preview(leaf_id);
         }
     }
 
@@ -396,6 +404,9 @@ paned:hover {{ background: @accent_color; }}
         let ed = editor.clone();
         let ed_for_debounce = editor.clone();
         editor.borrow().buffer.connect_changed(move |_| {
+            // Schedule before the reentrancy guard: ghost insertion and
+            // dismissal deliberately happen while the editor is borrowed.
+            schedule_preview_for(&app, ed_for_debounce.clone());
             let Some(app) = app.upgrade() else { return };
             // Re-entrancy guard: programmatic edits (load_file, ghost
             // insert, find highlight) fire `changed` while the caller may
@@ -416,18 +427,6 @@ paned:hover {{ background: @accent_color; }}
                     a.refresh_leaf_by_id(lid);
                 }
             }
-            // Preview sync: the controller owns debounce and generation state.
-            let app2 = app.clone();
-            let ed2 = ed_for_debounce.clone();
-            let Ok(app_b) = app2.try_borrow() else {
-                return;
-            };
-            let callback_app = app2.clone();
-            app_b.preview.schedule(move || {
-                if let Ok(a) = callback_app.try_borrow() {
-                    a.submit_preview_for(&ed2);
-                }
-            });
         });
         let app2 = self.self_rc();
         let ed2 = editor.clone();
@@ -497,6 +496,16 @@ paned:hover {{ background: @accent_color; }}
             } else {
                 None
             }
+        })
+    }
+
+    fn editor_for_path(&self, path: &Path) -> Option<Rc<RefCell<EditorTab>>> {
+        self.tabs.values().find_map(|tab| {
+            let TabKind::Editor(editor) = &tab.kind else {
+                return None;
+            };
+            let matches = editor.borrow().path.as_deref() == Some(path);
+            matches.then(|| editor.clone())
         })
     }
 
@@ -616,6 +625,7 @@ paned:hover {{ background: @accent_color; }}
                             .pending_after_save_as
                             .take()
                             .unwrap_or(PendingKind::AfterSaveAs);
+                        app.borrow_mut().refresh_all_leaves();
                         if is_config {
                             app.borrow_mut().reload_config();
                         }
@@ -629,6 +639,7 @@ paned:hover {{ background: @accent_color; }}
     fn request_save(&mut self, editor: Rc<RefCell<EditorTab>>, after: PendingKind) {
         if editor.borrow().path.is_some() {
             if self.save_tab(&editor) {
+                self.refresh_all_leaves();
                 self.continue_pending(after);
             }
         } else {
@@ -811,6 +822,7 @@ paned:hover {{ background: @accent_color; }}
             self.workspace.focused_leaf = Some(id);
             self.refresh_leaf(id);
             self.focus_active_view(id);
+            self.refresh_loading_preview(id);
         }
     }
 
@@ -837,6 +849,7 @@ paned:hover {{ background: @accent_color; }}
             self.workspace.focused_leaf = Some(target_id);
             self.refresh_leaf(target_id);
             self.focus_active_view(target_id);
+            self.refresh_loading_preview(target_id);
         } else {
             // A sole tab cannot be moved into a new split.
             if self
@@ -857,6 +870,7 @@ paned:hover {{ background: @accent_color; }}
             self.refresh_leaf(source_id);
             self.refresh_leaf(new_leaf);
             self.focus_active_view(new_leaf);
+            self.refresh_loading_preview(new_leaf);
         }
     }
 
@@ -912,9 +926,7 @@ paned:hover {{ background: @accent_color; }}
             return;
         }
 
-        let entry =
-            self.preview
-                .create_tab(path.clone(), &editor.borrow().text(), &mut self.workspace);
+        let entry = self.preview.create_tab(path.clone(), &mut self.workspace);
         self.tabs.insert(entry.uid, entry.clone());
         if side {
             self.split_with_new_tab(entry, true, false);
@@ -923,6 +935,9 @@ paned:hover {{ background: @accent_color; }}
             self.refresh_leaf(leaf_id);
             self.focus_active_view(leaf_id);
         }
+        // Attach first, then submit the initial snapshot. focus/activation
+        // retries will cover a loading preview if another job supersedes it.
+        self.submit_preview_for(&editor);
     }
 
     /// Submit a parse job for the editor's preview tabs (one job per
@@ -930,6 +945,30 @@ paned:hover {{ background: @accent_color; }}
     /// applied in `apply_worker_result`.
     fn submit_preview_for(&self, editor: &Rc<RefCell<EditorTab>>) {
         self.preview.submit(&editor.borrow(), &self.worker);
+    }
+
+    fn refresh_loading_preview(&self, leaf_id: LeafId) {
+        let Some(tab_id) = self.workspace.active_tab(leaf_id) else {
+            return;
+        };
+        let Some(tab) = self.tabs.get(&tab_id) else {
+            return;
+        };
+        let TabKind::Preview(preview) = &tab.kind else {
+            return;
+        };
+        let source_path = {
+            let preview = preview.borrow();
+            preview.loading.get().then(|| preview.source_path.clone())
+        };
+        let Some(source_path) = source_path else {
+            return;
+        };
+        if let Some(editor) = self.editor_for_path(&source_path) {
+            // Activation can happen while App is mutably borrowed. Use the
+            // existing deferred path rather than re-borrowing App or editor.
+            deliver_preview_for(&self.self_rc(), editor);
+        }
     }
     // ---------- external changes ----------
 
@@ -1008,13 +1047,7 @@ paned:hover {{ background: @accent_color; }}
 
     fn wire_find(&mut self) {
         let refresh_app = self.self_rc();
-        let refresh: Rc<dyn Fn()> = Rc::new(move || {
-            if let Some(app) = refresh_app.upgrade() {
-                if let Ok(mut app) = app.try_borrow_mut() {
-                    app.refresh_find();
-                }
-            }
-        });
+        let refresh: Rc<dyn Fn()> = Rc::new(move || deliver_find_refresh(&refresh_app));
         let action_app = self.self_rc();
         let action: Rc<dyn Fn(FindAction)> = Rc::new(move |action| {
             if let Some(app) = action_app.upgrade() {
@@ -1357,12 +1390,13 @@ paned:hover {{ background: @accent_color; }}
         }
     }
 
-    fn save_all(&self) {
+    fn save_all(&mut self) {
         self.each_editor(|e| {
             if e.borrow().dirty && e.borrow().path.is_some() {
                 self.save_tab(&e);
             }
         });
+        self.refresh_all_leaves();
     }
 
     fn open_config(&mut self) {
@@ -1522,7 +1556,8 @@ paned:hover {{ background: @accent_color; }}
             }
             return false; // chord expired / unrecognized: fall through
         }
-        if ctrl && matches!(unicode, Some('k' | 'K')) {
+        // Ctrl+Shift+K is Delete Line, not the start of a chord.
+        if ctrl && !shift && matches!(unicode, Some('k' | 'K')) {
             self.pending_k = true;
             self.pending_k_gen += 1;
             let gen = self.pending_k_gen;
@@ -1542,20 +1577,48 @@ paned:hover {{ background: @accent_color; }}
 
         // Ghost suggestion: Tab accepts, Esc dismisses, anything else dismisses + normal.
         if let Some(ed) = self.focused_editor() {
-            let mut ed = ed.borrow_mut();
-            match self.autofill.handle_key(keyval, ctrl, alt, &mut ed) {
+            let had_ghost = ed.borrow().ghost.is_some();
+            let key = {
+                let mut editor = ed.borrow_mut();
+                self.autofill.handle_key(keyval, ctrl, alt, &mut editor)
+            };
+            // Accepting removes only the tag, so no buffer `changed`
+            // signal is emitted. Refresh the linked preview explicitly.
+            if had_ghost && keyval == gtk::gdk::Key::Tab && matches!(key, GhostKey::Handled) {
+                schedule_preview_for(&self.self_rc(), ed.clone());
+            }
+            match key {
                 GhostKey::Handled => return true,
                 GhostKey::FallThrough | GhostKey::NotHandled => {}
             }
         }
 
-        // Palette / find bar open: Esc closes (handled in their controllers too).
+        // Palette navigation and activation stay in the host dispatcher so
+        // they cannot leak into the editor after the palette closes.
         if self.palette.is_visible() {
-            if keyval == gtk::gdk::Key::Escape {
+            if ctrl && shift && matches!(unicode, Some('p' | 'P')) {
                 self.close_palette();
                 return true;
             }
-            return false;
+            match keyval {
+                gtk::gdk::Key::Down => {
+                    self.palette_move(1);
+                    return true;
+                }
+                gtk::gdk::Key::Up => {
+                    self.palette_move(-1);
+                    return true;
+                }
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
+                    self.activate_palette_item();
+                    return true;
+                }
+                gtk::gdk::Key::Escape => {
+                    self.close_palette();
+                    return true;
+                }
+                _ => return false,
+            }
         }
 
         if !ctrl && keyval == gtk::gdk::Key::F11 {
@@ -1774,6 +1837,53 @@ fn is_config_path(path: Option<&std::path::Path>) -> bool {
     path == Some(config::config_path().as_path())
 }
 
+/// Schedule a debounced preview refresh, retrying if the App is still
+/// borrowed by a signal handler.
+fn schedule_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
+    let Some(rc) = app.upgrade() else {
+        return;
+    };
+    if let Ok(app_b) = rc.try_borrow() {
+        let callback_app = app.clone();
+        app_b.preview.schedule(move || {
+            deliver_preview_for(&callback_app, editor);
+        });
+        return;
+    }
+    let app = app.clone();
+    glib::idle_add_local_once(move || schedule_preview_for(&app, editor));
+}
+
+fn deliver_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
+    let Some(rc) = app.upgrade() else {
+        return;
+    };
+    if let Ok(app_b) = rc.try_borrow() {
+        if let Ok(ed) = editor.try_borrow() {
+            app_b.preview.submit(&ed, &app_b.worker);
+            return;
+        }
+    }
+    // A ghost edit or another programmatic change may still hold a
+    // borrow. Retry on the main context instead of dropping the refresh.
+    let app = app.clone();
+    glib::idle_add_local_once(move || deliver_preview_for(&app, editor));
+}
+
+/// Refresh find from a signal without dropping the request when the signal
+/// is emitted while the App key handler still holds its mutable borrow.
+fn deliver_find_refresh(app: &Weak<RefCell<App>>) {
+    let Some(rc) = app.upgrade() else {
+        return;
+    };
+    if let Ok(mut borrowed) = rc.try_borrow_mut() {
+        borrowed.refresh_find();
+        return;
+    }
+    let app = app.clone();
+    glib::idle_add_local_once(move || deliver_find_refresh(&app));
+}
+
 /// Deliver on the main context, deferring if a signal handler still holds
 /// the App borrow. Dropping a result here would leave stale find/highlight
 /// state after an otherwise successful replacement.
@@ -1803,6 +1913,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
 
     fn test_app() -> Rc<RefCell<App>> {
         App::new(gtk::Window::new())
@@ -1830,6 +1941,17 @@ mod tests {
             .stack
             .visible_child_name()
             .map(|name| name.to_string())
+    }
+
+    fn replace_all_result(app: &App, replacement: &str) -> crate::worker::WorkerResult {
+        let editor = app.focused_editor().unwrap();
+        let editor = editor.borrow();
+        crate::worker::WorkerResult::ReplaceAll {
+            generation: app.find.replace_generation.load(Ordering::SeqCst),
+            document_revision: editor.document_revision(),
+            tab_uid: app.focused_tab().unwrap().uid,
+            outcome: Ok(replacement.into()),
+        }
     }
 
     fn tmp_file(name: &str, contents: &str) -> PathBuf {
@@ -2131,6 +2253,129 @@ mod tests {
             leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
             0
         );
+    }
+
+    #[gtk::test]
+    fn palette_return_is_consumed_by_dispatcher() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow().window.present();
+        app.borrow_mut().open_palette(PaletteMode::Commands);
+        app.borrow().palette.entry.set_text("File: New Tab");
+        app.borrow_mut().refresh_palette();
+        assert!(app
+            .borrow_mut()
+            .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+        assert!(!app.borrow().palette.is_visible());
+        assert_eq!(tab_counts(&app.borrow()), vec![2]);
+    }
+
+    #[gtk::test]
+    fn ctrl_shift_k_deletes_line_instead_of_starting_chord() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        editor.borrow_mut().set_text("one\ntwo\nthree");
+        editor.borrow_mut().place_cursor(4);
+        let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+        assert!(app.borrow_mut().handle_key(gtk::gdk::Key::k, modifiers));
+        assert_eq!(editor.borrow().text(), "one\nthree");
+        assert!(!app.borrow().pending_k);
+    }
+
+    #[gtk::test]
+    fn replace_all_rejects_result_after_document_edit() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        editor.borrow_mut().set_text("foo foo");
+        let result = replace_all_result(&app.borrow(), "bar bar");
+        {
+            let editor = editor.borrow_mut();
+            let mut end = editor.buffer.end_iter();
+            editor.buffer.insert(&mut end, " user");
+        }
+        app.borrow_mut().apply_worker_result(result);
+        assert_eq!(editor.borrow().text(), "foo foo user");
+    }
+
+    #[gtk::test]
+    fn replace_all_repeated_invocation_rejects_previous_result() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        editor.borrow_mut().set_text("foo");
+        {
+            let app = app.borrow();
+            app.find.entry.set_text("foo");
+            app.find.replace_entry.set_text("bar");
+        }
+        app.borrow_mut().replace_all();
+        let stale_result = replace_all_result(&app.borrow(), "stale");
+        app.borrow_mut().replace_all();
+        app.borrow_mut().apply_worker_result(stale_result);
+        assert_eq!(editor.borrow().text(), "foo");
+    }
+
+    #[gtk::test]
+    fn replace_all_applies_result_for_current_revision() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        editor.borrow_mut().set_text("foo foo");
+        let result = replace_all_result(&app.borrow(), "bar bar");
+        app.borrow_mut().apply_worker_result(result);
+        assert_eq!(editor.borrow().text(), "bar bar");
+        assert!(editor.borrow().dirty);
+    }
+
+    #[gtk::test]
+    fn replace_option_changes_invalidate_pending_replace() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        app.borrow_mut().wire_ui();
+        let before = app.borrow().find.replace_generation.load(Ordering::SeqCst);
+        {
+            let app = app.borrow();
+            app.find.replace_entry.set_text("new");
+        }
+        assert!(app.borrow().find.replace_generation.load(Ordering::SeqCst) > before);
+    }
+
+    #[gtk::test]
+    fn loading_preview_refresh_submits_new_generation() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let path = tmp_file("preview-loading.md", "# Hello\n");
+        let editor = app.borrow().focused_editor().unwrap();
+        {
+            let mut editor = editor.borrow_mut();
+            editor.path = Some(path.clone());
+            editor.set_text("# Hello\n");
+        }
+        app.borrow_mut().open_preview(false);
+        let (leaf, index) = {
+            let app = app.borrow();
+            app.preview
+                .locate(&app.tabs, &app.workspace, &path)
+                .unwrap()
+        };
+        {
+            let app = app.borrow();
+            let tab_id = app.workspace.leaf(leaf).unwrap().tabs[index];
+            let tab = app.tabs.get(&tab_id).unwrap();
+            let TabKind::Preview(preview) = &tab.kind else {
+                panic!("expected preview tab");
+            };
+            preview.borrow().loading.set(true);
+        }
+        let before = app.borrow().preview.generation_value();
+        {
+            let app = app.borrow();
+            app.refresh_loading_preview(leaf);
+        }
+        assert!(app.borrow().preview.generation_value() > before);
+        let _ = std::fs::remove_file(path);
     }
 
     #[gtk::test]

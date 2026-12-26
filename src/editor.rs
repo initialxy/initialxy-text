@@ -5,6 +5,8 @@ pub use crate::text::{byte_range_from_chars, char_range_from_bytes};
 use gtk4 as gtk;
 use sourceview5::prelude::*;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 pub struct Ghost {
@@ -20,6 +22,8 @@ pub struct EditorTab {
     pub scrolled: gtk::ScrolledWindow,
     pub path: Option<PathBuf>,
     pub dirty: bool,
+    /// Monotonically increasing buffer-text revision for stale worker results.
+    revision: Arc<AtomicU64>,
     pub ghost: Option<Ghost>,
     pub last_mtime: Option<SystemTime>,
     pub ghost_tag: gtk::TextTag,
@@ -36,6 +40,11 @@ pub struct EditorTab {
 impl EditorTab {
     pub fn new(cfg: &Config, scheme: Option<&sourceview5::StyleScheme>) -> Self {
         let buffer = sourceview5::Buffer::new(None);
+        let revision = Arc::new(AtomicU64::new(0));
+        let revision_for_changed = revision.clone();
+        buffer.connect_changed(move |_| {
+            revision_for_changed.fetch_add(1, Ordering::SeqCst);
+        });
         // Ghost suggestion: italic only — colors come from the system
         // GTK theme (REQUIREMENTS.md §3).
         let ghost_tag = buffer
@@ -91,6 +100,7 @@ impl EditorTab {
             scrolled,
             path: None,
             dirty: false,
+            revision,
             ghost: None,
             last_mtime: None,
             ghost_tag,
@@ -118,6 +128,29 @@ impl EditorTab {
         let start = self.buffer.start_iter();
         let end = self.buffer.end_iter();
         self.buffer.text(&start, &end, false).to_string()
+    }
+
+    pub fn document_revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    pub fn document_revision_counter(&self) -> Arc<AtomicU64> {
+        self.revision.clone()
+    }
+
+    /// The real document text, excluding an unaccepted ghost suffix.
+    /// Preview snapshots must not render text that only exists as a
+    /// suggestion in the buffer.
+    pub fn document_text(&self) -> String {
+        let text = self.text();
+        let Some(ghost) = self.ghost.as_ref() else {
+            return text;
+        };
+        let (start, end) = byte_range_from_chars(&text, ghost.start, ghost.end);
+        let mut document = String::with_capacity(text.len() - (end - start));
+        document.push_str(&text[..start]);
+        document.push_str(&text[end..]);
+        document
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -584,6 +617,17 @@ mod tests {
         tab.place_cursor(8); // inside "function"
         assert!(!tab.maybe_suggest(3));
     }
+    #[gtk::test]
+    fn document_text_omits_unaccepted_ghost() {
+        let mut tab = tab_with("variable variable var");
+        tab.place_cursor(tab.text().len());
+        assert!(tab.maybe_suggest(3));
+        assert_eq!(tab.text(), "variable variable variable");
+        assert_eq!(tab.document_text(), "variable variable var");
+        tab.accept_ghost();
+        assert_eq!(tab.document_text(), "variable variable variable");
+    }
+
     #[gtk::test]
     fn dismiss_restores_text_and_accept_keeps() {
         let mut tab = tab_with("variable variable var");

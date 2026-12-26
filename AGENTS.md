@@ -14,22 +14,23 @@ it away — do not chunk or prioritize it.
 
 ## Current state
 
-All planned work is implemented: tabs/splits, find & replace,
-auto-fill, Markdown preview, palette, JSON formatting, join/sort
-lines, set-language, line wrap, system GTK theme, pre-commit hook,
-GitHub Actions CI, and worker-thread offloading (find, replace-all,
-auto-fill, preview parsing, and file open run on the single worker
-thread; saves are atomic temp-file + rename). The internal modularization
-refactor is implemented: typed commands, workspace/view separation,
-concrete feature controllers, pure text/parser boundaries, and explicit
-composition/worker routing. 80 tests passing, zero compiler warnings.
-Fix history is in `git log`.
+The editor and internal modularization are implemented: tabs/splits,
+find & replace, auto-fill, Markdown preview, palette, JSON formatting,
+join/sort lines, set-language, line wrap, system GTK theme, pre-commit
+hook, GitHub Actions CI, and worker-thread offloading. Find, replace-all,
+auto-fill, initial/live preview parsing, and file open use the single
+worker thread; saves remain atomic temp-file + rename and synchronous.
+The refactor includes typed commands, workspace/view separation,
+concrete feature controllers, pure text/parser boundaries, explicit
+composition/worker routing, ReplaceAll snapshot validation, and
+asynchronous initial preview rendering. 90 tests passing, zero compiler
+warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 80 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 90 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -61,13 +62,14 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
 - `palette.rs`: reusable list-palette component and item providers.
 - `features/`: concrete Find, Preview, and Autofill controllers; no plugin
-  trait or feature registry.
-- `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration.
+  trait or feature registry. Preview owns initial loading/retry state.
+- `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration and
+  document revisions for stale ReplaceAll rejection.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
 - `files.rs`: bounded directory listing and atomic file I/O boundary.
 - `find.rs`: pure regex/search options and `$n` expansion.
 - `preview.rs`: pure Markdown parsing; `preview_view.rs`: GTK preview
-  rendering, tags, and cached image decode.
+  rendering, initial loading state, tags, and cached image decode.
 - `language.rs`: curated language/comment metadata; `lang_specs.rs` is
   generated from `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
@@ -80,18 +82,23 @@ One worker thread fed by a `Mutex<VecDeque<Job>>` + `Condvar`
 queue (not `mpsc`): submitting a latest-wins job (Find, Autofill,
 Preview) replaces any pending job of the same kind — only the
 latest survives. Discrete actions (ReplaceAll, Load) are never
-coalesced. Jobs take immutable `Arc<str>` snapshots plus owned
+coalesced. ReplaceAll jobs also carry a document-revision generation:
+buffer edits invalidate pending work, and stale results are rejected
+on apply. Jobs take immutable `Arc<str>` snapshots plus owned
 `Send` data (pattern, path); GTK objects are never touched
 off-thread. Results are plain `Send` values sent through a futures channel
 to an application-owned `MainContext::spawn_local` receiver; `WorkerTarget`
-routes by tab/source identity before controller application. Every job carries a generation
-(`Arc<AtomicU64>`); stale jobs are discarded before computing and
-again on apply. No chunking, no priority queues — jobs are short
-and bounded by design; a job that looks long-running gets
-redesigned away. Saves stay synchronous (quit/close flows must
-complete before proceeding) but atomic (temp file + rename);
-preview image decode stays on the main thread but is cached by
-path + mtime.
+routes by tab/source identity before controller application.
+Generation-tracked jobs carry an `Arc<AtomicU64>` generation; stale
+jobs are discarded before computing and again on apply. Load is
+discrete and has no generation. No chunking or priority queues — jobs
+are short and bounded by design; a job that looks long-running gets
+redesigned away. Initial preview parsing uses the same Preview job
+path; new tabs have a loading state and are refreshed on activation or
+focus if a superseding job leaves them pending. Saves stay synchronous
+(quit/close flows must complete before proceeding) but atomic (temp
+file + rename); preview image decode stays on the main thread but is
+cached by path + mtime.
 
 ## Invariants (learned the hard way — do not regress)
 
@@ -141,7 +148,7 @@ path + mtime.
   rather than offloading a long job. Secondary work goes to the
   single worker thread (Mutex queue, coalesced by job kind) as
   immutable `Arc<str>` snapshots; stale results are discarded by
-  generation counter, never applied.
+  generation or document-revision counters, never applied.
 - **Ghost suggestions** insert real text with a tag and move the
   cursor back; `dismiss_ghost` deletes the range. Keep the
   `internal_cursor_move` guard so cursor moves don't re-trigger

@@ -22,7 +22,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 57):
+Tests (headless, 90):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -33,7 +33,7 @@ settings only — ruler, auto-fill threshold, line wrap; no theme
 keys). Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
-
+immediately.
 
 ## Usage
 
@@ -45,6 +45,10 @@ from the command palette: `Ctrl+Shift+P` →
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes
 - `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor text)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
+
+Markdown preview parsing, including the initial render, runs on the worker.
+A newly opened preview has a loading state and refreshes if activation
+finds it still pending.
 
 Syntax highlighting for Python, JavaScript, TypeScript, Java, C,
 C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown, JSON,

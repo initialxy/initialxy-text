@@ -60,6 +60,7 @@ pub enum Job {
     },
     ReplaceAll {
         gen: Generation,
+        document_generation: Generation,
         tab_uid: TabId,
         text: Arc<str>,
         search: Search,
@@ -108,10 +109,14 @@ impl Job {
     /// Discrete jobs (Load) have no generation and are always current.
     fn is_current(&self) -> bool {
         match self {
-            Job::Find { gen, .. }
-            | Job::ReplaceAll { gen, .. }
-            | Job::Autofill { gen, .. }
-            | Job::Preview { gen, .. } => gen.is_current(),
+            Job::Find { gen, .. } | Job::Autofill { gen, .. } | Job::Preview { gen, .. } => {
+                gen.is_current()
+            }
+            Job::ReplaceAll {
+                gen,
+                document_generation,
+                ..
+            } => gen.is_current() && document_generation.is_current(),
             Job::Load { .. } => true,
         }
     }
@@ -135,6 +140,8 @@ pub enum WorkerResult {
     },
     ReplaceAll {
         generation: u64,
+        /// Editor revision captured with the input snapshot.
+        document_revision: u64,
         tab_uid: TabId,
         /// The fully replaced document, or the regex error message.
         outcome: Result<String, String>,
@@ -270,6 +277,7 @@ fn run_job(job: Job) -> WorkerResult {
         },
         Job::ReplaceAll {
             gen,
+            document_generation,
             tab_uid,
             text,
             search,
@@ -277,6 +285,7 @@ fn run_job(job: Job) -> WorkerResult {
             ..
         } => WorkerResult::ReplaceAll {
             generation: gen.value,
+            document_revision: document_generation.value,
             tab_uid,
             outcome: compute_replace_all(&text, &search, &template),
         },
@@ -383,6 +392,17 @@ mod tests {
         }
     }
 
+    fn replace_all_job(replace_counter: &Arc<AtomicU64>, document_counter: &Arc<AtomicU64>) -> Job {
+        Job::ReplaceAll {
+            gen: Generation::new(replace_counter.clone(), 1),
+            document_generation: Generation::new(document_counter.clone(), 1),
+            tab_uid: TabId(7),
+            text: Arc::from("a a"),
+            search: search("a", false),
+            template: "b".into(),
+        }
+    }
+
     #[test]
     fn compute_find_returns_char_offsets() {
         // Non-ASCII: byte offsets would land past the second match.
@@ -416,6 +436,34 @@ mod tests {
             "1a 2b"
         );
         assert!(compute_replace_all("x", &search("(", true), "").is_err());
+    }
+
+    #[test]
+    fn replace_all_document_generation_invalidates_pending_job() {
+        let replace = counter();
+        let document = counter();
+        let job = replace_all_job(&replace, &document);
+        assert!(job.is_current());
+        document.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        assert!(!job.is_current());
+    }
+
+    #[test]
+    fn replace_all_result_preserves_document_revision() {
+        let replace = counter();
+        let document = counter();
+        let result = run_job(replace_all_job(&replace, &document));
+        match result {
+            WorkerResult::ReplaceAll {
+                document_revision,
+                outcome,
+                ..
+            } => {
+                assert_eq!(document_revision, 1);
+                assert_eq!(outcome.unwrap(), "b b");
+            }
+            _ => panic!("expected ReplaceAll result"),
+        }
     }
 
     #[test]

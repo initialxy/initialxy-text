@@ -6,9 +6,10 @@ fast, minimal UI. No release targets beyond "works on this box".
 Status: **implemented and working** — tabs/splits, find & replace,
 auto-fill, Markdown preview, command palette, JSON formatting,
 join/sort lines, set-language, line wrap, system GTK theme, and
-worker-thread offloading (find, replace-all, auto-fill, preview
-parsing, and file open). 57 tests passing; pre-commit hook and
-GitHub Actions CI in place.
+worker-thread offloading (find, replace-all, auto-fill, initial/live
+preview parsing, and file open). ReplaceAll results are guarded against
+stale document snapshots, and initial previews use a loading state.
+90 tests passing; pre-commit hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
 
@@ -19,10 +20,11 @@ Goals:
   completion only. No language servers, no indexing, no navigation.
 - Regex find & replace (default on), VS Code-style `$1` replacement.
 - **Snappy: the GTK main thread must never block user interaction.**
-  Secondary work (search, parsing, file I/O) is offloaded to a
+  Secondary work (search, parsing, file loading) is offloaded to a
   single worker thread on owned snapshots — with a `std::thread`
   worker and a Mutex queue only, no async runtimes or persistent
-  indexes (design detail in `AGENTS.md`).
+  indexes (design detail in `AGENTS.md`). Atomic saves remain synchronous
+  so close/quit continuations can complete.
 - **No long-running jobs, by design.** Every job in this app is
   short and bounded: one directory listing, one document snapshot,
   one selection. There is no recursive directory walking, no
@@ -76,7 +78,7 @@ workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
 pane_view.rs   GtkPaned/GtkStack/tab bars and safe reparenting
 palette.rs     reusable list palette and item providers
 app.rs         host coordination: files, quit, dialogs, high-level actions
-editor.rs      one GtkSourceView buffer/view and ghost integration
+editor.rs      one GtkSourceView buffer/view, ghost integration, and document revisions
 features/      concrete Find, Preview, and Autofill controllers
 text.rs        pure offsets, suggestions, line edits, JSON formatting
 files.rs       bounded directory listing and atomic file I/O
@@ -84,7 +86,7 @@ find.rs        find/replace regex scanning, $n expansion, search options
 language.rs    extension/shebang → GtkSourceView language id
 preview.rs     pure pulldown-cmark events → typed render operations
 preview_view.rs native GtkTextBuffer preview rendering and image cache
-worker.rs      single worker, typed targets, application-owned result channel
+worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 ```
 
@@ -240,8 +242,10 @@ on the main thread.
 - Preview tab is a normal tab: can be kept on top or moved to a
   split pane with the move hotkeys. Preview requires a saved file;
   on an untitled buffer, `Ctrl+Shift+V` asks to Save As first.
-  Source and preview stay in sync: live re-render, debounced
-  300 ms while typing (also on save).
+  Source and preview stay in sync: initial parsing and live re-render
+  run on the worker, with a 300 ms debounce while typing (also on save).
+  A new preview starts empty/loading and is refreshed on activation or
+  focus if a superseding job leaves it pending.
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
   emits events that we translate into a `GtkTextBuffer` with text
   tags. Tags carry weight/size/family only; colors come from the
@@ -342,9 +346,10 @@ advanced. `$1` expansion is our own code either way.
   `$`. Unknown group numbers expand to empty string (VS Code
   behavior).
 - Replace one replaces the current match and advances; Replace all
-  replaces every match in one undo step. Both work in regex and
-  plain modes. Find/replace operates on the focused editor tab
-  only (no multi-file search — non-goal).
+  replaces every match in one undo step. Replace all also rejects stale
+  worker results if the document or replacement options change while
+  the job is pending. Both work in regex and plain modes. Find/replace
+  operates on the focused editor tab only (no multi-file search — non-goal).
 
 ## 10. Decisions
 
@@ -352,6 +357,10 @@ advanced. `$1` expansion is our own code either way.
 - **Regex engine**: `regex` crate (linear time, groups supported;
   no lookaround/backreferences — accepted, §9).
 - **Preview refresh**: live, debounced 300 ms (§7).
+- **Preview initial render**: worker parsing with an explicit loading state;
+  activation/focus retries a preview left pending by a superseding job (§7).
+- **ReplaceAll freshness**: document revisions and replacement-option
+  generations prevent stale results from overwriting newer edits (§9).
 - **Session restore**: none. Fresh start on each launch.
 - **Hotkeys**: VS Code Linux defaults wherever they exist, including
   `Ctrl+K` chords (§8). `Ctrl+Shift+P` toggles the palette.

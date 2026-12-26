@@ -140,18 +140,28 @@ impl FindController {
     }
 
     pub fn wire(&mut self, callbacks: FindCallbacks) {
+        let replace_generation = self.replace_generation.clone();
         let refresh = callbacks.refresh.clone();
-        self.entry.connect_changed(move |_| refresh());
+        self.entry.connect_changed(move |_| {
+            replace_generation.fetch_add(1, Ordering::SeqCst);
+            refresh();
+        });
+        let replace_generation = self.replace_generation.clone();
         let refresh = callbacks.refresh.clone();
-        self.replace_entry.connect_changed(move |_| refresh());
+        self.replace_entry.connect_changed(move |_| {
+            replace_generation.fetch_add(1, Ordering::SeqCst);
+            refresh();
+        });
 
         for button in [
             self.regex_btn.clone(),
             self.case_btn.clone(),
             self.word_btn.clone(),
         ] {
+            let replace_generation = self.replace_generation.clone();
             let refresh = callbacks.refresh.clone();
             button.connect_toggled(move |button| {
+                replace_generation.fetch_add(1, Ordering::SeqCst);
                 if button.is_active() {
                     button.add_css_class("on");
                 } else {
@@ -435,9 +445,14 @@ impl FindController {
         if pattern.is_empty() {
             return;
         }
+        let document_generation = Generation::new(
+            editor.document_revision_counter(),
+            editor.document_revision(),
+        );
         let generation = self.replace_generation.fetch_add(1, Ordering::SeqCst) + 1;
         worker.submit(Job::ReplaceAll {
             gen: Generation::new(self.replace_generation.clone(), generation),
+            document_generation,
             tab_uid: tab_id,
             text: Arc::from(editor.text()),
             search: Search {
@@ -460,13 +475,17 @@ impl FindController {
     ) -> bool {
         let WorkerResult::ReplaceAll {
             generation,
+            document_revision,
             tab_uid,
             outcome,
         } = result
         else {
             return false;
         };
-        if generation != self.replace_generation.load(Ordering::SeqCst) || focused_tab != tab_uid {
+        if generation != self.replace_generation.load(Ordering::SeqCst)
+            || focused_tab != tab_uid
+            || editor.document_revision() != document_revision
+        {
             return false;
         }
         let Ok(new_text) = outcome else {

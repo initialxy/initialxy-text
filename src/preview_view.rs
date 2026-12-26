@@ -1,10 +1,10 @@
 //! Native Markdown preview: pulldown-cmark events -> GtkTextBuffer with tags.
 //! No WebKit. Proportional font, monospace only for code/tables.
 
-use crate::preview::{parse, RenderOp};
+use crate::preview::RenderOp;
 use gtk::prelude::*;
 use gtk4 as gtk;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -16,6 +16,8 @@ pub struct PreviewTab {
     pub scrolled: gtk::ScrolledWindow,
     pub buffer: gtk::TextBuffer,
     pub source_path: PathBuf,
+    /// True until the initial worker parse has been applied.
+    pub loading: Cell<bool>,
     /// Decoded local images by path, keyed with their mtime so an
     /// unchanged image is never re-decoded on re-render.
     pub image_cache: RefCell<ImageCache>,
@@ -52,6 +54,7 @@ impl PreviewTab {
             scrolled,
             buffer,
             source_path,
+            loading: Cell::new(true),
             image_cache: RefCell::new(HashMap::new()),
         }
     }
@@ -147,12 +150,14 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
             }
         }
     }
+    tab.loading.set(false);
 }
 
 /// Render markdown text into the preview buffer (parse + apply).
 /// Kept for tests; the app path parses on the worker and applies here.
+#[cfg(test)]
 pub fn render(tab: &PreviewTab, markdown: &str) {
-    let ops = parse(markdown);
+    let ops = crate::preview::parse(markdown);
     apply(tab, &ops);
 }
 

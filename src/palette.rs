@@ -121,6 +121,9 @@ impl Palette {
         let query = self.query().to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
         let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
+        // A rebuild is caused by a new query or directory, so start at the
+        // first available row rather than retaining a stale selection.
+        self.selected = 0;
         self.items.clear();
 
         match self.mode {
@@ -132,7 +135,7 @@ impl Palette {
                 }
             }
             PaletteMode::QuickOpen => {
-                if self.quick_open_dir.parent().is_some() {
+                if self.quick_open_dir.parent().is_some() && words.is_empty() {
                     self.items.push(PaletteItem {
                         label: "..".into(),
                         hint: String::new(),
