@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 116 tests passing; pre-commit
+and initial previews use a loading state. 121 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -17,8 +17,9 @@ hook and GitHub Actions CI in place.
 Goals:
 - Startup in tens of ms, low idle memory (tens of MB, not hundreds).
 - Plain text editing only. Tabs + split panes. Markdown preview.
-- Syntax highlighting for a fixed, small language set. Word-based
-  completion only. No language servers, no indexing, no navigation.
+- Syntax highlighting for a fixed, curated language set (about 80
+  bundled specs, including shared dependencies). Word-based completion
+  only. No language servers, no indexing, no navigation.
 - Regex find & replace (default on), VS Code-style `$1` replacement.
 - **Snappy: the GTK main thread must never block user interaction.**
   Secondary work (search, parsing, file loading) is offloaded to a
@@ -55,7 +56,7 @@ Non-goals (explicitly out of scope):
 |---|---|---|
 | Language | **Rust** (stable, 1.100) | Single fast binary, no runtime, good `regex` ecosystem. |
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |
-| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and extracted at startup (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
+| Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and synchronized to the disk cache at startup; languages load on first use (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
 | Markdown preview | **`pulldown-cmark`** → native **`GtkTextView`** + **`GtkGrid`** | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into text-buffer tags and native table grids. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §4. |
@@ -72,7 +73,7 @@ language specs cover the set; no incremental parsing needed).
 Architecture (single crate; host coordination is separate from pure logic,
 GTK views, and concrete feature controllers):
 ```
-main.rs        explicit GTK composition; extracts bundled language specs
+main.rs        explicit GTK composition; synchronizes bundled language specs
 config.rs      TOML load, editor settings only
 commands.rs    typed actions, metadata, hotkey/palette dispatch
 workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
@@ -89,6 +90,7 @@ preview.rs     pure pulldown-cmark events → typed render operations
 preview_view.rs native GtkTextBuffer preview rendering, table grids, and image cache
 worker.rs      single worker, typed targets, generation/revision checks, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
+lang_keywords.rs generated: pure keyword sets for Markdown code blocks
 ```
 
 For module ownership, data/control flow, worker routing, and concurrency
@@ -106,11 +108,12 @@ user's GTK theme. There is no app-level theming.
   generated GtkSourceView style schemes. When a color is unavoidable,
   use a GTK theme variable (`@borders`, `@accent_color`,
   `@warning_color`, `@popover_bg_color`, …), never a literal.
-- **No light/dark handling.** The app does not track, toggle, or
-  react to dark mode. GTK follows the system theme automatically;
-  changing the system theme changes the app. Syntax highlighting
-  uses GtkSourceView's built-in `Adwaita` / `Adwaita-dark` scheme
-  by dark preference.
+- **No app-level light/dark toggle.** The app has no separate theme
+  switch or dark-mode setting. GTK follows the system theme
+  automatically; changing the system theme changes the app. Syntax
+  highlighting uses GtkSourceView's built-in `Adwaita` /
+  `Adwaita-dark` scheme according to GTK's current color-scheme
+  preference when editor settings are applied.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
   with their system appearance. Custom CSS sets layout, spacing,
@@ -197,25 +200,35 @@ applies immediately to all open editors.
 
 ## 6. Syntax highlighting & auto-fill
 
-Languages (11 programming languages + extras; TypeScript highlights
-as JavaScript — GtkSourceView 5 dropped the cross-language
-define-regex refs `typescript.lang` needs):
-
-Python, JavaScript, TypeScript (→ `js`), Java, C, C++, C#, Go,
-Rust, Bash, Kotlin, plus HTML, SQL, XML, Markdown, JSON (JSONL
-highlights as JSON), YAML, and TOML.
+The editor exposes a curated set of 67 primary languages, plus
+TypeScript as an alias of JavaScript (68 user-facing entries). The
+authoritative list and extension aliases are in `LANGS` in
+`src/language.rs`. It covers common programming, web, systems,
+scientific, and configuration languages, including Python, JavaScript,
+TypeScript, Java, C, C++, C#, Go, Rust, Shell, SQL, HTML, CSS, JSON,
+YAML, TOML, Ruby, PHP, Swift, Kotlin, Lua, R, and many others.
 
 **Language definitions are bundled**: Arch's `gtksourceview5`
-package ships no `.lang` files at all, so the 169 upstream specs
-(LGPL) live in `data/language-specs/`, are embedded via
-`src/lang_specs.rs`, and are extracted to the cache dir at startup
-before the `LanguageManager` search path is set. The vendored
-files were patched for GtkSourceView 5: chained `map-to` values
-resolved to direct `def:*` ids, exotic character classes
-simplified for its regex engine, short `\x{..}` escapes
-normalized. Detection by file extension, shebang fallback, else
-plain text. A palette command ("File: Set Language…") overrides
-detection for the focused tab (not persisted).
+package ships no `.lang` files at all, so 80 upstream specs (LGPL)
+live in `data/language-specs/`, are embedded via `src/lang_specs.rs`,
+and are synchronized to the disk cache at startup before the
+`LanguageManager` search path is set; each language is parsed on first
+lookup. The 80 files include hidden or
+otherwise dependency-only specs needed by the supported languages;
+they are not separate user-facing languages. The vendored files were
+patched for GtkSourceView 5: chained `map-to` values resolved to
+direct `def:*` ids, exotic character classes simplified for its regex
+engine, short `\x{..}` escapes normalized, and incompatible PHP
+identifier ranges simplified. Detection by file extension, special
+filename, shebang fallback, else plain text. A palette command
+("File: Set Language…") overrides detection for the focused tab (not
+persisted).
+
+Markdown fenced code blocks use the same language registry and aliases.
+`build.rs` generates `src/lang_keywords.rs` from keyword/reserved-word
+contexts in the retained specs (including shared keyword dependencies),
+so the pure worker-thread preview scanner can highlight the supported
+languages without touching GTK objects off the main thread.
 
 Auto-fill — word-based only, no language knowledge, VS Code-style
 inline ghost suggestion. The word-frequency scan runs on the
@@ -363,7 +376,9 @@ advanced. `$1` expansion is our own code either way.
 
 ## 10. Decisions
 
-- **Languages**: PHP dropped; Bash and Kotlin added (§6).
+- **Languages**: curated 80-spec bundle (67 visible specs plus
+  shared dependencies); PHP retained with a GtkSourceView-compatible
+  regex, and TypeScript aliases JavaScript (§6).
 - **Regex engine**: `regex` crate (linear time, groups supported;
   no lookaround/backreferences — accepted, §9).
 - **Preview refresh**: live, debounced 300 ms (§7).

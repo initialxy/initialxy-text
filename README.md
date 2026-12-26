@@ -23,7 +23,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 90):
+Tests (headless, 121):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -51,11 +51,14 @@ Markdown preview parsing, including the initial render, runs on the worker.
 A newly opened preview has a loading state and refreshes if activation
 finds it still pending.
 
-Syntax highlighting for Python, JavaScript, TypeScript, Java, C,
-C++, C#, Go, Rust, Bash, Kotlin, HTML, SQL, XML, Markdown, JSON,
-JSONL, YAML, and TOML. Language specs are bundled in
-`data/language-specs/` (Arch's `gtksourceview5` ships none) and
-extracted at startup; TypeScript files highlight as JavaScript.
+Syntax highlighting for a curated set of common programming, web,
+systems, scientific, and configuration languages. The editor and
+Markdown fenced-code preview share the language registry in
+`src/language.rs`; TypeScript files highlight as JavaScript. The
+80-file bundle (67 visible specs plus shared dependencies) is
+in `data/language-specs/` (Arch's `gtksourceview5` ships none). At
+startup the specs are synchronized to the disk cache; GtkSourceView
+loads each language on first use.
 Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
 accepts, `Esc` dismisses. Long lines wrap by default (configurable,
 `Alt+Z` toggle); the command palette also offers set-language,

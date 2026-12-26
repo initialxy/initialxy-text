@@ -41,11 +41,16 @@ window through an `Rc<RefCell<Option<Rc<RefCell<App>>>>>`; activation and
 GTK file-open callbacks reuse that window instead of creating process-global
 application state.
 
-The module also defines `install_language_specs()`. It extracts the bundled
-`.lang` files from `data/language-specs/` into the cache directory and sets
-the `LanguageManager` search path before language lookup. `App::new` also
-ensures installation, so tests that construct an `App` directly get the same
-setup.
+The module also defines `install_language_specs()`. It synchronizes the 80
+bundled `.lang` files from `data/language-specs/` into the cache directory
+and sets the `LanguageManager` search path before language lookup. Startup
+does not eagerly parse them: `LanguageManager` loads each language on first
+lookup and reuses it. The bundle has 67 visible specs and 13 hidden
+shared dependencies. `App::new` also ensures installation, so tests that
+construct an `App` directly get the same setup.
+
+`build.rs` also generates pure keyword sets for Markdown fenced-code
+highlighting from the same retained specs and their keyword dependencies.
 
 ### `src/app.rs`
 
@@ -94,11 +99,11 @@ testable without making `App` the owner of every widget operation.
 | `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
-| `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values; no GTK types. |
+| `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, tags, links, native table grids, image placeholders, and image caching. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
-| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, and comment prefixes. |
-| `src/lang_specs.rs`, `build.rs` | Generated embedded language-spec table from the bundled files. |
+| `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, and shared Markdown fence aliases. |
+| `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings only; no theme state. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
@@ -314,8 +319,9 @@ Pure modules have ordinary Rust unit tests. Anything touching GTK or
 GtkSourceView uses `#[gtk::test]` and runs on the GTK main thread. The
 current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
-worker coalescing/targeting/staleness, ReplaceAll revisions, and preview
-loading/retry behavior.
+worker coalescing/targeting/staleness, ReplaceAll revisions, preview
+loading/retry behavior, language-spec loading, and editor/Markdown language
+coverage.
 
 Use the repository checks before changing architecture:
 

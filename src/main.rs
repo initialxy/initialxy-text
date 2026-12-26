@@ -5,6 +5,7 @@ mod editor;
 mod features;
 mod files;
 mod find;
+mod lang_keywords;
 mod lang_specs;
 mod language;
 mod palette;
@@ -46,6 +47,19 @@ fn install_language_specs_once() {
             .unwrap_or(true);
         if needs_write {
             let _ = std::fs::write(&path, contents);
+        }
+    }
+    // Upgrades may have extracted specs from an older, larger bundle.
+    // Remove only stale files in this one directory; never walk recursively.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let file_name = file_name.to_string_lossy();
+            if file_name.ends_with(".lang")
+                && !lang_specs::SPECS.iter().any(|(name, _)| *name == file_name)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
     let dir_str = dir.to_string_lossy().into_owned();
@@ -110,32 +124,48 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn generated_specs_are_unique_and_complete() {
         // build.rs generates SPECS from data/language-specs/: no
         // duplicates, and every bundled file is present.
         let mut names: Vec<&str> = lang_specs::SPECS.iter().map(|(n, _)| *n).collect();
-        assert_eq!(names.len(), 169, "one entry per bundled .lang file");
+        assert_eq!(names.len(), 80, "one entry per bundled .lang file");
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 169, "spec names must be unique");
+        assert_eq!(names.len(), 80, "spec names must be unique");
         assert!(lang_specs::SPECS
             .iter()
             .all(|(_, contents)| !contents.is_empty()));
     }
+
     #[gtk::test]
     fn language_specs_load() {
         super::install_language_specs();
-        let m = sourceview5::LanguageManager::default();
-        // Lazy loading: first lookup of each id must resolve,
-        // including cross-referenced ones (python3, markdown).
-        for id in [
-            "markdown", "rust", "python3", "js", "sh", "html", "cpp", "c", "java", "go", "kotlin",
-            "sql", "xml", "c-sharp", "json", "yaml", "toml",
-        ] {
+        let cache = dirs::cache_dir()
+            .unwrap()
+            .join("initialxy-text/language-specs");
+        let cache = cache.to_string_lossy().into_owned();
+        for (name, contents) in lang_specs::SPECS {
+            // Hidden files are shared dependencies, not languages offered
+            // by the editor. Every user-facing spec must have real styles;
+            // a failed load can still return a Language object.
+            if contents.contains("hidden=\"true\"") {
+                continue;
+            }
+            let id = contents
+                .split("<language id=\"")
+                .nth(1)
+                .and_then(|rest| rest.split('\"').next())
+                .expect("language id");
+            let manager = sourceview5::LanguageManager::new();
+            manager.set_search_path(&[&cache]);
+            let language = manager
+                .language(id)
+                .unwrap_or_else(|| panic!("{name} ({id}) must resolve"));
             assert!(
-                m.language(id).is_some(),
-                "language {id} must resolve lazily"
+                !language.style_ids().is_empty(),
+                "{name} ({id}) loaded without styles"
             );
         }
     }

@@ -110,8 +110,14 @@
       <context ref="string"/>
       <context ref="float"/>
       <context ref="decimal"/>
-      <context ref="js-lit:null-value" style-ref="null-value"/>
-      <context ref="js-lit:boolean" style-ref="boolean"/>
+      <!-- Keep JSON independent of the split JavaScript specs. Their
+           circular cross-references are not supported by GtkSourceView 5. -->
+      <context style-ref="null-value">
+        <match>\bnull\b</match>
+      </context>
+      <context style-ref="boolean">
+        <match>\b(?:true|false)\b</match>
+      </context>
       <context ref="catchall"/>
     </include></context>
 

@@ -58,7 +58,8 @@
 
   <definitions>
 
-    <define-regex id="identifier">[a-zA-Z_\x80-\x{10ffff}][a-zA-Z0-9_\x80-\x{10ffff}]*</define-regex>
+    <!-- GtkSourceView 5's regex engine rejects the upstream Unicode range. -->
+    <define-regex id="identifier">[a-zA-Z_][a-zA-Z0-9_]*</define-regex>
 
     <context id="bash-line-comment" style-ref="comment" end-at-line-end="true" extend-parent="false" class="comment" class-disabled="no-spell-check">
       <start>#</start>

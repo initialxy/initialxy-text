@@ -23,14 +23,14 @@ worker thread; saves remain atomic temp-file + rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
-asynchronous initial preview rendering. 90 tests passing, zero compiler
+asynchronous initial preview rendering. 121 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 90 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 121 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -47,8 +47,9 @@ grimshot save output                # screenshot; crop by swaymsg rect
 Kill with `pkill -x initialxy-text` (never `pkill -f` — it matches
 its own shell). The app id is `org.initialxy.Text`; config is
 `~/.config/initialxy-text/initialxy-text.toml` (editor settings
-only); bundled language
-specs are extracted to `~/.cache/initialxy-text/language-specs/`.
+only); bundled language specs are synchronized to
+`~/.cache/initialxy-text/language-specs/`; GtkSourceView loads each
+language on first use.
 
 ## Architecture
 
@@ -70,8 +71,9 @@ and high-level actions through `App` behind `Rc<RefCell<App>>`.
 - `find.rs`: pure regex/search options and `$n` expansion.
 - `preview.rs`: pure Markdown parsing; `preview_view.rs`: GTK preview
   rendering, initial loading state, tags, and cached image decode.
-- `language.rs`: curated language/comment metadata; `lang_specs.rs` is
-  generated from `data/language-specs/`.
+- `language.rs`: curated language/comment metadata and Markdown aliases;
+  `lang_specs.rs` and `lang_keywords.rs` are generated from
+  `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
 - `config.rs`: TOML editor settings only (no themes — the app follows the
   system GTK theme per `docs/REQUIREMENTS.md` §3).
@@ -126,13 +128,16 @@ cached by path + mtime.
   `PaneView::rebuild` detaches only leaves in the new tree; stale leaves
   are released with the old root pane.
 - **Language specs are bundled.** Arch's `gtksourceview5` ships no
-  `.lang` files. `install_language_specs()` extracts
+  `.lang` files. The 80-file bundle contains 67 visible specs and
+  13 shared dependencies. `install_language_specs()` synchronizes
   `data/language-specs/` to the cache dir and sets the
-  `LanguageManager` search path before any language lookup.
-  Vendored files were patched for GtkSourceView 5 (chained `map-to`
-  resolved to direct `def:*`; exotic character classes simplified;
-  short `\x{..}` escapes normalized). TypeScript highlights as
-  `js` — GtkSourceView 5 dropped cross-language define-regex refs.
+  `LanguageManager` search path before any language lookup; parsing is
+  lazy on first use. Vendored files were patched for GtkSourceView 5
+  (chained `map-to` resolved to direct `def:*`; exotic character classes
+  simplified; short `\x{..}` escapes normalized; JSON literals are
+  self-contained; PHP identifier ranges simplified). TypeScript
+  highlights as `js` — GtkSourceView 5 dropped cross-language
+  define-regex refs.
 - **No app-level theming.** Colors come from the system GTK theme;
   syntax highlighting uses GtkSourceView's built-in `Adwaita` /
   `Adwaita-dark` scheme by dark preference (`App::system_scheme`).

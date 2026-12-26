@@ -727,6 +727,93 @@ mod tests {
         assert_eq!(bad.text(), "{\"a\":1}\nnope\n");
     }
     #[gtk::test]
+    fn json_syntax_highlighting_loads() {
+        crate::install_language_specs();
+        let scheme = sourceview5::StyleSchemeManager::default().scheme("Adwaita-dark");
+        let mut tab = EditorTab::new(&Config::default(), scheme.as_ref());
+        tab.path = Some(PathBuf::from("highlight.json"));
+        tab.set_text(r#"{"key": "value", "enabled": true, "nothing": null, "count": 42}"#);
+
+        let language = tab.buffer.language().expect("JSON language must load");
+        assert_eq!(language.id(), "json");
+        let styles = language.style_ids();
+        for style in [
+            "json:keyname",
+            "json:string",
+            "json:boolean",
+            "json:null-value",
+            "json:decimal",
+        ] {
+            assert!(
+                styles.iter().any(|id| id.as_str() == style),
+                "missing JSON style {style}: {styles:?}"
+            );
+        }
+
+        // A failed language load still returns a Language object, but has
+        // no styles or context classes. Check the parser as well as the ID.
+        tab.buffer
+            .ensure_highlight(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+        let text = tab.text();
+        for needle in ["\"key\"", "\"value\""] {
+            let iter = tab
+                .buffer
+                .iter_at_offset(text.find(needle).unwrap() as i32 + 1);
+            let classes = tab.buffer.context_classes_at_iter(&iter);
+            assert!(
+                classes.iter().any(|class| class.as_str() == "string"),
+                "JSON strings were not parsed for {needle}: {classes:?}"
+            );
+        }
+    }
+
+    #[gtk::test]
+    fn javascript_and_php_syntax_highlighting_load() {
+        crate::install_language_specs();
+        let scheme = sourceview5::StyleSchemeManager::default().scheme("Adwaita-dark");
+        for (path, id, text, required_styles) in [
+            (
+                "highlight.js",
+                "js",
+                "const message = \"hello\";",
+                &["js:keyword", "js:string", "js:boolean", "js:null-value"][..],
+            ),
+            (
+                "highlight.php",
+                "php",
+                "<?php echo \"hello\";",
+                &["php:keyword", "php:string", "php:boolean", "php:null-value"][..],
+            ),
+        ] {
+            let mut tab = EditorTab::new(&Config::default(), scheme.as_ref());
+            tab.path = Some(PathBuf::from(path));
+            tab.set_text(text);
+            let language = tab
+                .buffer
+                .language()
+                .unwrap_or_else(|| panic!("{id} language must load"));
+            assert_eq!(language.id(), id);
+            let styles = language.style_ids();
+            for style in required_styles {
+                assert!(
+                    styles.iter().any(|candidate| candidate.as_str() == *style),
+                    "missing {id} style {style}: {styles:?}"
+                );
+            }
+            tab.buffer
+                .ensure_highlight(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+            let string_start = text.find("\"hello\"").unwrap() as i32 + 1;
+            let classes = tab
+                .buffer
+                .context_classes_at_iter(&tab.buffer.iter_at_offset(string_start));
+            assert!(
+                classes.iter().any(|class| class.as_str() == "string"),
+                "{id} strings were not parsed: {classes:?}"
+            );
+        }
+    }
+
+    #[gtk::test]
     fn language_override_persists_across_edits() {
         let mut tab = tab_with("fn main() {}");
         tab.set_language(Some("rust"));
