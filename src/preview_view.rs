@@ -53,6 +53,8 @@ pub struct PreviewTab {
     /// hit-testing without changing the read-only text buffer.
     pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
     table_sync_generation: Rc<Cell<u64>>,
+    /// Invalidates deferred scroll restoration when a newer render arrives.
+    render_generation: Rc<Cell<u64>>,
 }
 
 impl PreviewTab {
@@ -101,16 +103,32 @@ impl PreviewTab {
             .build();
         let draw_ranges = codeblock_ranges.clone();
         let draw_rules = rule_offsets.clone();
-        let draw_view = view.clone();
-        backing.set_draw_func(move |_area, cr, width, height| {
-            draw_backing(cr, &draw_view, &draw_ranges, &draw_rules, width, height);
+        let draw_view = view.downgrade();
+        backing.set_draw_func(move |area, cr, width, height| {
+            let Some(view) = draw_view.upgrade() else {
+                return;
+            };
+            draw_backing(
+                cr,
+                &view,
+                area,
+                &draw_ranges.borrow(),
+                &draw_rules.borrow(),
+                width,
+                height,
+            );
         });
         // Redraw when the text moves under the boxes. Layout
         // settling is handled by the idle-deferred redraw in
         // `apply` (the first draw can run before the view has
-        // positioned its lines).
-        let redraw = backing.clone();
-        buffer.connect_changed(move |_| redraw.queue_draw());
+        // positioned its lines). Weak references avoid keeping a
+        // closed preview alive through the buffer/drawing callbacks.
+        let redraw = backing.downgrade();
+        buffer.connect_changed(move |_| {
+            if let Some(backing) = redraw.upgrade() {
+                backing.queue_draw();
+            }
+        });
         // The TextView must remain the direct child of the scrolled
         // window: GtkOverlay does not implement GtkScrollable, so
         // wrapping the view in one would prevent vertical scrolling.
@@ -134,10 +152,18 @@ impl PreviewTab {
         container.add_css_class("preview-container");
         container.add_overlay(&scrolled);
         let adj = scrolled.vadjustment();
-        let redraw = backing.clone();
-        adj.connect_value_changed(move |_| redraw.queue_draw());
-        let redraw = backing.clone();
-        adj.connect_changed(move |_| redraw.queue_draw());
+        let redraw = backing.downgrade();
+        adj.connect_value_changed(move |_| {
+            if let Some(backing) = redraw.upgrade() {
+                backing.queue_draw();
+            }
+        });
+        let redraw = backing.downgrade();
+        adj.connect_changed(move |_| {
+            if let Some(backing) = redraw.upgrade() {
+                backing.queue_draw();
+            }
+        });
         let tab = Self {
             view,
             scrolled,
@@ -156,6 +182,7 @@ impl PreviewTab {
             table_css_provider,
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
+            render_generation: Rc::new(Cell::new(0)),
         };
         tab.install_table_resize_handler();
         tab.install_link_handler();
@@ -300,12 +327,12 @@ fn preview_offset_at_location(
 ) -> Option<i32> {
     let point = gtk::graphene::Point::new(x as f32, y as f32);
     let point = container.compute_point(view, &point)?;
-    let scroll_y = view
-        .vadjustment()
-        .map(|adjustment| adjustment.value())
-        .unwrap_or(0.0);
-    let y = point.y() as f64 - view.top_margin() as f64 + scroll_y;
-    view.iter_at_location(point.x() as i32, y as i32)
+    let (buffer_x, buffer_y) = view.window_to_buffer_coords(
+        gtk::TextWindowType::Widget,
+        point.x() as i32,
+        point.y() as i32,
+    );
+    view.iter_at_location(buffer_x, buffer_y)
         .map(|iter| iter.offset())
 }
 
@@ -482,16 +509,93 @@ fn panel_background(scheme: &sourceview5::StyleScheme) -> Option<gtk::gdk::RGBA>
     ))
 }
 
-/// Paint the backing layer: the scheme background over the whole
-/// area, plus a rounded panel behind each code block, spanning the
-/// view's text width. The view sits transparently on top, so the
-/// boxes read as containers behind the highlighted code. Called on
-/// every redraw; `line_yrange` already accounts for scrolling.
+/// Geometry shared by code panels, rules, and link hit-testing. All
+/// conversions go through GTK's widget-window coordinates; no parallel
+/// scroll/margin arithmetic is needed.
+struct PreviewDecorationLayout;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CanvasRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl PreviewDecorationLayout {
+    fn text_column(view: &gtk::TextView, backing: &gtk::DrawingArea) -> Option<(f64, f64)> {
+        let view_width = view.width();
+        if view_width <= 0 {
+            return None;
+        }
+        let left = view.left_margin();
+        let right = (view_width - view.right_margin()).max(left);
+        let left = view.compute_point(backing, &gtk::graphene::Point::new(left as f32, 0.0))?;
+        let right = view.compute_point(backing, &gtk::graphene::Point::new(right as f32, 0.0))?;
+        Some((left.x() as f64, right.x() as f64))
+    }
+
+    fn buffer_y_to_backing(
+        view: &gtk::TextView,
+        backing: &gtk::DrawingArea,
+        y: i32,
+    ) -> Option<f64> {
+        let (_, window_y) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, 0, y);
+        let point =
+            view.compute_point(backing, &gtk::graphene::Point::new(0.0, window_y as f32))?;
+        Some(point.y() as f64)
+    }
+
+    fn code_panel(
+        view: &gtk::TextView,
+        backing: &gtk::DrawingArea,
+        start: i32,
+        end: i32,
+        padding: f64,
+    ) -> Option<CanvasRect> {
+        if end <= start {
+            return None;
+        }
+        let (left, right) = Self::text_column(view, backing)?;
+        let buffer = view.buffer();
+        let first = buffer.iter_at_offset(start);
+        let mut last = buffer.iter_at_offset(end - 1);
+        // The range includes the code's trailing line terminator. Use
+        // the preceding character for the last visible line when needed.
+        if last.ends_line() && last.offset() > start {
+            last.backward_char();
+        }
+        let (first_y, _) = view.line_yrange(&first);
+        let (last_y, last_height) = view.line_yrange(&last);
+        let top = Self::buffer_y_to_backing(view, backing, first_y)? - padding;
+        let bottom = Self::buffer_y_to_backing(view, backing, last_y + last_height)? + padding;
+        Some(CanvasRect {
+            x: left,
+            y: top,
+            width: (right - left).max(0.0),
+            height: (bottom - top).max(0.0),
+        })
+    }
+
+    fn rule_center(view: &gtk::TextView, backing: &gtk::DrawingArea, offset: i32) -> Option<f64> {
+        let iter = view.buffer().iter_at_offset(offset);
+        let (y, height) = view.line_yrange(&iter);
+        Self::buffer_y_to_backing(view, backing, y + height / 2)
+    }
+}
+
+const CODE_PANEL_VERTICAL_PADDING: f64 = 10.0;
+const CODE_PANEL_RADIUS: f64 = 6.0;
+
+/// Paint the scheme background, continuous rounded code panels, and
+/// horizontal rules on the stationary backing layer. GTK performs all
+/// buffer-to-widget and widget-to-backing coordinate conversions.
 fn draw_backing(
     cr: &cairo::Context,
     view: &gtk::TextView,
-    ranges: &Rc<RefCell<Vec<(i32, i32)>>>,
-    rules: &Rc<RefCell<Vec<i32>>>,
+    backing: &gtk::DrawingArea,
+    ranges: &[(i32, i32)],
+    rules: &[i32],
     width: i32,
     height: i32,
 ) {
@@ -507,53 +611,40 @@ fn draw_backing(
     let Some(panel) = panel_background(&scheme) else {
         return;
     };
-    // TextView iter/line coordinates are document coordinates, not
-    // visible-widget coordinates. The backing is a stationary layer
-    // behind the scrolled window, so remove the scroll offset when
-    // translating them into backing coordinates.
-    let scroll_y = view
-        .vadjustment()
-        .map(|adjustment| adjustment.value())
-        .unwrap_or(0.0);
-    let left = view.left_margin() as f64;
-    let right = width as f64 - view.right_margin() as f64;
     cr.set_source_rgba(
         panel.red() as f64,
         panel.green() as f64,
         panel.blue() as f64,
         1.0,
     );
-    for &(start, end) in ranges.borrow().iter() {
-        if end <= start {
+    for &(start, end) in ranges {
+        let Some(rect) = PreviewDecorationLayout::code_panel(
+            view,
+            backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        ) else {
+            continue;
+        };
+        if rect.height <= 0.0
+            || rect.width <= 0.0
+            || rect.y + rect.height < 0.0
+            || rect.y > height as f64
+        {
             continue;
         }
-        let buffer = view.buffer();
-        let start_iter = buffer.iter_at_offset(start);
-        // `end` usually points just past the block's trailing
-        // newline; the last code line is the character before it.
-        let last_iter = buffer.iter_at_offset(end - 1);
-        // `iter_location` reports text-area coordinates (excluding
-        // the view's margins); the backing paints in widget
-        // coordinates, so shift y by the top margin and remove the
-        // current scroll offset.
-        let first = view.iter_location(&start_iter);
-        let last = view.iter_location(&last_iter);
-        // 10px beyond the char boxes: the char boxes hug the
-        // glyphs, so this lands ~12px above the first glyph and
-        // below the last, matching the 12px horizontal inset.
-        let top = first.y() as f64 + view.top_margin() as f64 - scroll_y - 10.0;
-        let bottom =
-            last.y() as f64 + last.height() as f64 + view.top_margin() as f64 - scroll_y + 10.0;
-        if bottom < 0.0 || top > height as f64 {
-            continue; // scrolled out of view
-        }
-        rounded_rect(cr, left, top, right - left, bottom - top, 6.0);
+        rounded_rect(
+            cr,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            CODE_PANEL_RADIUS,
+        );
         let _ = cr.fill();
     }
-    // Horizontal rules: a line across the text width, centered in
-    // the empty line each rule owns. The scheme's comment color
-    // reads clearly on the dark background where the theme's
-    // separator color does not.
+
     let rule_color = scheme_color(&scheme, "def:comment", "foreground")
         .or_else(|| scheme_color(&scheme, "text", "foreground"));
     if let Some(color) = rule_color {
@@ -568,35 +659,12 @@ fn draw_backing(
             color.blue() as f64,
             alpha,
         );
-        let buffer = view.buffer();
-        for &offset in rules.borrow().iter() {
-            // Center the rule midway between the neighboring text
-            // lines: the rule's own empty line is short, so
-            // centering in it leaves the rule hugging one side.
-            // Walk past any newlines to the nearest glyph on each
-            // side (the preceding block may end with `\n\n`).
-            let nearest_glyph = |start: i32, step: i32| -> Option<i32> {
-                let mut i = start;
-                while (0..buffer.char_count()).contains(&i) {
-                    if !buffer.iter_at_offset(i).ends_line() {
-                        return Some(i);
-                    }
-                    i += step;
-                }
-                None
-            };
-            let prev = nearest_glyph(offset - 1, -1)
-                .map(|i| view.iter_location(&buffer.iter_at_offset(i)));
-            let next =
-                nearest_glyph(offset + 1, 1).map(|i| view.iter_location(&buffer.iter_at_offset(i)));
-            let cy = match (prev, next) {
-                (Some(p), Some(n)) => {
-                    (p.y() + p.height() + n.y()) as f64 / 2.0 + view.top_margin() as f64 - scroll_y
-                }
-                _ => {
-                    let (y, line_height) = view.line_yrange(&buffer.iter_at_offset(offset));
-                    y as f64 + view.top_margin() as f64 + line_height as f64 / 2.0 - scroll_y
-                }
+        let Some((left, right)) = PreviewDecorationLayout::text_column(view, backing) else {
+            return;
+        };
+        for &offset in rules {
+            let Some(cy) = PreviewDecorationLayout::rule_center(view, backing, offset) else {
+                continue;
             };
             cr.move_to(left, cy);
             cr.line_to(right, cy);
@@ -790,8 +858,49 @@ fn make_tags(
     m
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ScrollSnapshot {
+    value: f64,
+    anchor: Option<(i32, i32)>,
+}
+
+fn capture_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow) -> ScrollSnapshot {
+    let visible = view.visible_rect();
+    let anchor = view
+        .iter_at_location(view.left_margin(), visible.y().max(0))
+        .map(|iter| {
+            let (line_y, _) = view.line_yrange(&iter);
+            (iter.offset(), visible.y() - line_y)
+        });
+    ScrollSnapshot {
+        value: scrolled.vadjustment().value(),
+        anchor,
+    }
+}
+
+fn restore_scroll(view: &gtk::TextView, scrolled: &gtk::ScrolledWindow, snapshot: ScrollSnapshot) {
+    let adjustment = scrolled.vadjustment();
+    let lower = adjustment.lower();
+    let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
+    let mut value = snapshot.value;
+    if let Some((offset, delta)) = snapshot.anchor {
+        let char_count = view.buffer().char_count();
+        if char_count > 0 {
+            let iter = view.buffer().iter_at_offset(offset.min(char_count - 1));
+            let (line_y, _) = view.line_yrange(&iter);
+            let target_visible_y = line_y + delta;
+            value = adjustment.value() + (target_visible_y - view.visible_rect().y()) as f64;
+        }
+    }
+    adjustment.set_value(value.clamp(lower, upper));
+}
+
 /// Apply parsed ops to the preview buffer (main thread only).
 pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
+    let had_content = tab.buffer.char_count() > 0;
+    let scroll = capture_scroll(&tab.view, &tab.scrolled);
+    let generation = tab.render_generation.get().wrapping_add(1);
+    tab.render_generation.set(generation);
     let buf = tab.buffer.clone();
     let old_grids = std::mem::take(&mut *tab.table_grids.borrow_mut());
     for grid in old_grids {
@@ -840,10 +949,31 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     }
     tab.backing.queue_draw();
     tab.scrolled.queue_resize();
-    // Layout may not be final yet at first paint; redraw once the
-    // main loop has laid the view out.
-    let backing = tab.backing.clone();
-    glib::idle_add_local_once(move || backing.queue_draw());
+    if had_content {
+        // Restore after GTK has had a chance to lay out the replacement
+        // buffer. A newer render invalidates this callback. Initial
+        // loads do not need restoration and must not overwrite a scroll
+        // position established while the window is being laid out.
+        let view = tab.view.downgrade();
+        let scrolled = tab.scrolled.downgrade();
+        let backing = tab.backing.downgrade();
+        let render_generation = tab.render_generation.clone();
+        glib::idle_add_local_once(move || {
+            if render_generation.get() != generation {
+                return;
+            }
+            let (Some(view), Some(scrolled)) = (view.upgrade(), scrolled.upgrade()) else {
+                return;
+            };
+            restore_scroll(&view, &scrolled, scroll);
+            if let Some(backing) = backing.upgrade() {
+                backing.queue_draw();
+            }
+        });
+    } else {
+        let backing = tab.backing.clone();
+        glib::idle_add_local_once(move || backing.queue_draw());
+    }
     tab.loading.set(false);
 }
 
@@ -1210,6 +1340,19 @@ mod tests {
         let e = tab.buffer.end_iter();
         tab.buffer.text(&s, &e, false).to_string()
     }
+    fn preview_point_for_offset(tab: &PreviewTab, offset: i32) -> gtk::graphene::Point {
+        let iter = tab.buffer.iter_at_offset(offset);
+        let location = tab.view.iter_location(&iter);
+        let (x, y) = tab.view.buffer_to_window_coords(
+            gtk::TextWindowType::Widget,
+            location.x() + location.width() / 2,
+            location.y() + location.height() / 2,
+        );
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        tab.view
+            .compute_point(&tab.container, &point)
+            .expect("preview point in container")
+    }
     fn tag_names_at(tab: &PreviewTab, offset: i32) -> Vec<String> {
         tab.buffer
             .iter_at_offset(offset)
@@ -1451,19 +1594,7 @@ mod tests {
         let gesture = gesture.expect("link click controller");
         assert_eq!(gesture.propagation_phase(), gtk::PropagationPhase::Capture);
 
-        // iter_location already includes the left margin in its X
-        // coordinate; widget Y also needs the top margin. Convert that
-        // point to container coordinates just as the gesture does.
-        let iter = tab.buffer.iter_at_offset(2);
-        let location = tab.view.iter_location(&iter);
-        let point = gtk::graphene::Point::new(
-            (location.x() + location.width() / 2) as f32,
-            (location.y() + location.height() / 2) as f32 + tab.view.top_margin() as f32,
-        );
-        let point = tab
-            .view
-            .compute_point(&tab.container, &point)
-            .expect("link point in preview container");
+        let point = preview_point_for_offset(&tab, 2);
         let offset = preview_offset_at_location(
             &tab.view,
             &tab.container,
@@ -1474,6 +1605,175 @@ mod tests {
         assert_eq!(
             link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
             Some("https://example.com".to_string())
+        );
+    }
+
+    #[gtk::test]
+    fn decoration_geometry_tracks_scroll() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let markdown = format!(
+            "```rust\nlet x = 1;\nlet y = 2;\n```\n\n---\n\n{}",
+            (0..120)
+                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+                .collect::<String>()
+        );
+        render(&tab, &markdown);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..30 {
+                context.iteration(false);
+            }
+        };
+        drain();
+
+        let adjustment = tab.scrolled.vadjustment();
+        assert!(adjustment.upper() > adjustment.page_size());
+        adjustment.set_value(0.0);
+        drain();
+        let ranges = tab.codeblock_ranges.borrow().clone();
+        let rules = tab.rule_offsets.borrow().clone();
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(rules.len(), 1);
+        let (start, end) = ranges[0];
+        let before_value = adjustment.value();
+        let before_panel = PreviewDecorationLayout::code_panel(
+            &tab.view,
+            &tab.backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        )
+        .expect("code panel geometry");
+        let before_rule = PreviewDecorationLayout::rule_center(&tab.view, &tab.backing, rules[0])
+            .expect("rule geometry");
+        let first = tab.buffer.iter_at_offset(start);
+        let mut last = tab.buffer.iter_at_offset(end - 1);
+        if last.ends_line() && last.offset() > start {
+            last.backward_char();
+        }
+        let (first_y, _) = tab.view.line_yrange(&first);
+        let (last_y, last_height) = tab.view.line_yrange(&last);
+        let expected_height =
+            (last_y + last_height - first_y) as f64 + 2.0 * CODE_PANEL_VERTICAL_PADDING;
+        assert!(
+            (before_panel.height - expected_height).abs() <= 2.0,
+            "multi-line panel does not cover both display lines: {:?}, expected height {expected_height}",
+            before_panel
+        );
+
+        let target = ((adjustment.upper() - adjustment.page_size()) / 2.0).max(0.0);
+        adjustment.set_value(target);
+        drain();
+        let after_value = adjustment.value();
+        assert!(after_value > before_value);
+        let after_panel = PreviewDecorationLayout::code_panel(
+            &tab.view,
+            &tab.backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        )
+        .expect("scrolled code panel geometry");
+        let after_rule = PreviewDecorationLayout::rule_center(&tab.view, &tab.backing, rules[0])
+            .expect("scrolled rule geometry");
+
+        // Buffer/document coordinates stay fixed; only the backing
+        // widget coordinates change by the scroll delta.
+        assert!(
+            ((before_panel.y + before_value) - (after_panel.y + after_value)).abs() <= 2.0,
+            "panel drifted: before={before_panel:?}, after={after_panel:?}, scroll={before_value}->{after_value}"
+        );
+        assert!(
+            ((before_rule + before_value) - (after_rule + after_value)).abs() <= 2.0,
+            "rule drifted: before={before_rule}, after={after_rule}, scroll={before_value}->{after_value}"
+        );
+    }
+
+    #[gtk::test]
+    fn link_click_hit_testing_after_scrolling() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let markdown = format!(
+            "{}\n[Example](https://example.com)\n",
+            (0..80)
+                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+                .collect::<String>()
+        );
+        render(&tab, &markdown);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..40 {
+                context.iteration(false);
+            }
+        };
+        drain();
+        let link_offset = tab.link_ranges.borrow()[0].0 + 2;
+        let iter = tab.buffer.iter_at_offset(link_offset);
+        let location = tab.view.iter_location(&iter);
+        let adjustment = tab.scrolled.vadjustment();
+        let lower = adjustment.lower();
+        let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
+        adjustment.set_value((location.y() as f64).clamp(lower, upper));
+        drain();
+        assert!(adjustment.value() > 0.0);
+        let point = preview_point_for_offset(&tab, link_offset);
+        let offset = preview_offset_at_location(
+            &tab.view,
+            &tab.container,
+            point.x() as f64,
+            point.y() as f64,
+        );
+        assert_eq!(offset, Some(link_offset));
+        assert_eq!(
+            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
+            Some("https://example.com".to_string())
+        );
+    }
+
+    #[gtk::test]
+    fn refresh_preserves_scroll_position() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let markdown = (0..120)
+            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+            .collect::<String>();
+        render(&tab, &markdown);
+        let window = gtk::Window::new();
+        window.set_default_size(480, 240);
+        window.set_child(Some(&tab.container));
+        window.present();
+        let context = glib::MainContext::default();
+        let drain = || {
+            for _ in 0..40 {
+                context.iteration(false);
+            }
+        };
+        drain();
+        let adjustment = tab.scrolled.vadjustment();
+        assert!(adjustment.upper() > adjustment.page_size());
+        adjustment.set_value((adjustment.upper() - adjustment.page_size()) / 2.0);
+        drain();
+        let before = adjustment.value();
+        let visible_before = tab.view.visible_rect().y();
+        assert!(before > 0.0);
+
+        render(&tab, &markdown);
+        drain();
+        let after = adjustment.value();
+        assert!(
+            (after - before).abs() <= 3.0,
+            "refresh reset scroll: before={before}, after={after}"
+        );
+        assert!(
+            (tab.view.visible_rect().y() - visible_before).abs() <= 3,
+            "refresh moved visible buffer anchor: before={visible_before}, after={}",
+            tab.view.visible_rect().y()
         );
     }
 }
