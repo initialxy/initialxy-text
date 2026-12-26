@@ -6,6 +6,7 @@ use crate::tab::TabId;
 use crate::worker::{Generation, Job, Worker, WorkerResult};
 use gtk::prelude::*;
 use gtk4 as gtk;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -22,8 +23,6 @@ pub struct FindCallbacks {
     pub refresh: Rc<dyn Fn()>,
     pub action: Rc<dyn Fn(FindAction)>,
 }
-
-use std::rc::Rc;
 
 pub struct FindController {
     container: gtk::Box,
@@ -146,10 +145,10 @@ impl FindController {
         let refresh = callbacks.refresh.clone();
         self.replace_entry.connect_changed(move |_| refresh());
 
-        for (button, is_regex) in [
-            (self.regex_btn.clone(), true),
-            (self.case_btn.clone(), false),
-            (self.word_btn.clone(), false),
+        for button in [
+            self.regex_btn.clone(),
+            self.case_btn.clone(),
+            self.word_btn.clone(),
         ] {
             let refresh = callbacks.refresh.clone();
             button.connect_toggled(move |button| {
@@ -158,7 +157,6 @@ impl FindController {
                 } else {
                     button.remove_css_class("on");
                 }
-                let _ = is_regex;
                 refresh();
             });
         }

@@ -1,6 +1,6 @@
 //! Markdown preview worker state and result routing.
 
-use crate::preview::{self, PreviewTab};
+use crate::preview_view::{self, PreviewTab};
 use crate::tab::{TabEntry, TabId, TabKind};
 use crate::worker::{Generation, Job, Worker, WorkerResult};
 use crate::workspace::{LeafId, Workspace};
@@ -54,7 +54,7 @@ impl PreviewController {
         workspace: &mut Workspace,
     ) -> TabEntry {
         let preview = PreviewTab::new(source_path);
-        preview::render(&preview, text);
+        preview_view::render(&preview, text);
         let uid = workspace.allocate_tab_id();
         TabEntry {
             kind: TabKind::Preview(Rc::new(RefCell::new(preview))),
@@ -91,16 +91,23 @@ impl PreviewController {
     }
 
     /// Apply a result only to preview tabs for the matching source path.
-    pub fn apply(&self, result: WorkerResult, tabs: &BTreeMap<TabId, TabEntry>) -> bool {
+    pub fn apply(
+        &self,
+        result: WorkerResult,
+        tabs: &BTreeMap<TabId, TabEntry>,
+        expected_source: &Path,
+    ) -> bool {
         let WorkerResult::Preview {
             generation,
-            source_path,
+            source_path: result_source,
             ops,
         } = result
         else {
             return false;
         };
-        if generation != self.generation.load(Ordering::SeqCst) {
+        if generation != self.generation.load(Ordering::SeqCst)
+            || result_source.as_path() != expected_source
+        {
             return false;
         }
         let mut applied = false;
@@ -108,11 +115,67 @@ impl PreviewController {
             let TabKind::Preview(preview_tab) = &tab.kind else {
                 continue;
             };
-            if preview_tab.borrow().source_path == source_path {
-                preview::apply(&preview_tab.borrow(), &ops);
+            if preview_tab.borrow().source_path.as_path() == expected_source {
+                preview_view::apply(&preview_tab.borrow(), &ops);
                 applied = true;
             }
         }
         applied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview::RenderOp;
+    use gtk4 as gtk;
+    use gtk4::prelude::*;
+
+    #[gtk::test]
+    fn locate_and_apply_are_source_scoped() {
+        let controller = PreviewController::new();
+        let mut workspace = Workspace::new();
+        let leaf = workspace.create_leaf();
+        workspace.attach_root(leaf);
+        let source = PathBuf::from("/tmp/a.md");
+        let entry = controller.create_tab(source.clone(), "# old", &mut workspace);
+        let uid = entry.uid;
+        workspace.add_tab(leaf, uid);
+        let mut tabs = BTreeMap::new();
+        tabs.insert(uid, entry);
+
+        assert_eq!(
+            controller.locate(&tabs, &workspace, &source),
+            Some((leaf, 0))
+        );
+        assert_eq!(
+            controller.locate(&tabs, &workspace, Path::new("/tmp/b.md")),
+            None
+        );
+
+        let generation = controller.invalidate();
+        let result = WorkerResult::Preview {
+            generation,
+            source_path: source.clone(),
+            ops: vec![RenderOp::Text {
+                text: "new".into(),
+                tags: vec!["body".into()],
+            }],
+        };
+        assert!(controller.apply(result, &tabs, &source));
+        let TabKind::Preview(preview) = &tabs.get(&uid).unwrap().kind else {
+            panic!("expected preview tab");
+        };
+        let preview = preview.borrow();
+        let start = preview.buffer.start_iter();
+        let end = preview.buffer.end_iter();
+        assert_eq!(preview.buffer.text(&start, &end, false), "new");
+
+        let wrong_source = WorkerResult::Preview {
+            generation,
+            source_path: PathBuf::from("/tmp/b.md"),
+            ops: Vec::new(),
+        };
+        assert!(!controller.apply(wrong_source, &tabs, &source));
     }
 }

@@ -66,17 +66,25 @@ Qt6/C++ (heavier, Rust/GTK bindings already present); Python+PySide
 (interpreter startup/memory); tree-sitter (GtkSourceView's built-in
 language specs cover the set; no incremental parsing needed).
 
-Architecture (single crate; the pane tree, tab stacks, palette, and
-key handling live in `app.rs` rather than separate modules):
+Architecture (single crate; host coordination is separate from pure logic,
+GTK views, and concrete feature controllers):
 ```
-main.rs        GTK app entry; extracts bundled language specs
+main.rs        explicit GTK composition; extracts bundled language specs
 config.rs      TOML load, editor settings only
-editor.rs      one GtkSourceView buffer/view, language detection, auto-fill (ghost)
-app.rs         pane tree (GtkPaned), tab stacks, palette, quick open,
-               find bar, hotkeys (§8), dialogs
-find.rs        find/replace regex scanning, $n expansion
+commands.rs    typed actions, metadata, hotkey/palette dispatch
+workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
+pane_view.rs   GtkPaned/GtkStack/tab bars and safe reparenting
+palette.rs     reusable list palette and item providers
+app.rs         host coordination: files, quit, dialogs, high-level actions
+editor.rs      one GtkSourceView buffer/view and ghost integration
+features/      concrete Find, Preview, and Autofill controllers
+text.rs        pure offsets, suggestions, line edits, JSON formatting
+files.rs       bounded directory listing and atomic file I/O
+find.rs        find/replace regex scanning, $n expansion, search options
 language.rs    extension/shebang → GtkSourceView language id
-preview.rs     pulldown-cmark events → GtkTextBuffer tags (native preview tab)
+preview.rs     pure pulldown-cmark events → typed render operations
+preview_view.rs native GtkTextBuffer preview rendering and image cache
+worker.rs      single worker, typed targets, application-owned result channel
 lang_specs.rs  generated: embedded language specs (see data/language-specs/)
 ```
 

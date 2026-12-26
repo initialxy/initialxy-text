@@ -1,8 +1,9 @@
 use crate::config::Config;
 use crate::language;
+use crate::text;
+pub use crate::text::{byte_range_from_chars, char_range_from_bytes};
 use gtk4 as gtk;
 use sourceview5::prelude::*;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -277,20 +278,10 @@ impl EditorTab {
             return;
         }
         let lines = self.read_lines(start, end);
-        let indent_len = lines
-            .first()
-            .map(|l| l.len() - l.trim_start().len())
-            .unwrap_or(0);
-        let indent = &lines.first().map(|l| &l[..indent_len]).unwrap_or("");
-        let joined: Vec<&str> = lines
-            .iter()
-            .map(|l| l.trim())
-            .filter(|l| !l.is_empty())
-            .collect();
-        if joined.is_empty() {
+        let Some(joined) = text::join_lines(&lines) else {
             return;
-        }
-        self.replace_lines(start, end, &format!("{indent}{}", joined.join(" ")));
+        };
+        self.replace_lines(start, end, &joined);
     }
 
     /// Stable lexicographic sort of the selected lines (current line
@@ -301,11 +292,7 @@ impl EditorTab {
             return;
         }
         let mut lines = self.read_lines(start, end);
-        if ascending {
-            lines.sort();
-        } else {
-            lines.sort_by(|a, b| b.cmp(a));
-        }
+        text::sort_lines(&mut lines, ascending);
         self.replace_lines(start, end, &lines.join("\n"));
     }
 
@@ -407,12 +394,7 @@ impl EditorTab {
             .language()
             .map(|l| l.id().to_string())
             .unwrap_or_default();
-        match lang.as_str() {
-            "python3" | "sh" | "ruby" => "# ".into(),
-            "sql" => "-- ".into(),
-            "html" | "xml" => "<!-- ".into(), // imperfect toggle; acceptable v1
-            _ => "// ".into(),
-        }
+        language::comment_prefix(&lang).into()
     }
 
     /// Select the next occurrence of the current selection, or of the
@@ -474,33 +456,8 @@ impl EditorTab {
             .as_deref()
             .and_then(|p| p.extension())
             .is_some_and(|e| e.eq_ignore_ascii_case("jsonl"));
-        let formatted = if is_jsonl {
-            let mut out = Vec::new();
-            for line in text.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                match serde_json::from_str::<serde_json::Value>(line) {
-                    Ok(v) => out.push(serde_json::to_string_pretty(&v).unwrap_or_default()),
-                    Err(_) => return false,
-                }
-            }
-            let mut joined = out.join("\n");
-            if text.ends_with('\n') {
-                joined.push('\n');
-            }
-            joined
-        } else {
-            match serde_json::from_str::<serde_json::Value>(&text) {
-                Ok(v) => {
-                    let mut s = serde_json::to_string_pretty(&v).unwrap_or_default();
-                    if text.ends_with('\n') {
-                        s.push('\n');
-                    }
-                    s
-                }
-                Err(_) => return false,
-            }
+        let Some(formatted) = text::format_json(&text, is_jsonl) else {
+            return false;
         };
         if formatted == text {
             return true;
@@ -558,7 +515,7 @@ impl EditorTab {
         }
         let text = self.text();
         let cursor = self.cursor_offset();
-        let Some(suffix) = suggest_suffix(&text, cursor, min_length) else {
+        let Some(suffix) = text::suggest_suffix(&text, cursor, min_length) else {
             return false;
         };
         self.insert_ghost(cursor, &suffix)
@@ -589,136 +546,6 @@ impl EditorTab {
         });
         true
     }
-}
-
-/// Pure suggestion computation over a text snapshot: the ghost suffix
-/// for the word ending at char offset `cursor`, or `None`. Runs on
-/// the worker thread; the main thread only inserts the result.
-/// Char offset for buffer operations (iter_at_offset/place_cursor
-/// take character offsets); byte offset only for string slicing.
-/// Mixing them up made the ghost land lines away in files with
-/// any non-ASCII text before the cursor.
-pub fn suggest_suffix(text: &str, cursor: usize, min_length: usize) -> Option<String> {
-    let cursor_byte = text
-        .char_indices()
-        .nth(cursor)
-        .map(|(b, _)| b)
-        .unwrap_or(text.len());
-    // Prefix: word chars immediately before cursor.
-    let before = &text[..cursor_byte];
-    let prefix_start = before
-        .rfind(|c: char| !is_word_char(c))
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    let prefix = &before[prefix_start..];
-    if prefix.chars().count() < min_length || prefix.is_empty() {
-        return None;
-    }
-    // Cursor must sit at end of a word.
-    if let Some(next) = text[cursor_byte..].chars().next() {
-        if is_word_char(next) {
-            return None;
-        }
-    }
-    let mut counts: HashMap<&str, (usize, usize)> = HashMap::new(); // word -> (count, first byte idx)
-    for (w, idx) in word_spans(text) {
-        let e = counts.entry(w).or_insert((0, idx));
-        e.0 += 1;
-    }
-    let best = counts
-        .iter()
-        .filter(|(w, _)| w.len() > prefix.len() && w.starts_with(prefix))
-        .max_by(|a, b| a.1 .0.cmp(&b.1 .0).then(b.1 .1.cmp(&a.1 .1))) // highest count, earliest first
-        .map(|(w, _)| w.to_string());
-    let word = best?;
-    Some(word[prefix.len()..].to_string())
-}
-
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// (word, byte offset) for every word in text.
-fn word_spans(text: &str) -> Vec<(&str, usize)> {
-    let mut out = Vec::new();
-    let mut start: Option<usize> = None;
-    for (i, c) in text.char_indices() {
-        if is_word_char(c) {
-            if start.is_none() {
-                start = Some(i);
-            }
-        } else if let Some(s) = start.take() {
-            out.push((&text[s..i], s));
-        }
-    }
-    if let Some(s) = start {
-        out.push((&text[s..], s));
-    }
-    out
-}
-
-/// Byte offsets for a char-offset range in one pass (no rescanning
-/// from the start for each endpoint).
-pub fn byte_range_from_chars(text: &str, start_char: usize, end_char: usize) -> (usize, usize) {
-    let mut start_byte = text.len();
-    let mut end_byte = text.len();
-    let mut found_start = false;
-    for (char_idx, (byte_idx, _)) in text.char_indices().enumerate() {
-        if char_idx == start_char {
-            start_byte = byte_idx;
-            found_start = true;
-        }
-        if char_idx == end_char {
-            end_byte = byte_idx;
-            break;
-        }
-    }
-    if !found_start && start_char > 0 {
-        // start_char past the last char: both offsets clamp to len.
-        start_byte = text.len();
-    }
-    (start_byte, end_byte)
-}
-
-/// Char offsets for a byte-offset range in one pass.
-pub fn char_range_from_bytes(text: &str, start_byte: usize, end_byte: usize) -> (usize, usize) {
-    let mut start_char = 0usize;
-    let mut end_char = 0usize;
-    for (byte_idx, _) in text.char_indices() {
-        if byte_idx == start_byte {
-            start_char = end_char;
-        }
-        if byte_idx >= end_byte {
-            break;
-        }
-        end_char += 1;
-    }
-    (start_char, end_char)
-}
-
-pub fn save_file(tab: &mut EditorTab) -> std::io::Result<()> {
-    let Some(path) = tab.path.clone() else {
-        return Err(std::io::Error::other("no path"));
-    };
-    // Atomic: write a sibling temp file, then rename over the target,
-    // so a crash mid-save never leaves a partial file. (Kept
-    // synchronous on the main thread: save is embedded in quit/close
-    // flows that must complete before proceeding, and a text-file
-    // write is sub-ms; opening is the off-thread path.)
-    let tmp = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "untitled".into())
-    ));
-    let result = std::fs::write(&tmp, tab.text()).and_then(|()| std::fs::rename(&tmp, &path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result?;
-    tab.last_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-    tab.mark_dirty(false);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -874,18 +701,29 @@ mod tests {
         // Worker path: pure fn over a snapshot, no GTK.
         let text = "function function format fun";
         assert_eq!(
-            suggest_suffix(text, text.chars().count(), 3),
+            text::suggest_suffix(text, text.chars().count(), 3),
             Some("ction".to_string())
         );
-        assert_eq!(suggest_suffix("hello he", 8, 3), None, "below min_length");
-        assert_eq!(suggest_suffix("function funx", 8, 3), None, "mid-word");
+        assert_eq!(
+            text::suggest_suffix("hello he", 8, 3),
+            None,
+            "below min_length"
+        );
+        assert_eq!(
+            text::suggest_suffix("function funx", 8, 3),
+            None,
+            "mid-word"
+        );
         // Tie on frequency: earliest occurrence wins.
         assert_eq!(
-            suggest_suffix("apple apply ap", 14, 2),
+            text::suggest_suffix("apple apply ap", 14, 2),
             Some("ple".to_string())
         );
         // Non-ASCII prefix counts chars, not bytes.
-        assert_eq!(suggest_suffix("héllo hé", 8, 2), Some("llo".to_string()));
+        assert_eq!(
+            text::suggest_suffix("héllo hé", 8, 2),
+            Some("llo".to_string())
+        );
     }
     #[test]
     fn char_byte_range_round_trip() {

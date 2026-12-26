@@ -1,6 +1,6 @@
 # TODO — Recommended internal modularization plan
 
-Status: **PLAN ONLY — no implementation started.**
+Status: **STRUCTURAL REFACTOR COMPLETE — behavior preserved; optional performance follow-ups deferred.**
 Baseline: `e5d9129`; the working tree was clean when this plan was written.
 
 ## Goal
@@ -55,6 +55,7 @@ src/app.rs           host coordination: window, files, quit, high-level actions
 src/commands.rs      typed actions, command metadata, key/palette dispatch
 src/workspace.rs     pane/tree model, tab identity, tab lookup
 src/pane_view.rs     GTK panes, stacks, tab bars, reparenting
+src/tab.rs           GTK-backed tab entries and typed tab variants
 src/palette.rs       reusable list-palette component and item providers
 src/features/mod.rs  concrete feature/controller collection
 src/features/find.rs       FindController and FindBar
@@ -65,6 +66,7 @@ src/text.rs          pure text transformations and offset/range helpers
 src/files.rs         file I/O boundary
 src/find.rs          pure regex/search helpers and shared search options
 src/preview.rs       pure Markdown parsing and typed render operations
+src/preview_view.rs  GTK preview rendering, tags, and image decoding
 src/worker.rs        worker transport and explicit result delivery
 src/language.rs      curated language registry
 src/config.rs        configuration schema and loading
@@ -73,6 +75,24 @@ src/config.rs        configuration schema and loading
 A concrete `Features` collection is sufficient for now. A common trait should
 only be reconsidered if a later, concrete need demonstrates that it removes
 more complexity than it adds.
+
+## Implementation status
+
+- [x] Phase 0 automated baseline on the refactor branch (formatting,
+  clippy, release build, and tests); interactive smoke checks completed in
+  Phase 9.
+- [x] Phases 1–2: typed commands/palette and workspace/pane/tab separation.
+- [x] Phases 3–5: concrete Find, Preview, and Autofill controllers,
+  including debounce/generation state and typed worker targets.
+- [x] Phase 6: pure text helpers, filesystem boundary, language metadata,
+  and pure-preview/GTK-view separation.
+- [x] Phase 7: application-owned weak self references and explicit
+  composition; no process-global `EDITOR_APP`/`SELF_WEAK`.
+- [ ] Phase 8: performance/behavior follow-ups remain separate decisions;
+  worker-offline operation is present and must remain present.
+- [x] Phase 9: architecture documentation updated, release checks passed,
+  and interactive smoke testing completed. This plan is retained as the
+  execution record.
 
 ## Execution phases
 

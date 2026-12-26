@@ -4,7 +4,7 @@
 //! tab entries so the pure pane tree does not depend on widgets.
 
 use crate::editor::EditorTab;
-use crate::preview::PreviewTab;
+use crate::preview_view::PreviewTab;
 use gtk::prelude::*;
 use gtk4 as gtk;
 use std::cell::RefCell;

@@ -1,13 +1,15 @@
 use crate::commands::{Action, PaletteTarget};
 use crate::config::{self, Config};
-use crate::editor::{self, EditorTab};
+use crate::editor::EditorTab;
 use crate::features::autofill::{AutofillController, GhostKey};
 use crate::features::find::{FindAction, FindCallbacks, FindController};
 use crate::features::preview::PreviewController;
+use crate::files;
 use crate::language;
 use crate::palette::{Palette, PaletteMode};
 use crate::pane_view::{PaneView, TabCallback};
 use crate::tab::{TabEntry, TabId, TabKind};
+use crate::worker::WorkerTarget;
 use crate::workspace::{Dir, LeafId, Workspace};
 #[cfg(test)]
 use crate::workspace::{LeafState, Tree};
@@ -117,11 +119,7 @@ impl App {
         let mut worker_receiver = worker_receiver;
         glib::MainContext::default().spawn_local(async move {
             while let Some(result) = worker_receiver.next().await {
-                if let Some(app) = app_for_results.upgrade() {
-                    if let Ok(mut app) = app.try_borrow_mut() {
-                        app.apply_worker_result(result);
-                    }
-                }
+                deliver_worker_result(&app_for_results, result);
             }
         });
         app.borrow_mut().apply_css();
@@ -171,8 +169,8 @@ impl App {
             app_poll.borrow_mut().check_external_changes();
             glib::ControlFlow::Continue
         });
-        // Find/palette wiring must happen after set_self() (main), so the
-        // closures capture a live Weak<App>. See App::wire_ui.
+        // App::new installed the weak self before this point; wire_ui is
+        // called by Composition after construction.
         app
     }
 
@@ -560,13 +558,26 @@ paned:hover {{ background: @accent_color; }}
         );
     }
 
+    /// Save through the filesystem boundary, then update editor state only
+    /// after the atomic rename succeeds.
+    fn save_editor(editor: &mut EditorTab) -> std::io::Result<()> {
+        let path = editor
+            .path
+            .clone()
+            .ok_or_else(|| std::io::Error::other("no path"))?;
+        files::save_atomic(&path, &editor.text())?;
+        editor.last_mtime = files::modified_time(&path).ok();
+        editor.mark_dirty(false);
+        Ok(())
+    }
+
     fn save_tab(&self, editor: &Rc<RefCell<EditorTab>>) -> bool {
         let mut ed = editor.borrow_mut();
         if ed.path.is_none() {
             return false;
         }
         let is_config = is_config_path(ed.path.as_deref());
-        let ok = editor::save_file(&mut ed).is_ok();
+        let ok = Self::save_editor(&mut ed).is_ok();
         drop(ed);
         if ok && is_config {
             let app = self.self_rc();
@@ -597,7 +608,7 @@ paned:hover {{ background: @accent_color; }}
                     if let Some(path) = file.path() {
                         let mut ed = editor.borrow_mut();
                         ed.path = Some(path);
-                        let _ = editor::save_file(&mut ed);
+                        let _ = Self::save_editor(&mut ed);
                         drop(ed);
                         let is_config = is_config_path(editor.borrow().path.as_deref());
                         let after = app
@@ -936,7 +947,7 @@ paned:hover {{ background: @accent_color; }}
             if self.external_prompted.contains(&path) {
                 continue;
             }
-            let Ok(mtime) = std::fs::metadata(&path).and_then(|m| m.modified()) else {
+            let Ok(mtime) = files::modified_time(&path) else {
                 continue;
             };
             if mtime != last {
@@ -979,7 +990,7 @@ paned:hover {{ background: @accent_color; }}
                                     a.worker.submit(crate::worker::Job::Load { uid, path });
                                 }
                             }
-                        } else if let Ok(m) = std::fs::metadata(&path).and_then(|m| m.modified()) {
+                        } else if let Ok(m) = files::modified_time(&path) {
                             ed2.borrow_mut().last_mtime = Some(m);
                         }
                     },
@@ -1049,46 +1060,51 @@ paned:hover {{ background: @accent_color; }}
     /// Apply a worker result on the main thread. Stale generations
     /// (or a result for a tab that is no longer focused) are dropped.
     fn apply_worker_result(&mut self, result: crate::worker::WorkerResult) {
-        match result {
-            result @ crate::worker::WorkerResult::Find { .. } => {
+        let target = result.target();
+        match (target, result) {
+            (WorkerTarget::Find(tab_id), result @ crate::worker::WorkerResult::Find { .. }) => {
+                if self.focused_tab().map(|tab| tab.uid) != Some(tab_id) {
+                    return;
+                }
                 let Some(ed) = self.focused_editor() else {
                     return;
                 };
-                let Some(focused_tab) = self.focused_tab().map(|tab| tab.uid) else {
-                    return;
-                };
-                self.find.apply_result(result, &ed.borrow(), focused_tab);
+                self.find.apply_result(result, &ed.borrow(), tab_id);
             }
-            result @ crate::worker::WorkerResult::ReplaceAll { .. } => {
-                let Some(ed) = self.focused_editor() else {
+            (
+                WorkerTarget::ReplaceAll(tab_id),
+                result @ crate::worker::WorkerResult::ReplaceAll { .. },
+            ) => {
+                if self.focused_tab().map(|tab| tab.uid) != Some(tab_id) {
                     return;
-                };
-                let Some(focused_tab) = self.focused_tab().map(|tab| tab.uid) else {
+                }
+                let Some(ed) = self.focused_editor() else {
                     return;
                 };
                 let mut ed = ed.borrow_mut();
-                self.find.apply_replace_all(
-                    result,
-                    &mut ed,
-                    focused_tab,
-                    focused_tab,
-                    &self.worker,
-                );
+                self.find
+                    .apply_replace_all(result, &mut ed, tab_id, tab_id, &self.worker);
             }
-            result @ crate::worker::WorkerResult::Autofill { .. } => {
+            (
+                WorkerTarget::Autofill(tab_id),
+                result @ crate::worker::WorkerResult::Autofill { .. },
+            ) => {
+                if self.focused_tab().map(|tab| tab.uid) != Some(tab_id) {
+                    return;
+                }
                 let Some(ed) = self.focused_editor() else {
                     return;
                 };
-                let Some(focused_tab) = self.focused_tab().map(|tab| tab.uid) else {
-                    return;
-                };
                 let mut ed = ed.borrow_mut();
-                self.autofill.apply(result, &mut ed, focused_tab);
+                self.autofill.apply(result, &mut ed, tab_id);
             }
-            result @ crate::worker::WorkerResult::Preview { .. } => {
-                self.preview.apply(result, &self.tabs);
+            (
+                WorkerTarget::Preview(source_path),
+                result @ crate::worker::WorkerResult::Preview { .. },
+            ) => {
+                self.preview.apply(result, &self.tabs, &source_path);
             }
-            crate::worker::WorkerResult::Load { uid, outcome } => {
+            (WorkerTarget::Load(uid), crate::worker::WorkerResult::Load { outcome, .. }) => {
                 let Some(entry) = self.find_tab_by_uid(uid) else {
                     return;
                 };
@@ -1098,10 +1114,8 @@ paned:hover {{ background: @accent_color; }}
                             let mut ed = editor_rc.borrow_mut();
                             let path = ed.path.clone();
                             ed.set_text(&text);
-                            ed.last_mtime = path
-                                .as_deref()
-                                .and_then(|p| std::fs::metadata(p).ok())
-                                .and_then(|m| m.modified().ok());
+                            ed.last_mtime =
+                                path.as_deref().and_then(|p| files::modified_time(p).ok());
                             drop(ed);
                             // External-change reloads land here too:
                             // refresh any preview of this source.
@@ -1114,6 +1128,9 @@ paned:hover {{ background: @accent_color; }}
                     }
                 }
             }
+            // A target/result mismatch is a programming error; discard it
+            // rather than allowing a feature to claim the wrong result.
+            _ => {}
         }
     }
 
@@ -1755,6 +1772,21 @@ fn show_choice(
 
 fn is_config_path(path: Option<&std::path::Path>) -> bool {
     path == Some(config::config_path().as_path())
+}
+
+/// Deliver on the main context, deferring if a signal handler still holds
+/// the App borrow. Dropping a result here would leave stale find/highlight
+/// state after an otherwise successful replacement.
+fn deliver_worker_result(app: &Weak<RefCell<App>>, result: crate::worker::WorkerResult) {
+    let Some(rc) = app.upgrade() else {
+        return;
+    };
+    if let Ok(mut borrowed) = rc.try_borrow_mut() {
+        borrowed.apply_worker_result(result);
+        return;
+    }
+    let app = app.clone();
+    glib::idle_add_local_once(move || deliver_worker_result(&app, result));
 }
 
 impl App {

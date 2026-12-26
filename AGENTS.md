@@ -19,14 +19,17 @@ auto-fill, Markdown preview, palette, JSON formatting, join/sort
 lines, set-language, line wrap, system GTK theme, pre-commit hook,
 GitHub Actions CI, and worker-thread offloading (find, replace-all,
 auto-fill, preview parsing, and file open run on the single worker
-thread; saves are atomic temp-file + rename). 66 tests passing,
-zero compiler warnings. Fix history is in `git log`.
+thread; saves are atomic temp-file + rename). The internal modularization
+refactor is implemented: typed commands, workspace/view separation,
+concrete feature controllers, pure text/parser boundaries, and explicit
+composition/worker routing. 80 tests passing, zero compiler warnings.
+Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 66 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 80 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -48,18 +51,28 @@ specs are extracted to `~/.cache/initialxy-text/language-specs/`.
 
 ## Architecture
 
-Single crate. The pane tree, tab stacks, palette, find bar, and
-key handling all live in `src/app.rs` (`App` behind
-`Rc<RefCell<App>>`); `src/main.rs` is the entry point and installs
-language specs; `src/config.rs` owns TOML editor settings only
-(no themes — the app follows the system GTK theme per
-`REQUIREMENTS.md` §3); `src/editor.rs` is one
-`GtkSourceView` buffer/view plus ghost auto-fill; `src/preview.rs`
-is the native Markdown preview; `src/find.rs` is regex scanning and
-`$n` expansion; `src/language.rs` maps extensions/shebangs to
-language ids; `src/lang_specs.rs` is generated from
-`data/language-specs/`; `src/worker.rs` is the single background
-worker thread.
+Single crate. `src/main.rs` is the explicit composition root and installs
+language specs; `Composition` owns the one application window without a
+process-global app pointer. `src/app.rs` coordinates window, files, quit,
+and high-level actions through `App` behind `Rc<RefCell<App>>`.
+
+- `commands.rs`: typed actions, metadata, hotkey/palette dispatch.
+- `workspace.rs`: pure pane/tree/tab identity; `tab.rs`: GTK-backed entries.
+- `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
+- `palette.rs`: reusable list-palette component and item providers.
+- `features/`: concrete Find, Preview, and Autofill controllers; no plugin
+  trait or feature registry.
+- `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration.
+- `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
+- `files.rs`: bounded directory listing and atomic file I/O boundary.
+- `find.rs`: pure regex/search options and `$n` expansion.
+- `preview.rs`: pure Markdown parsing; `preview_view.rs`: GTK preview
+  rendering, tags, and cached image decode.
+- `language.rs`: curated language/comment metadata; `lang_specs.rs` is
+  generated from `data/language-specs/`.
+- `worker.rs`: the single background worker and typed result targets.
+- `config.rs`: TOML editor settings only (no themes — the app follows the
+  system GTK theme per `REQUIREMENTS.md` §3).
 
 ### Worker design
 
@@ -69,8 +82,9 @@ Preview) replaces any pending job of the same kind — only the
 latest survives. Discrete actions (ReplaceAll, Load) are never
 coalesced. Jobs take immutable `Arc<str>` snapshots plus owned
 `Send` data (pattern, path); GTK objects are never touched
-off-thread, and results post back via `MainContext::invoke` +
-`deliver_worker_result`. Every job carries a generation
+off-thread. Results are plain `Send` values sent through a futures channel
+to an application-owned `MainContext::spawn_local` receiver; `WorkerTarget`
+routes by tab/source identity before controller application. Every job carries a generation
 (`Arc<AtomicU64>`); stale jobs are discarded before computing and
 again on apply. No chunking, no priority queues — jobs are short
 and bounded by design; a job that looks long-running gets
@@ -86,14 +100,14 @@ path + mtime.
   Capture ids/values first; use `try_borrow`/`try_borrow_mut` in
   handlers that can re-enter. Several `RefCell already borrowed`
   aborts came from this.
-- **Wire UI after `set_self()`.** Closures capturing `Weak<App>`
-  must be installed in `App::wire_ui()`, called from `ensure_window`
-  after `set_self()` — handlers wired in `App::new` capture a dead
-  weak reference and silently no-op.
+- **Install the weak self before wiring.** `App::new` installs its
+  application-scoped `Weak<App>` before any callbacks are wired;
+  `Composition::ensure_window` then calls `wire_ui()`. Do not reintroduce
+  a thread-local app/self registry or capture a dead weak reference.
 - **Generation-counter timers, never stored `SourceId`s.**
   `SourceId::remove()` unwraps internally, so removing an
   already-fired timer aborts. Use `timeout_add_local_once` plus a
-  generation counter (`autofill_gen`, `preview_gen`,
+  generation counter (the concrete feature controllers plus
   `pending_k_gen`); stale timers check and bail.
 - **Char offsets, not byte offsets, for buffer operations.**
   `iter_at_offset`/`place_cursor` take character offsets. Mixing in
@@ -101,7 +115,9 @@ path + mtime.
   text. (Ghost auto-fill bug.)
 - **Reparenting moved tabs:** `GtkStack::add_named` does not
   reparent, and a stale visible flag suppresses re-mapping.
-  `add_tab_to_leaf` unparents, cycles hide/show, then adds.
+  `PaneView::add_tab` detaches the old stack, cycles hide/show, then adds.
+  `PaneView::rebuild` detaches only leaves in the new tree; stale leaves
+  are released with the old root pane.
 - **Language specs are bundled.** Arch's `gtksourceview5` ships no
   `.lang` files. `install_language_specs()` extracts
   `data/language-specs/` to the cache dir and sets the

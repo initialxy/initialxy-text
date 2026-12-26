@@ -1,7 +1,7 @@
 //! Single background worker thread: the app's only off-main-thread
 //! compute path. The main thread submits owned, `Send` jobs (immutable
 //! `Arc<str>` snapshots, patterns, paths); the worker computes plain
-//! data and posts results back through `glib::MainContext::invoke`.
+//! data and sends results through an application-owned futures channel.
 //! GTK objects are never touched off-thread.
 //!
 //! Queue: `Mutex<VecDeque<Job>>` + `Condvar` (not `mpsc`), so a new
@@ -117,6 +117,15 @@ impl Job {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkerTarget {
+    Find(TabId),
+    ReplaceAll(TabId),
+    Autofill(TabId),
+    Preview(std::path::PathBuf),
+    Load(TabId),
+}
+
 pub enum WorkerResult {
     Find {
         generation: u64,
@@ -145,6 +154,20 @@ pub enum WorkerResult {
         uid: TabId,
         outcome: Result<String, String>,
     },
+}
+
+impl WorkerResult {
+    /// The explicit destination for this result. Delivery uses this target
+    /// rather than controller registration order or a first-claim hook.
+    pub fn target(&self) -> WorkerTarget {
+        match self {
+            WorkerResult::Find { tab_uid, .. } => WorkerTarget::Find(*tab_uid),
+            WorkerResult::ReplaceAll { tab_uid, .. } => WorkerTarget::ReplaceAll(*tab_uid),
+            WorkerResult::Autofill { tab_uid, .. } => WorkerTarget::Autofill(*tab_uid),
+            WorkerResult::Preview { source_path, .. } => WorkerTarget::Preview(source_path.clone()),
+            WorkerResult::Load { uid, .. } => WorkerTarget::Load(*uid),
+        }
+    }
 }
 
 /// Job queue shared between the main thread (producer) and the worker
@@ -195,9 +218,8 @@ impl JobQueue {
     }
 }
 
-/// The single worker thread. Lives for the process lifetime (the App
-/// is held in a thread_local and never dropped), so the thread is
-/// never joined.
+/// The single worker thread. The app owns the queue handle and result
+/// sender; the detached thread lives for the process lifetime.
 pub struct Worker {
     queue: Arc<JobQueue>,
     _handle: JoinHandle<()>,
@@ -269,7 +291,7 @@ fn run_job(job: Job) -> WorkerResult {
             generation: gen.value,
             tab_uid,
             cursor,
-            suggestion: crate::editor::suggest_suffix(&text, cursor, min_length),
+            suggestion: crate::text::suggest_suffix(&text, cursor, min_length),
         },
         Job::Preview {
             gen,
@@ -283,7 +305,7 @@ fn run_job(job: Job) -> WorkerResult {
         },
         Job::Load { uid, path } => WorkerResult::Load {
             uid,
-            outcome: std::fs::read_to_string(&path).map_err(|e| e.to_string()),
+            outcome: crate::files::load(&path).map_err(|e| e.to_string()),
         },
     }
 }
@@ -319,6 +341,25 @@ pub fn compute_replace_all(text: &str, search: &Search, template: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_targets_are_explicit() {
+        let find = WorkerResult::Find {
+            generation: 1,
+            tab_uid: TabId(7),
+            outcome: Ok(Vec::new()),
+        };
+        assert_eq!(find.target(), WorkerTarget::Find(TabId(7)));
+        let preview = WorkerResult::Preview {
+            generation: 2,
+            source_path: std::path::PathBuf::from("/tmp/a.md"),
+            ops: Vec::new(),
+        };
+        assert_eq!(
+            preview.target(),
+            WorkerTarget::Preview(std::path::PathBuf::from("/tmp/a.md"))
+        );
+    }
 
     fn counter() -> Arc<AtomicU64> {
         Arc::new(AtomicU64::new(1))

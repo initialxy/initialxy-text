@@ -64,13 +64,18 @@ impl PaneView {
         for id in workspace.leaves.keys() {
             self.ensure_leaf(*id);
         }
-        for leaf in self.leaves.values() {
-            detach_container(leaf.container.upcast_ref());
+        let valid: HashSet<LeafId> = workspace.leaves.keys().copied().collect();
+        // Detach only leaves in the new tree. Stale leaf containers are
+        // released with the old root pane, as in the original safeguard;
+        // eagerly detaching them can leave GtkPaned with a nil focus child.
+        for (id, leaf) in &self.leaves {
+            if valid.contains(id) {
+                detach_container(leaf.container.upcast_ref());
+            }
         }
         while let Some(child) = self.root_holder.first_child() {
             self.root_holder.remove(&child);
         }
-        let valid: HashSet<LeafId> = workspace.leaves.keys().copied().collect();
         self.leaves.retain(|id, _| valid.contains(id));
 
         if matches!(workspace.tree, Tree::Empty) {

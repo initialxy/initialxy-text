@@ -10,7 +10,9 @@ mod language;
 mod palette;
 mod pane_view;
 mod preview;
+mod preview_view;
 mod tab;
+mod text;
 mod worker;
 mod workspace;
 

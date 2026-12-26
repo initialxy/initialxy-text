@@ -4,6 +4,33 @@
 //! Quick Open and must never become a recursive workspace scan.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Load a text file without touching editor or GTK state.
+pub fn load(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
+/// Read a file's modification time for external-change checks.
+pub fn modified_time(path: &Path) -> std::io::Result<SystemTime> {
+    std::fs::metadata(path).and_then(|metadata| metadata.modified())
+}
+
+/// Atomically replace a text file using a sibling temporary file.
+/// The caller remains responsible for editor dirty/mtime bookkeeping.
+pub fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "untitled".into())
+    ));
+    let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
 
 /// List one directory level, directories first and then files, each sorted
 /// case-insensitively by name. Hidden entries are skipped.
@@ -45,6 +72,19 @@ pub fn list_dir_entries(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_save_round_trips_without_temp_file() {
+        let root = std::env::temp_dir().join(format!("initialxy-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("document.txt");
+        std::fs::write(&path, "old").unwrap();
+        save_atomic(&path, "new\n").unwrap();
+        assert_eq!(load(&path).unwrap(), "new\n");
+        assert!(!path.with_file_name("document.txt.tmp").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn list_dir_entries_one_level_dirs_first() {
