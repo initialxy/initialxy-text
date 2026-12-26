@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, and file
 open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 121 tests passing; pre-commit
+and initial previews use a loading state. 126 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -120,14 +120,17 @@ user's GTK theme. There is no app-level theming.
   and font size/weight only.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
-  matching). Monospace, 13 px base (zoomable with
-  `Ctrl+=`/`-`/`0`), line height 1.55. Ghost auto-fill text is
-  dimmed only (reduced opacity, no custom hue).
-- **Markdown preview** — default `GtkTextView` colors. Tags carry
-  weight, size, and family only (headings 28/21/17/15 px bold,
-  body 15 px, code monospace); tables use native `GtkGrid` cells
-  with wrapping, theme borders, and header styling; no foreground/background
-  colors.
+  matching). Monospace with a configurable base size (the GTK font
+  size by default; zoomable with `Ctrl+=`/`-`/`0`); line spacing
+  scales with the base size. Ghost auto-fill text is dimmed only
+  (reduced opacity, no custom hue).
+- **Markdown preview** — base proportional text uses the same
+  effective base font size as the editor. Body text and fenced code
+  share a 1.5× base-size line height, with font metrics compensating
+  for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
+  code blocks at 0.92×, and table text uses the base size. Tables
+  use native `GtkGrid` cells with wrapping, theme borders, header
+  styling, and padding proportional to the base size.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and
   controls. Layout only: tab bar min-height 36 px, 4 px base
   spacing unit, palette rows 13 px, find bar top-right. The dirty
@@ -151,10 +154,18 @@ No theme keys.
 
 ```toml
 [editor]
+# font_size = 13     # optional base size in px; omit to follow GTK
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
 wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 ```
+
+**Base font size**: `[editor] font_size` is an optional positive pixel
+size. When present, it sets the default size for both the editor and
+Markdown Preview; headings, line spacing, code, and table padding scale
+with it. When omitted, the app reads GTK's `gtk-font-name` instead of
+forcing a fixed size. `Ctrl+0` resets zoom to this configured/GTK default.
+The zoom range is clamped to 8–32 px.
 
 **Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
 `[editor] wrap = false` switches to horizontal scrolling instead.
@@ -269,7 +280,7 @@ on the main thread.
   focus if a superseding job leaves it pending.
 - Rendering: **native, no WebKit**. `pulldown-cmark` (GFM options)
   emits events that we translate into a `GtkTextBuffer` with text
-  tags. Tags carry weight/size/family only; colors come from the
+  tags. Tags carry weight/size/family/line spacing; colors come from the
   system theme (§3). This is a styled, proportional-font rendering
   (like VS Code's preview), **not** a monospace text dump:
   scaled/bold headings, bold/italic/strikethrough,

@@ -23,15 +23,17 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 121):
+Tests (headless, 126):
 
 ```sh
 xvfb-run -a cargo test --release
 ```
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
-settings only — ruler, auto-fill threshold, line wrap; no theme
-keys). Open it
+settings only — optional base `font_size` in pixels, ruler, auto-fill
+threshold, line wrap; no theme keys). Omit `font_size` to follow the
+system GTK font size. The same base size scales the editor and Markdown
+Preview. Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
 immediately.
@@ -44,7 +46,7 @@ immediately.
 - `Ctrl+Shift+V` Markdown preview · `Ctrl+K V` preview in a right split
 - `Ctrl+Shift+←/→/↑/↓` move the current tab into a split pane
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes
-- `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor text)
+- `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor and preview)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
 
 Markdown preview parsing, including the initial render, runs on the worker.

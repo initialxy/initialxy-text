@@ -223,7 +223,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 } else if in_table {
                     append_table_cell(&mut table_cells, &text);
                 } else if active.last().map(|s| s == "__image__").unwrap_or(false) {
-                    push_text!(&text, vec!["muted".into()]);
+                    push_text!(&text, vec!["body".into(), "muted".into()]);
                 } else {
                     if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
                         // Bullet prefix on the first text of an item.
@@ -256,7 +256,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
                 if in_table {
                     append_table_cell(&mut table_cells, &html);
                 } else {
-                    push_text!(&html, vec!["muted".into()]);
+                    push_text!(&html, vec!["body".into(), "muted".into()]);
                 }
             }
             Event::SoftBreak => {

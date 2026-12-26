@@ -37,6 +37,42 @@ pub(crate) enum PendingKind {
 
 // ---------- App ----------
 
+/// Read the base size from GTK's font name (for example, `Cantarell 11`).
+/// Pango font names use points; application CSS and zoom use pixels.
+fn system_font_size_px() -> f64 {
+    const FALLBACK: f64 = 13.0;
+    let Some(settings) = gtk::Settings::default() else {
+        return FALLBACK;
+    };
+    let Some(font_name) = settings.gtk_font_name() else {
+        return FALLBACK;
+    };
+    let description = pango::FontDescription::from_string(&font_name);
+    let size = description.size();
+    if size <= 0 {
+        return FALLBACK;
+    }
+    let size = size as f64 / pango::SCALE as f64;
+    let pixels = if description.is_size_absolute() {
+        size
+    } else {
+        size * 96.0 / 72.0
+    };
+    if pixels.is_finite() && pixels > 0.0 {
+        pixels
+    } else {
+        FALLBACK
+    }
+}
+
+fn effective_font_size(config: &Config) -> f64 {
+    config
+        .editor
+        .font_size
+        .unwrap_or_else(system_font_size_px)
+        .clamp(8.0, 32.0)
+}
+
 pub struct App {
     self_weak: Weak<RefCell<App>>,
     pub window: gtk::Window,
@@ -80,6 +116,7 @@ impl App {
         // called it in production, tests go straight to App::new).
         crate::install_language_specs();
         let config = config::load();
+        let zoom = effective_font_size(&config);
         let (worker_sender, worker_receiver) = futures_channel::mpsc::unbounded();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let pane_view = PaneView::new(root_holder.clone());
@@ -101,7 +138,7 @@ impl App {
             tabs: BTreeMap::new(),
             pane_view,
             config,
-            zoom: 13.0,
+            zoom,
             css_provider,
             find: BTreeMap::new(),
             ui_wired: false,
@@ -196,8 +233,8 @@ impl App {
 
     fn apply_css(&self) {
         // Layout/typography only; colors come from the system GTK theme
-        // (docs/REQUIREMENTS.md §3). Only the editor font size is interpolated
-        // (zoom); every color below is a GTK theme variable.
+        // (docs/REQUIREMENTS.md §3). The shared editor/preview base size is
+        // interpolated (zoom); every color below is a GTK theme variable.
         let css = format!(
             r#"
 .tabbar {{ border-bottom: 1px solid @borders; min-height: 36px; background: @window_bg_color; }}
@@ -238,13 +275,28 @@ paned:hover {{ background: @accent_color; }}
     }
 
     pub fn reload_config(&mut self) {
+        let old_font_size = self.config.editor.font_size;
         self.config = config::load();
+        // A changed default establishes a new zoom baseline. Other config
+        // edits preserve a user's current zoom level.
+        if old_font_size != self.config.editor.font_size {
+            self.zoom = self.default_font_size();
+        }
         self.apply_css();
         self.apply_editor_settings();
     }
 
-    /// Re-apply editor settings (ruler, wrap) and font sizes after a
-    /// config reload or zoom change. Colors are the system theme's.
+    fn default_font_size(&self) -> f64 {
+        effective_font_size(&self.config)
+    }
+
+    fn reset_zoom(&mut self) {
+        let size = self.default_font_size();
+        self.set_zoom(size);
+    }
+
+    /// Re-apply editor settings (ruler, wrap) and the shared base font size
+    /// after a config reload or zoom change. Colors are the system theme's.
     pub fn apply_editor_settings(&self) {
         let cfg = self.config.clone();
         let zoom = self.zoom;
@@ -255,6 +307,11 @@ paned:hover {{ background: @accent_color; }}
             }
             e.apply_settings(&cfg);
             e.apply_font(zoom);
+        });
+        self.each_tab(|tab| {
+            if let TabKind::Preview(preview) = &tab.kind {
+                preview.borrow().set_body_size(zoom);
+            }
         });
     }
 
@@ -1708,7 +1765,7 @@ paned:hover {{ background: @accent_color; }}
             Action::SetLanguage => self.open_palette(PaletteMode::SetLanguage),
             Action::ZoomIn => self.set_zoom(self.zoom + 1.0),
             Action::ZoomOut => self.set_zoom(self.zoom - 1.0),
-            Action::ZoomReset => self.set_zoom(13.0),
+            Action::ZoomReset => self.reset_zoom(),
             Action::Fullscreen => self.toggle_fullscreen(),
             Action::Undo => {
                 if let Some(editor) = self.focused_editor() {
@@ -1769,14 +1826,8 @@ paned:hover {{ background: @accent_color; }}
     fn set_zoom(&mut self, size: f64) {
         self.zoom = size.clamp(8.0, 32.0);
         self.apply_css();
-        let zoom = self.zoom;
-        self.each_editor(|e| e.borrow().apply_font(zoom));
-        // Preview tabs share the editor zoom (Ctrl+/− affects them too).
-        self.each_tab(|tab| {
-            if let TabKind::Preview(preview) = &tab.kind {
-                preview.borrow().set_body_size(zoom);
-            }
-        });
+        // Editors and previews share both the base size and its scaling.
+        self.apply_editor_settings();
     }
     fn toggle_fullscreen(&self) {
         if self.window.is_fullscreen() {
@@ -2043,7 +2094,7 @@ paned:hover {{ background: @accent_color; }}
                     return true;
                 }
                 Some('0') => {
-                    self.set_zoom(13.0);
+                    self.reset_zoom();
                     return true;
                 }
                 Some('1'..='9') => {
@@ -2888,6 +2939,27 @@ mod tests {
         );
         let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(second);
+    }
+
+    #[test]
+    fn configured_font_size_overrides_system_default() {
+        let mut config = Config::default();
+        config.editor.font_size = Some(18.0);
+        assert_eq!(effective_font_size(&config), 18.0);
+    }
+
+    #[gtk::test]
+    fn zoom_reset_uses_the_configured_default() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        {
+            let mut app = app.borrow_mut();
+            app.config.editor.font_size = Some(18.0);
+            app.set_zoom(18.0);
+            app.set_zoom(23.0);
+            app.reset_zoom();
+            assert_eq!(app.zoom, 18.0);
+        }
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub struct PreviewTab {
     /// explicitly before each refresh so old cells cannot leak into the
     /// next document snapshot.
     pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
+    /// Per-label provider keeps table padding proportional to the base size.
+    table_css_provider: gtk::CssProvider,
     /// Rendered link text ranges and destinations, used for click
     /// hit-testing without changing the read-only text buffer.
     pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
@@ -59,8 +61,6 @@ impl PreviewTab {
     /// the two panes read as one document.
     pub fn new(source_path: PathBuf, body_size: f64) -> Self {
         let buffer = gtk::TextBuffer::new(None);
-        // Create the tag table in the buffer (apply inserts by name).
-        let _ = make_tags(&buffer, body_size);
         let find_tag = buffer
             .create_tag(Some("find-match"), &[("background", &"dodgerblue")])
             .unwrap_or_else(|| gtk::TextTag::new(Some("find-match")));
@@ -79,6 +79,12 @@ impl PreviewTab {
             .vexpand(true)
             .hexpand(true)
             .build();
+        // Create the tag table in the buffer (apply inserts by name).
+        // Font metrics need the view's Pango context so body and code can
+        // share a target line height despite using different families.
+        let _ = make_tags(&buffer, body_size, &view);
+        let table_css_provider = gtk::CssProvider::new();
+        table_css_provider.load_from_string(&table_padding_css(body_size));
         let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
         let rule_offsets = Rc::new(RefCell::new(Vec::new()));
         view.add_css_class("preview-view");
@@ -147,6 +153,7 @@ impl PreviewTab {
             rule_offsets,
             backing,
             table_grids: Rc::new(RefCell::new(Vec::new())),
+            table_css_provider,
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
         };
@@ -238,7 +245,7 @@ impl PreviewTab {
         self.container.add_controller(gesture);
     }
 
-    /// Re-apply the editor zoom to the size-bearing tags (Ctrl+/−).
+    /// Re-apply the shared base size to tags, line spacing, and tables.
     pub fn set_body_size(&self, body_size: f64) {
         self.body_size.set(body_size);
         let table = self.buffer.tag_table();
@@ -247,15 +254,26 @@ impl PreviewTab {
                 tag.set_property("size", size_units(body_size, *factor));
             }
         }
+        let context = self.view.create_pango_context();
+        for (name, factor, family) in [("body", 1.0, "system-ui"), ("codeblock", 0.92, "monospace")]
+        {
+            if let Some(tag) = table.lookup(name) {
+                set_line_spacing(&tag, line_padding(&context, body_size, factor, family));
+            }
+        }
+        self.table_css_provider
+            .load_from_string(&table_padding_css(body_size));
         let grids = self.table_grids.borrow().clone();
         for grid in grids {
             let mut child = grid.first_child();
             while let Some(widget) = child {
                 if let Some(label) = widget.downcast_ref::<gtk::Label>() {
                     set_table_label_size(label, body_size);
+                    label.queue_resize();
                 }
                 child = widget.next_sibling();
             }
+            grid.queue_resize();
         }
         self.backing.queue_draw();
         self.scrolled.queue_resize();
@@ -318,6 +336,44 @@ fn open_preview_link(url: &str) {
 /// convert (1pt = 96/72 px) or the preview renders ~33% larger.
 fn size_units(body_size: f64, factor: f64) -> i32 {
     (pango::SCALE as f64 * body_size * 0.75 * factor) as i32
+}
+
+/// A single preview line-height ratio for proportional prose and fenced code.
+/// Editor line height is intentionally independent; this is internal to preview.
+const PREVIEW_LINE_HEIGHT: f64 = 1.5;
+
+/// Calculate above/below padding from actual font metrics. Pango's natural
+/// line box differs between proportional and monospace families; adding the
+/// same extra total height makes both use the same target line height.
+fn line_padding(context: &pango::Context, body_size: f64, factor: f64, family: &str) -> (i32, i32) {
+    let mut description = pango::FontDescription::new();
+    description.set_family(family);
+    description.set_absolute_size(body_size * factor * pango::SCALE as f64);
+    let metrics = context.metrics(Some(&description), None);
+    let natural = ((metrics.ascent() + metrics.descent()) as f64 / pango::SCALE as f64).round();
+    let target = (body_size * PREVIEW_LINE_HEIGHT).round();
+    let extra = (target - natural).max(0.0) as i32;
+    (extra / 2, extra - extra / 2)
+}
+
+fn set_line_spacing(tag: &gtk::TextTag, padding: (i32, i32)) {
+    tag.set_property("pixels-above-lines", padding.0);
+    tag.set_property("pixels-below-lines", padding.1);
+}
+
+/// Table padding scales with the same base size as the text and headings.
+fn table_padding(body_size: f64) -> (i32, i32) {
+    (
+        (body_size * 0.45).round() as i32,
+        (body_size * 0.60).round() as i32,
+    )
+}
+
+fn table_padding_css(body_size: f64) -> String {
+    let (vertical, horizontal) = table_padding(body_size);
+    format!(
+        ".preview-table-cell, .preview-table-header {{ padding: {vertical}px {horizontal}px; }}"
+    )
 }
 
 /// Size-bearing tags and their factor relative to the body size.
@@ -391,7 +447,6 @@ fn install_preview_css() {
 .preview-table { border: 1px solid @borders; }
 .preview-table .preview-table-cell,
 .preview-table .preview-table-header {
-    padding: 6px 8px;
     border-right: 1px solid @borders;
     border-bottom: 1px solid @borders;
 }
@@ -572,7 +627,11 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 // `body` first: tags added later have higher priority, so headings and
 // inline styles must come after it. Inline `code` sets no size on
 // purpose: it inherits the enclosing heading/body size.
-fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::TextTag> {
+fn make_tags(
+    buffer: &gtk::TextBuffer,
+    body_size: f64,
+    view: &gtk::TextView,
+) -> HashMap<String, gtk::TextTag> {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer
             .create_tag(Some(name), props)
@@ -586,7 +645,22 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
     };
     let mut m = HashMap::new();
     let pt = |factor: f64| size_units(body_size, factor);
-    m.insert("body".into(), mk("body", &[("size", &pt(1.0))]));
+    let context = view.create_pango_context();
+    let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
+    let code_padding = line_padding(&context, body_size, 0.92, "monospace");
+    let body_above = body_padding.0;
+    let body_below = body_padding.1;
+    m.insert(
+        "body".into(),
+        mk(
+            "body",
+            &[
+                ("size", &pt(1.0)),
+                ("pixels_above_lines", &body_above),
+                ("pixels_below_lines", &body_below),
+            ],
+        ),
+    );
     let mono = "monospace";
     m.insert(
         "h1".into(),
@@ -634,6 +708,8 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
     };
     m.insert("code".into(), code);
     let code_size = pt(0.92);
+    let code_above = code_padding.0;
+    let code_below = code_padding.1;
     // Code blocks carry no background or foreground: the panel box is
     // painted by the backing drawing area (a tag background only
     // covers the text runs), and plain code text uses the view's
@@ -650,8 +726,8 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::T
                 ("size", &code_size),
                 ("left_margin", &48),
                 ("right_margin", &48),
-                ("pixels_above_lines", &8),
-                ("pixels_below_lines", &8),
+                ("pixels_above_lines", &code_above),
+                ("pixels_below_lines", &code_below),
             ],
         ),
     );
@@ -782,8 +858,15 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
 /// Apply the preview's current zoom to a native table label.
 fn set_table_label_size(label: &gtk::Label, body_size: f64) {
     let attributes = pango::AttrList::new();
-    attributes.insert(pango::AttrSize::new(size_units(body_size, 0.92)));
+    attributes.insert(pango::AttrSize::new(size_units(body_size, 1.0)));
     label.set_attributes(Some(&attributes));
+}
+
+#[allow(deprecated)]
+fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
+    label
+        .style_context()
+        .add_provider(provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
 fn table_width(view: &gtk::TextView) -> i32 {
@@ -867,6 +950,7 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
             } else {
                 "preview-table-cell"
             });
+            install_table_padding(&label, &tab.table_css_provider);
             grid.attach(&label, column_index as i32, row_index as i32, 1, 1);
         }
     }
@@ -897,6 +981,10 @@ fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab) {
     tab.rule_offsets.borrow_mut().push(buf.end_iter().offset());
 }
 
+fn insert_muted_text(buf: &gtk::TextBuffer, text: &str) {
+    buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &["body", "muted"]);
+}
+
 fn insert_image_or_placeholder(
     buf: &gtk::TextBuffer,
     tab: &PreviewTab,
@@ -904,7 +992,7 @@ fn insert_image_or_placeholder(
     url: &str,
 ) {
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
-        buf.insert(&mut buf.end_iter(), &format!(" [image: {url}]"));
+        insert_muted_text(buf, &format!(" [image: {url}]"));
         return;
     }
     let path: PathBuf = if Path::new(url).is_absolute() {
@@ -941,8 +1029,8 @@ fn insert_image_or_placeholder(
             buf.insert(&mut buf.end_iter(), "\n");
         }
         None => {
-            buf.insert(
-                &mut buf.end_iter(),
+            insert_muted_text(
+                buf,
                 &format!(
                     " [image: {}]",
                     path.file_name()
@@ -981,6 +1069,89 @@ mod tests {
             !codeblock.is_background_set(),
             "codeblock background belongs to the backing painter"
         );
+        let context = tab.view.create_pango_context();
+        let body_padding = line_padding(&context, 13.0, 1.0, "system-ui");
+        let code_padding = line_padding(&context, 13.0, 0.92, "monospace");
+        assert_eq!(body.property::<i32>("pixels-above-lines"), body_padding.0);
+        assert_eq!(body.property::<i32>("pixels-below-lines"), body_padding.1);
+        assert_eq!(
+            codeblock.property::<i32>("pixels-above-lines"),
+            code_padding.0
+        );
+        assert_eq!(
+            codeblock.property::<i32>("pixels-below-lines"),
+            code_padding.1
+        );
+    }
+    #[gtk::test]
+    fn prose_and_code_lines_share_preview_line_height() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(800, 600);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(
+            &tab,
+            "prose one\nprose two\n\n```text\ncode one\ncode two\n```\n",
+        );
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        let text = rendered_text(&tab);
+        let line_height = |needle: &str| {
+            let offset = text.find(needle).unwrap() as i32;
+            tab.view.line_yrange(&tab.buffer.iter_at_offset(offset)).1
+        };
+        let prose = line_height("prose one");
+        let code = line_height("code one");
+        assert!(
+            (prose - code).abs() <= 1,
+            "prose line height {prose} should match code line height {code}"
+        );
+    }
+    #[gtk::test]
+    fn wrapped_prose_uses_preview_line_height() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let window = gtk::Window::new();
+        window.set_default_size(300, 600);
+        window.set_child(Some(&tab.container));
+        window.present();
+        render(
+            &tab,
+            "one two three four five six seven eight nine ten eleven twelve\n",
+        );
+        let context = glib::MainContext::default();
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        let text = rendered_text(&tab);
+        let mut previous = None;
+        let mut wrapped_delta = None;
+        for (index, _) in text.chars().enumerate() {
+            let location = tab
+                .view
+                .iter_location(&tab.buffer.iter_at_offset(index as i32));
+            if let Some(previous_y) = previous {
+                if location.y() != previous_y {
+                    wrapped_delta = Some(location.y() - previous_y);
+                }
+            }
+            previous = Some(location.y());
+        }
+        let wrapped = wrapped_delta.expect("narrow preview should wrap the paragraph");
+        let expected = 13.0 * PREVIEW_LINE_HEIGHT;
+        assert!(
+            (wrapped as f64 - expected).abs() <= 3.0,
+            "wrapped line delta {wrapped} should be near the {expected}px preview line height"
+        );
+    }
+    #[test]
+    fn table_padding_scales_with_base_size() {
+        assert_eq!(table_padding(13.0), (6, 8));
+        assert!(table_padding(20.0).0 > table_padding(13.0).0);
+        assert!(table_padding(20.0).1 > table_padding(13.0).1);
+        assert!(table_padding_css(20.0).contains("9px 12px"));
     }
     #[gtk::test]
     fn render_basic() {
@@ -1135,6 +1306,10 @@ mod tests {
             t.contains("image:"),
             "missing local image should fall back to placeholder: {t}"
         );
+        let offset = t.find("image:").unwrap() as i32 + 1;
+        let tags = tag_names_at(&tab, offset);
+        assert!(tags.contains(&"body".to_string()));
+        assert!(tags.contains(&"muted".to_string()));
     }
     #[gtk::test]
     fn ordered_list_and_table_cells() {
@@ -1188,8 +1363,18 @@ mod tests {
         assert!(labels.iter().all(|label| label.is_selectable()));
         assert!(labels[0].has_css_class("preview-table-header"));
         let old_size = table_label_size(&labels[0]);
+        assert_eq!(old_size, size_units(13.0, 1.0));
+        #[allow(deprecated)]
+        let old_padding = labels[0].style_context().padding();
+        assert_eq!(old_padding.top() as i32, table_padding(13.0).0);
         tab.set_body_size(18.0);
         assert!(table_label_size(&labels[0]) > old_size);
+        for _ in 0..20 {
+            context.iteration(false);
+        }
+        #[allow(deprecated)]
+        let new_padding = labels[0].style_context().padding();
+        assert_eq!(new_padding.top() as i32, table_padding(18.0).0);
         tab.sync_table_widths();
         assert!(
             grid.width_request() < 0,

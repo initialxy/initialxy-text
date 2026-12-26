@@ -100,11 +100,11 @@ testable without making `App` the owner of every widget operation.
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
 | `src/preview.rs` | Pure `pulldown-cmark` events to typed `RenderOp` values and lightweight fenced-code highlighting; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, tags, links, native table grids, image placeholders, and image caching. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, shared base-size typography and body/code line spacing, links, native table grids with proportional padding, image placeholders, and image caching. |
 | `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
 | `src/language.rs` | Language display names, GtkSourceView IDs, extension/shebang detection, comment prefixes, and shared Markdown fence aliases. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
-| `src/config.rs` | TOML parsing/loading for editor settings only; no theme state. |
+| `src/config.rs` | TOML parsing/loading for editor settings only, including the optional base `font_size`; no theme state. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
 Tables remain structured in `RenderOp::Table` until the main thread
