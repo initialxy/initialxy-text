@@ -55,6 +55,12 @@ pub struct PreviewTab {
     table_sync_generation: Rc<Cell<u64>>,
     /// Invalidates deferred scroll restoration when a newer render arrives.
     render_generation: Rc<Cell<u64>>,
+    /// Native input notifications invalidate deferred scroll restoration.
+    user_scroll_epoch: Rc<Cell<u64>>,
+}
+
+fn bump_user_scroll_epoch(epoch: &Rc<Cell<u64>>) {
+    epoch.set(epoch.get().wrapping_add(1));
 }
 
 impl PreviewTab {
@@ -141,6 +147,47 @@ impl PreviewTab {
             .max_content_width(640)
             .build();
         scrolled.add_css_class("preview-scroll");
+        let user_scroll_epoch = Rc::new(Cell::<u64>::new(0));
+        let scroll_controller =
+            gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll_controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let epoch = user_scroll_epoch.clone();
+        scroll_controller.connect_scroll(move |_, _, _| {
+            bump_user_scroll_epoch(&epoch);
+            glib::Propagation::Proceed
+        });
+        scrolled.add_controller(scroll_controller);
+        // Observe scrollbar presses without adding another gesture to the
+        // text view, where it could compete with selection or link clicks.
+        let scrollbar_epoch = user_scroll_epoch.clone();
+        let scrollbar_handler_installed = Rc::new(Cell::new(false));
+        scrolled.connect_realize(move |scrolled| {
+            if scrollbar_handler_installed.get() {
+                return;
+            }
+            let mut child = scrolled.first_child();
+            while let Some(widget) = child {
+                if let Ok(scrollbar) = widget.clone().downcast::<gtk::Scrollbar>() {
+                    if scrollbar.orientation() == gtk::Orientation::Vertical {
+                        let click = gtk::GestureClick::new();
+                        click.set_propagation_phase(gtk::PropagationPhase::Capture);
+                        let epoch = scrollbar_epoch.clone();
+                        click.connect_pressed(move |_, _, _, _| {
+                            bump_user_scroll_epoch(&epoch);
+                        });
+                        scrollbar.add_controller(click);
+                        scrollbar_handler_installed.set(true);
+                        return;
+                    }
+                }
+                child = widget.next_sibling();
+            }
+        });
+        let epoch = user_scroll_epoch.clone();
+        scrolled.connect_scroll_child(move |_, _, _| {
+            bump_user_scroll_epoch(&epoch);
+            false
+        });
         // Put the scrolled window above the backing painter. Both
         // occupy the same viewport, while the text view keeps its
         // native scrolling and the painter remains behind the text.
@@ -183,6 +230,7 @@ impl PreviewTab {
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
             render_generation: Rc::new(Cell::new(0)),
+            user_scroll_epoch,
         };
         tab.install_table_resize_handler();
         tab.install_link_handler();
@@ -911,35 +959,36 @@ fn restore_scroll(
     true
 }
 
-fn schedule_scroll_restore(
+struct ScrollRestore {
     view: glib::WeakRef<gtk::TextView>,
     scrolled: glib::WeakRef<gtk::ScrolledWindow>,
     backing: glib::WeakRef<gtk::DrawingArea>,
     render_generation: Rc<Cell<u64>>,
+    user_scroll_epoch: Rc<Cell<u64>>,
     generation: u64,
+    expected_user_scroll_epoch: u64,
     scroll: ScrollSnapshot,
     attempt: u8,
-) {
+}
+
+fn schedule_scroll_restore(state: ScrollRestore) {
     glib::idle_add_local_once(move || {
-        if render_generation.get() != generation {
+        if state.render_generation.get() != state.generation
+            || state.user_scroll_epoch.get() != state.expected_user_scroll_epoch
+        {
             return;
         }
-        let (Some(view), Some(scrolled)) = (view.upgrade(), scrolled.upgrade()) else {
+        let (Some(view), Some(scrolled)) = (state.view.upgrade(), state.scrolled.upgrade()) else {
             return;
         };
-        if !restore_scroll(&view, &scrolled, scroll, attempt < 2) {
-            schedule_scroll_restore(
-                view.downgrade(),
-                scrolled.downgrade(),
-                backing.clone(),
-                render_generation.clone(),
-                generation,
-                scroll,
-                attempt + 1,
-            );
+        let scroll = state.scroll;
+        if !restore_scroll(&view, &scrolled, scroll, state.attempt < 2) {
+            let mut retry = state;
+            retry.attempt += 1;
+            schedule_scroll_restore(retry);
             return;
         }
-        if let Some(backing) = backing.upgrade() {
+        if let Some(backing) = state.backing.upgrade() {
             backing.queue_draw();
         }
     });
@@ -949,6 +998,7 @@ fn schedule_scroll_restore(
 pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
     let had_content = tab.buffer.char_count() > 0;
     let scroll = capture_scroll(&tab.view, &tab.scrolled);
+    let expected_user_scroll_epoch = tab.user_scroll_epoch.get();
     let generation = tab.render_generation.get().wrapping_add(1);
     tab.render_generation.set(generation);
     let buf = tab.buffer.clone();
@@ -1004,15 +1054,17 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
         // buffer. A newer render invalidates this callback. Initial
         // loads do not need restoration and must not overwrite a scroll
         // position established while the window is being laid out.
-        schedule_scroll_restore(
-            tab.view.downgrade(),
-            tab.scrolled.downgrade(),
-            tab.backing.downgrade(),
-            tab.render_generation.clone(),
+        schedule_scroll_restore(ScrollRestore {
+            view: tab.view.downgrade(),
+            scrolled: tab.scrolled.downgrade(),
+            backing: tab.backing.downgrade(),
+            render_generation: tab.render_generation.clone(),
+            user_scroll_epoch: tab.user_scroll_epoch.clone(),
             generation,
+            expected_user_scroll_epoch,
             scroll,
-            0,
-        );
+            attempt: 0,
+        });
     } else {
         let backing = tab.backing.clone();
         glib::idle_add_local_once(move || backing.queue_draw());
@@ -1840,6 +1892,33 @@ mod tests {
         assert!(
             (adjustment.value() - expected).abs() <= 3.0,
             "pending-parse scroll was overwritten: expected={expected}, after={}",
+            adjustment.value()
+        );
+
+        // A user scroll after the snapshot is applied must win over the
+        // deferred restore for that snapshot. Emit GTK's native keybinding
+        // notification, then set the resulting nonzero test position.
+        render(&tab, &appended);
+        tab.scrolled
+            .emit_scroll_child(gtk::ScrollType::PageForward, false);
+        let user_target = ((adjustment.upper() - adjustment.page_size()) / 4.0).max(0.0);
+        adjustment.set_value(user_target);
+        let user_expected = adjustment.value();
+        drain();
+        assert!(
+            (adjustment.value() - user_expected).abs() <= 3.0,
+            "newer user scroll was overwritten: expected={user_expected}, after={}",
+            adjustment.value()
+        );
+
+        render(&tab, &appended);
+        tab.scrolled
+            .emit_scroll_child(gtk::ScrollType::Start, false);
+        adjustment.set_value(0.0);
+        drain();
+        assert!(
+            adjustment.value().abs() <= 0.5,
+            "newer keyboard scroll to top was overwritten: after={}",
             adjustment.value()
         );
     }
