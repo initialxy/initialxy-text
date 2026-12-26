@@ -1,8 +1,9 @@
-use crate::commands::{self, Action, PaletteItem, PaletteTarget};
+use crate::commands::{Action, PaletteTarget};
 use crate::config::{self, Config};
 use crate::editor::{self, EditorTab};
 use crate::find;
 use crate::language;
+use crate::palette::{Palette, PaletteMode};
 use crate::preview::{self, PreviewTab};
 use glib::prelude::*;
 use gtk4 as gtk;
@@ -211,14 +212,6 @@ pub enum Dir {
     Down,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum PaletteMode {
-    Commands,
-    QuickOpen,
-    GoToLine,
-    SetLanguage,
-}
-
 #[derive(Clone, Copy)]
 enum FindAction {
     Prev,
@@ -265,18 +258,8 @@ pub struct App {
     /// Generation counter for find jobs; shared with the worker so
     /// stale jobs are discarded before computing and on apply.
     pub find_gen: Arc<AtomicU64>,
-    // palette
-    pub palette_blocker: gtk::Box,
-    pub palette_box: gtk::Box,
-    pub palette_entry: gtk::Entry,
-    pub palette_rows: gtk::Box,
-    pub palette_scroll: gtk::ScrolledWindow,
-    pub palette_mode: PaletteMode,
-    pub palette_items: Vec<PaletteItem>,
-    pub palette_selected: usize,
-    /// Directory shown by Quick Open: one level only, navigated by
-    /// drilling into subdirectories (never a recursive walk).
-    pub quick_open_dir: PathBuf,
+    // Reusable palette component; providers and activation stay here/host.
+    pub palette: Palette,
     // state
     pub pending_k: bool,
     /// Generation counters for one-shot debounce timers. Each schedule
@@ -371,31 +354,10 @@ impl App {
         find_box.append(&error_label);
         find_box.set_visible(false);
         overlay.add_overlay(&find_box);
-        // Palette: dim blocker + centered box.
-        let palette_blocker = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        palette_blocker.set_hexpand(true);
-        palette_blocker.set_vexpand(true);
-        palette_blocker.add_css_class("palette-blocker");
-        palette_blocker.set_visible(false);
-        overlay.add_overlay(&palette_blocker);
-        let palette_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        palette_box.set_halign(gtk::Align::Center);
-        palette_box.set_valign(gtk::Align::Center);
-        palette_box.set_width_request(620);
-        palette_box.add_css_class("palette");
-        palette_box.set_visible(false);
-        let palette_entry = gtk::Entry::builder()
-            .placeholder_text("Type a command or search files…")
-            .build();
-        let palette_rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let palette_scroll = gtk::ScrolledWindow::builder()
-            .child(&palette_rows)
-            .height_request(320)
-            .vexpand(true)
-            .build();
-        palette_box.append(&palette_entry);
-        palette_box.append(&palette_scroll);
-        overlay.add_overlay(&palette_box);
+        // Palette is a reusable component; the host only mounts it.
+        let palette = Palette::new();
+        overlay.add_overlay(palette.blocker());
+        overlay.add_overlay(palette.container());
 
         window.set_child(Some(&overlay));
 
@@ -431,15 +393,7 @@ impl App {
             find_current: 0,
             worker: crate::worker::Worker::spawn(),
             find_gen: Arc::new(AtomicU64::new(0)),
-            palette_blocker,
-            palette_box,
-            palette_entry,
-            palette_rows,
-            palette_scroll,
-            palette_mode: PaletteMode::Commands,
-            palette_items: Vec::new(),
-            palette_selected: 0,
-            quick_open_dir: PathBuf::from("."),
+            palette,
             pending_k: false,
             pending_k_gen: 0,
             autofill_gen: Arc::new(AtomicU64::new(0)),
@@ -1501,7 +1455,7 @@ paned:hover {{ background: @accent_color; }}
 
     // ---------- find / replace ----------
 
-    pub fn wire_ui(&self) {
+    pub fn wire_ui(&mut self) {
         self.wire_find();
         self.wire_palette();
     }
@@ -1957,12 +1911,21 @@ paned:hover {{ background: @accent_color; }}
 
     // ---------- palette ----------
 
-    fn wire_palette(&self) {
+    fn wire_palette(&mut self) {
         let app = self_rc();
-        self.palette_entry.connect_changed(move |_| {
-            // try_borrow_mut: opening the palette calls set_text("")
-            // while handle_key holds a borrow; open_palette refreshes
-            // explicitly right after, so skipping here is safe.
+        let callback: crate::palette::ActivationCallback = Rc::new(move |target| {
+            if let Some(app) = app.upgrade() {
+                if let Ok(mut app) = app.try_borrow_mut() {
+                    app.activate_palette_target(target);
+                }
+            }
+        });
+        self.palette.set_activation_callback(callback);
+
+        let app = self_rc();
+        self.palette.entry.connect_changed(move |_| {
+            // Opening the palette clears the entry while the host may already
+            // be borrowed; open_palette refreshes explicitly afterwards.
             if let Some(app) = app.upgrade() {
                 if let Ok(mut app) = app.try_borrow_mut() {
                     app.refresh_palette();
@@ -1997,65 +1960,15 @@ paned:hover {{ background: @accent_color; }}
                 _ => glib::Propagation::Proceed,
             }
         });
-        self.palette_entry.add_controller(ctrl);
+        self.palette.entry.add_controller(ctrl);
     }
 
-    /// The nth row button in palette_rows (skipping the group header
-    /// label, which is not a Button).
-    fn palette_row_widget(&self, index: usize) -> Option<gtk::Button> {
-        let mut seen = 0;
-        let mut child = self.palette_rows.first_child();
-        while let Some(c) = child {
-            let next = c.next_sibling();
-            if let Ok(btn) = c.downcast::<gtk::Button>() {
-                if seen == index {
-                    return Some(btn);
-                }
-                seen += 1;
-            }
-            child = next;
-        }
-        None
-    }
-
-    /// Move the highlight without rebuilding the rows (a rebuild
-    /// resets the scroll position and loses the selection off-screen).
     fn palette_move(&mut self, delta: isize) {
-        if self.palette_items.is_empty() {
-            return;
-        }
-        let n = self.palette_items.len() as isize;
-        let prev = self.palette_selected;
-        self.palette_selected = ((self.palette_selected as isize + delta).rem_euclid(n)) as usize;
-        if let Some(old) = self.palette_row_widget(prev) {
-            old.remove_css_class("active");
-        }
-        if let Some(new) = self.palette_row_widget(self.palette_selected) {
-            new.add_css_class("active");
-        }
-        self.palette_scroll_into_view();
-    }
-
-    /// Adjust the scroll viewport so the selected row is fully visible.
-    fn palette_scroll_into_view(&self) {
-        let Some(row) = self.palette_row_widget(self.palette_selected) else {
-            return;
-        };
-        let Some(alloc) = row.compute_bounds(&self.palette_rows) else {
-            return;
-        };
-        let adj = self.palette_scroll.vadjustment();
-        let (value, page) = (adj.value(), adj.page_size());
-        let (top, bottom) = (alloc.y() as f64, (alloc.y() + alloc.height()) as f64);
-        if top < value {
-            adj.set_value(top);
-        } else if bottom > value + page {
-            adj.set_value(bottom - page);
-        }
+        self.palette.move_selection(delta);
     }
 
     fn toggle_palette(&mut self) {
-        if self.palette_box.is_visible() {
+        if self.palette.is_visible() {
             self.close_palette();
         } else {
             self.open_palette(PaletteMode::Commands);
@@ -2063,151 +1976,26 @@ paned:hover {{ background: @accent_color; }}
     }
     fn open_palette(&mut self, mode: PaletteMode) {
         if mode == PaletteMode::QuickOpen {
-            // Always start at the cwd; drill down from there.
-            self.quick_open_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+            self.palette.reset_quick_open();
         }
-        self.palette_mode = mode;
-        self.palette_entry.set_text("");
-        self.palette_blocker.set_visible(true);
-        self.palette_box.set_visible(true);
-
+        self.palette.open(mode);
         self.refresh_palette();
-        self.palette_entry.grab_focus();
+        self.palette.entry.grab_focus();
     }
     fn close_palette(&mut self) {
-        self.palette_blocker.set_visible(false);
-        self.palette_box.set_visible(false);
+        self.palette.close();
     }
 
     fn refresh_palette(&mut self) {
-        // Word-wise filtering is shared by every palette provider.
-        let query = self.palette_entry.text().to_string().to_lowercase();
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
-        self.palette_items.clear();
-        match self.palette_mode {
-            PaletteMode::Commands => {
-                for command in commands::COMMANDS {
-                    if words.is_empty() || matches(command.name) {
-                        self.palette_items.push(PaletteItem::action(command.action));
-                    }
-                }
-            }
-            PaletteMode::QuickOpen => {
-                if self.quick_open_dir.parent().is_some() {
-                    self.palette_items.push(PaletteItem {
-                        label: "..".into(),
-                        hint: String::new(),
-                        target: PaletteTarget::ParentDir,
-                    });
-                }
-                for path in list_dir_entries(&self.quick_open_dir) {
-                    let is_dir = path.is_dir();
-                    let name = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    if !words.is_empty() && !matches(&name) {
-                        continue;
-                    }
-                    let target = if is_dir {
-                        PaletteTarget::NavigateDir(path.clone())
-                    } else {
-                        PaletteTarget::OpenPath(path.clone())
-                    };
-                    self.palette_items.push(PaletteItem {
-                        label: if is_dir { format!("{name}/") } else { name },
-                        hint: String::new(),
-                        target,
-                    });
-                }
-                self.palette_items.truncate(100);
-            }
-            PaletteMode::GoToLine => {
-                self.palette_items.push(PaletteItem {
-                    label: "Go to line…".into(),
-                    hint: String::new(),
-                    target: PaletteTarget::GoToLine,
-                });
-            }
-            PaletteMode::SetLanguage => {
-                for (name, id) in crate::language::language_names() {
-                    if words.is_empty() || matches(name) {
-                        self.palette_items.push(PaletteItem {
-                            label: name.to_string(),
-                            hint: String::new(),
-                            target: PaletteTarget::SetLanguage(if id.is_empty() {
-                                None
-                            } else {
-                                Some(id.to_string())
-                            }),
-                        });
-                    }
-                }
-            }
-        }
-        if self.palette_selected >= self.palette_items.len() {
-            self.palette_selected = 0;
-        }
-        self.rebuild_palette_rows();
-    }
-
-    fn rebuild_palette_rows(&self) {
-        while let Some(c) = self.palette_rows.first_child() {
-            self.palette_rows.remove(&c);
-        }
-        // Group header: "Commands" / current dir for Quick Open.
-        if !self.palette_items.is_empty() {
-            let header = match self.palette_mode {
-                PaletteMode::Commands => "Commands".to_string(),
-                PaletteMode::QuickOpen => {
-                    format!("Files — {}", self.quick_open_dir.display())
-                }
-                PaletteMode::GoToLine => String::new(),
-                PaletteMode::SetLanguage => "Languages".to_string(),
-            };
-            if !header.is_empty() {
-                let h = gtk::Label::new(Some(&header));
-                h.set_halign(gtk::Align::Start);
-                h.add_css_class("palette-group");
-                self.palette_rows.append(&h);
-            }
-        }
-        for (i, item) in self.palette_items.iter().enumerate() {
-            let btn = gtk::Button::new();
-            btn.add_css_class("palette-row");
-            if i == self.palette_selected {
-                btn.add_css_class("active");
-            }
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-            let name_label = gtk::Label::new(Some(&item.label));
-            name_label.set_halign(gtk::Align::Start);
-            name_label.set_hexpand(true);
-            row.append(&name_label);
-            if !item.hint.is_empty() {
-                let k = gtk::Label::new(Some(&item.hint));
-                k.add_css_class("kbd");
-                row.append(&k);
-            }
-            btn.set_child(Some(&row));
-            let target = item.target.clone();
-            let app = self_rc();
-            btn.connect_clicked(move |_| {
-                if let Some(app) = app.upgrade() {
-                    let mut app = app.borrow_mut();
-                    app.activate_palette_target(target.clone());
-                }
-            });
-            self.palette_rows.append(&btn);
-        }
+        self.palette.refresh();
     }
 
     fn activate_palette_item(&mut self) {
-        let Some(item) = self.palette_items.get(self.palette_selected).cloned() else {
+        let Some(item) = self.palette.selected_item() else {
             return;
         };
         if item.target == PaletteTarget::GoToLine {
-            let query = self.palette_entry.text().to_string();
+            let query = self.palette.query();
             self.close_palette();
             if let Ok(n) = query.trim().parse::<i32>() {
                 self.goto_line(n);
@@ -2217,30 +2005,10 @@ paned:hover {{ background: @accent_color; }}
         self.activate_palette_target(item.target);
     }
 
-    /// Quick Open navigation stays in the palette; all other destinations
-    /// close it and are executed by the host.
     fn activate_palette_target(&mut self, target: PaletteTarget) {
-        if self.palette_mode == PaletteMode::QuickOpen {
-            match &target {
-                PaletteTarget::ParentDir => {
-                    if let Some(parent) = self.quick_open_dir.parent() {
-                        self.quick_open_dir = parent.to_path_buf();
-                        self.palette_entry.set_text("");
-                        self.refresh_palette();
-                    }
-                    return;
-                }
-                PaletteTarget::NavigateDir(path) => {
-                    self.quick_open_dir = path.clone();
-                    self.palette_entry.set_text("");
-                    self.refresh_palette();
-                    return;
-                }
-                _ => {}
-            }
+        if let Some(target) = self.palette.activate_target(target) {
+            self.run_palette_target(target);
         }
-        self.close_palette();
-        self.run_palette_target(target);
     }
 
     fn run_palette_target(&mut self, target: PaletteTarget) {
@@ -2551,7 +2319,7 @@ paned:hover {{ background: @accent_color; }}
         }
 
         // Palette / find bar open: Esc closes (handled in their controllers too).
-        if self.palette_box.is_visible() {
+        if self.palette.is_visible() {
             if keyval == gtk::gdk::Key::Escape {
                 self.close_palette();
                 return true;
@@ -2831,45 +2599,6 @@ fn show_choice(
             callback(idx);
         },
     );
-}
-
-/// Quick Open: list ONE directory level (like `ls`), never recursive.
-/// Directories first, then files, each alphabetical (case-insensitive).
-/// Hidden entries are skipped. A single `read_dir` is a short job by
-/// design — no walking, no stat-heavy mtime sorting.
-fn list_dir_entries(dir: &std::path::Path) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            dirs.push(path);
-        } else {
-            files.push(path);
-        }
-    }
-    let by_name = |a: &PathBuf, b: &PathBuf| {
-        a.file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_lowercase()
-            .cmp(
-                &b.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_lowercase(),
-            )
-    };
-    dirs.sort_by(by_name);
-    files.sort_by(by_name);
-    dirs.into_iter().chain(files).collect()
 }
 
 fn is_config_path(path: Option<&std::path::Path>) -> bool {
@@ -3175,33 +2904,6 @@ mod tests {
         let _ = std::fs::remove_file(p1);
         let _ = std::fs::remove_file(p2);
     }
-    #[test]
-    fn list_dir_entries_one_level_dirs_first() {
-        let root = std::env::temp_dir().join(format!("initialxy-listdir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("zeta")).unwrap();
-        std::fs::create_dir_all(root.join("Alpha")).unwrap();
-        std::fs::create_dir_all(root.join("zeta/nested")).unwrap();
-        std::fs::write(root.join("zeta/nested/deep.rs"), "").unwrap();
-        std::fs::write(root.join("beta.rs"), "").unwrap();
-        std::fs::write(root.join("Alpha.rs"), "").unwrap();
-        std::fs::write(root.join(".hidden"), "").unwrap();
-        std::fs::create_dir_all(root.join(".hdir")).unwrap();
-
-        let names: Vec<String> = list_dir_entries(&root)
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        // Dirs first (alpha order, case-insensitive), then files;
-        // nested contents and hidden entries never appear.
-        assert_eq!(names, vec!["Alpha", "zeta", "Alpha.rs", "beta.rs"]);
-        assert_eq!(
-            list_dir_entries(&root.join("missing")),
-            Vec::<PathBuf>::new()
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     fn tag_names_at(ed: &EditorTab, offset: i32) -> Vec<String> {
         ed.buffer
             .iter_at_offset(offset)
@@ -3250,14 +2952,14 @@ mod tests {
     }
     #[test]
     fn commands_have_unique_actions() {
-        let mut actions: Vec<_> = commands::COMMANDS
+        let mut actions: Vec<_> = crate::commands::COMMANDS
             .iter()
             .map(|command| command.action)
             .collect();
         actions.sort_unstable();
         actions.dedup();
-        assert_eq!(actions.len(), commands::COMMANDS.len());
-        assert!(!commands::COMMANDS.is_empty());
+        assert_eq!(actions.len(), crate::commands::COMMANDS.len());
+        assert!(!crate::commands::COMMANDS.is_empty());
     }
     #[gtk::test]
     fn handle_key_ctrl_n_and_tab_cycle() {
