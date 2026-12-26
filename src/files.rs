@@ -69,9 +69,90 @@ pub fn list_dir_entries(dir: &Path) -> Vec<PathBuf> {
     dirs.into_iter().chain(files).collect()
 }
 
+/// Resolve a Quick Open path expression against `base` (the Quick Open
+/// "current directory"), bash-style: a leading `~` expands to the home
+/// directory, a leading `/` is absolute, and `.`/`..` are normalized
+/// lexically (no filesystem access). An empty expression resolves to `base`.
+pub fn resolve_quick_path(base: &Path, expr: &str) -> PathBuf {
+    let expr = expr.trim();
+    if expr.is_empty() {
+        return base.to_path_buf();
+    }
+    let mut out: Vec<std::ffi::OsString> = Vec::new();
+    let mut absolute = false;
+    fn push(
+        out: &mut Vec<std::ffi::OsString>,
+        absolute: &mut bool,
+        comp: std::path::Component<'_>,
+    ) {
+        use std::path::Component;
+        match comp {
+            Component::RootDir => *absolute = true,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name.to_os_string()),
+            Component::Prefix(_) => {}
+        }
+    }
+    if expr == "~" || expr.starts_with("~/") {
+        absolute = true;
+        if let Some(home) = dirs::home_dir() {
+            for comp in home.components() {
+                push(&mut out, &mut absolute, comp);
+            }
+        }
+        for comp in Path::new(&expr[1..]).components() {
+            push(&mut out, &mut absolute, comp);
+        }
+    } else if expr.starts_with('/') {
+        absolute = true;
+        for comp in Path::new(expr).components() {
+            push(&mut out, &mut absolute, comp);
+        }
+    } else {
+        for comp in base.components() {
+            push(&mut out, &mut absolute, comp);
+        }
+        for comp in Path::new(expr).components() {
+            push(&mut out, &mut absolute, comp);
+        }
+    }
+    let mut path = PathBuf::new();
+    if absolute {
+        path.push("/");
+    }
+    for part in out {
+        path.push(part);
+    }
+    path
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resolve_quick_path_expands_home_dotdot_and_absolute() {
+        let base = Path::new("/home/user/proj/src");
+        assert_eq!(
+            resolve_quick_path(base, "../lib"),
+            PathBuf::from("/home/user/proj/lib")
+        );
+        assert_eq!(
+            resolve_quick_path(base, "./a/./b"),
+            PathBuf::from("/home/user/proj/src/a/b")
+        );
+        assert_eq!(
+            resolve_quick_path(base, "/etc/hosts"),
+            PathBuf::from("/etc/hosts")
+        );
+        assert_eq!(resolve_quick_path(base, ""), base);
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(resolve_quick_path(base, "~"), home);
+            assert_eq!(resolve_quick_path(base, "~/docs"), home.join("docs"));
+        }
+    }
 
     #[test]
     fn atomic_save_round_trips_without_temp_file() {

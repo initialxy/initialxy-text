@@ -197,7 +197,7 @@ impl App {
         // (zoom); every color below is a GTK theme variable.
         let css = format!(
             r#"
-.tabbar {{ border-bottom: 1px solid @borders; min-height: 36px; }}
+.tabbar {{ border-bottom: 1px solid @borders; min-height: 36px; background: @window_bg_color; }}
 .tabbar .tab {{ border-right: 1px solid @borders; }}
 .tabbar .tab.active {{ box-shadow: inset 0 2px 0 @accent_color; }}
 .tabbar .tab button {{ background: transparent; border: none; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
@@ -264,7 +264,35 @@ paned:hover {{ background: @accent_color; }}
     // ---------- pane tree ----------
 
     fn rebuild_root(&mut self) {
-        self.pane_view.rebuild(&self.workspace);
+        let app = self.self_rc();
+        let on_resize: crate::pane_view::PanedResizeCallback =
+            Rc::new(move |first, second, fraction| {
+                if let Some(app) = app.upgrade() {
+                    if let Ok(mut app) = app.try_borrow_mut() {
+                        app.workspace
+                            .apply_split_fraction(&first, &second, fraction);
+                    }
+                }
+            });
+        let fraction_app = self.self_rc();
+        let fraction_for: crate::pane_view::PanedFractionCallback =
+            Rc::new(move |first, second| {
+                let Some(app) = fraction_app.upgrade() else {
+                    return 0.5;
+                };
+                let Ok(app) = app.try_borrow() else {
+                    return 0.5;
+                };
+                let s1: f64 = first.iter().map(|id| app.workspace.leaf_weight(*id)).sum();
+                let s2: f64 = second.iter().map(|id| app.workspace.leaf_weight(*id)).sum();
+                if s1 + s2 <= 0.0 {
+                    0.5
+                } else {
+                    s1 / (s1 + s2)
+                }
+            });
+        self.pane_view
+            .rebuild(&self.workspace, on_resize, fraction_for);
     }
 
     fn make_leaf(&mut self) -> LeafId {
@@ -305,6 +333,7 @@ paned:hover {{ background: @accent_color; }}
         let close = self.tab_close_callback();
         self.pane_view
             .refresh_leaf(&self.workspace, &self.tabs, leaf_id, activate, close);
+        self.sync_findbar_margin();
     }
 
     fn refresh_all_leaves(&mut self) {
@@ -321,7 +350,25 @@ paned:hover {{ background: @accent_color; }}
             self.refresh_leaf(leaf_id);
             self.focus_active_view(leaf_id);
             self.refresh_loading_preview(leaf_id);
+            // The find bar searches the focused tab; switching tabs
+            // must re-run the current query against the new document.
+            if self.find.container().is_visible() {
+                self.refresh_find();
+            }
         }
+    }
+
+    /// Keep the find bar's top margin equal to its side margins when
+    /// the focused leaf has no tab bar, and below the tab bar when it
+    /// does (so it never covers tab names).
+    fn sync_findbar_margin(&self) {
+        let multi_tab = self
+            .workspace
+            .focused_leaf_state()
+            .is_some_and(|leaf| leaf.tabs.len() > 1);
+        self.find
+            .container()
+            .set_margin_top(if multi_tab { 48 } else { 12 });
     }
 
     fn focus_active_view(&self, leaf_id: LeafId) {
@@ -397,6 +444,9 @@ paned:hover {{ background: @accent_color; }}
         }
         self.refresh_leaf(leaf_id);
         self.focus_active_view(leaf_id);
+        if self.find.container().is_visible() {
+            self.refresh_find();
+        }
     }
 
     fn wire_editor(&self, editor: &Rc<RefCell<EditorTab>>) {
@@ -428,6 +478,29 @@ paned:hover {{ background: @accent_color; }}
                 }
             }
         });
+        // Clicking into a pane's editor must make that pane the
+        // focused leaf, or focused-editor actions (Ctrl+Z, save, find)
+        // keep targeting whichever leaf was focused last — e.g. a side
+        // preview — even though the editor has keyboard focus.
+        let app_focus = self.self_rc();
+        let ed_focus = editor.clone();
+        let focus_ctrl = gtk::EventControllerFocus::new();
+        focus_ctrl.connect_enter(move |_| {
+            let Some(app) = app_focus.upgrade() else {
+                return;
+            };
+            let Ok(app_b) = app.try_borrow() else {
+                return;
+            };
+            let leaf_id = app_b.locate_editor(&ed_focus).map(|(leaf_id, _)| leaf_id);
+            drop(app_b);
+            if let Some(leaf_id) = leaf_id {
+                if let Ok(mut a) = app.try_borrow_mut() {
+                    a.workspace.focused_leaf = Some(leaf_id);
+                }
+            }
+        });
+        editor.borrow().view.add_controller(focus_ctrl);
         let app2 = self.self_rc();
         let ed2 = editor.clone();
         editor.borrow().buffer.connect_cursor_moved(move |_| {
@@ -534,17 +607,36 @@ paned:hover {{ background: @accent_color; }}
             return;
         }
 
+        // A clean Untitled is just a placeholder: opening a real file
+        // replaces it. Dirty Untitled tabs are kept (they have work).
+        let stale_untitled: Vec<TabEntry> = self
+            .tabs
+            .values()
+            .filter(|tab| {
+                matches!(&tab.kind, TabKind::Editor(e)
+                    if e.borrow().path.is_none() && !e.borrow().dirty)
+            })
+            .cloned()
+            .collect();
         // The tab appears immediately; its contents arrive via Load.
         let entry = self.new_editor_entry(Some(path.clone()));
         let (leaf_id, _created) = self.root_or_focused_leaf();
         let uid = entry.uid;
-        self.add_tab_to_leaf(leaf_id, entry);
+        self.add_tab_to_leaf(leaf_id, entry.clone());
+        for stale in stale_untitled {
+            if stale.uid != entry.uid {
+                self.remove_tab_entry(&stale);
+            }
+        }
         self.workspace.focused_leaf = Some(leaf_id);
         // Keep the original open path's structural refresh: it re-establishes
         // stack ownership and focus after a file tab is added.
         self.rebuild_root();
         self.refresh_leaf(leaf_id);
         self.focus_active_view(leaf_id);
+        if self.find.container().is_visible() {
+            self.refresh_find();
+        }
         self.worker.submit(crate::worker::Job::Load { uid, path });
     }
 
@@ -823,6 +915,9 @@ paned:hover {{ background: @accent_color; }}
             self.refresh_leaf(id);
             self.focus_active_view(id);
             self.refresh_loading_preview(id);
+            if self.find.container().is_visible() {
+                self.refresh_find();
+            }
         }
     }
 
@@ -861,7 +956,9 @@ paned:hover {{ background: @accent_color; }}
             }
             self.workspace.remove_tab(tab.uid);
             self.pane_view.remove_tab(source_id, &tab);
+            let new_weight = self.workspace.new_leaf_weight();
             let new_leaf = self.make_leaf();
+            self.workspace.weights.insert(new_leaf, new_weight);
             self.workspace
                 .split_leaf(source_id, new_leaf, horizontal, new_first);
             self.add_tab_to_leaf(new_leaf, tab);
@@ -878,7 +975,11 @@ paned:hover {{ background: @accent_color; }}
         let Some(source_id) = self.workspace.focused_leaf else {
             return;
         };
+        // The new pane takes the mean weight (1/(n+1) of the total);
+        // existing panes keep their relative proportions.
+        let new_weight = self.workspace.new_leaf_weight();
         let new_leaf = self.make_leaf();
+        self.workspace.weights.insert(new_leaf, new_weight);
         self.workspace
             .split_leaf(source_id, new_leaf, horizontal, new_first);
         self.add_tab_to_leaf(new_leaf, entry);
@@ -926,7 +1027,10 @@ paned:hover {{ background: @accent_color; }}
             return;
         }
 
-        let entry = self.preview.create_tab(path.clone(), &mut self.workspace);
+        let entry = self
+            .preview
+            .create_tab(path.clone(), &mut self.workspace, self.zoom);
+        self.wire_preview_focus(&entry);
         self.tabs.insert(entry.uid, entry.clone());
         if side {
             self.split_with_new_tab(entry, true, false);
@@ -938,6 +1042,44 @@ paned:hover {{ background: @accent_color; }}
         // Attach first, then submit the initial snapshot. focus/activation
         // retries will cover a loading preview if another job supersedes it.
         self.submit_preview_for(&editor);
+    }
+
+    /// Record the preview's leaf as focused when its view gains
+    /// keyboard focus, mirroring the editor focus-in wiring.
+    fn wire_preview_focus(&self, entry: &TabEntry) {
+        let TabKind::Preview(preview) = &entry.kind else {
+            return;
+        };
+        let app = self.self_rc();
+        let preview = preview.clone();
+        let view = preview.borrow().view.clone();
+        let focus_ctrl = gtk::EventControllerFocus::new();
+        focus_ctrl.connect_enter(move |_| {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let Ok(app_b) = app.try_borrow() else {
+                return;
+            };
+            let leaf_id = app_b.tabs.iter().find_map(|(uid, tab)| {
+                let TabKind::Preview(candidate) = &tab.kind else {
+                    return None;
+                };
+                Rc::ptr_eq(candidate, &preview).then(|| {
+                    app_b
+                        .workspace
+                        .tab_location(*uid)
+                        .map(|(leaf_id, _)| leaf_id)
+                })?
+            });
+            drop(app_b);
+            if let Some(leaf_id) = leaf_id {
+                if let Ok(mut a) = app.try_borrow_mut() {
+                    a.workspace.focused_leaf = Some(leaf_id);
+                }
+            }
+        });
+        view.add_controller(focus_ctrl);
     }
 
     /// Submit a parse job for the editor's preview tabs (one job per
@@ -1066,6 +1208,7 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn open_find(&mut self, replace: bool) {
+        self.sync_findbar_margin();
         self.find.open(replace);
         self.refresh_find();
     }
@@ -1243,6 +1386,14 @@ paned:hover {{ background: @accent_color; }}
                     app.activate_palette_item();
                     glib::Propagation::Stop
                 }
+                gtk::gdk::Key::Tab => {
+                    if app.palette.is_quick_open() {
+                        app.palette.complete_tab();
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
                 gtk::gdk::Key::Escape => {
                     app.close_palette();
                     glib::Propagation::Stop
@@ -1265,9 +1416,8 @@ paned:hover {{ background: @accent_color; }}
         }
     }
     fn open_palette(&mut self, mode: PaletteMode) {
-        if mode == PaletteMode::QuickOpen {
-            self.palette.reset_quick_open();
-        }
+        // Quick Open deliberately keeps its last `cd` directory
+        // across openings; only the query is cleared.
         self.palette.open(mode);
         self.refresh_palette();
         self.palette.entry.grab_focus();
@@ -1281,6 +1431,12 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn activate_palette_item(&mut self) {
+        if self.palette.is_quick_open() {
+            if let Some(target) = self.palette.enter_quick_open() {
+                self.activate_palette_target(target);
+            }
+            return;
+        }
         let Some(item) = self.palette.selected_item() else {
             return;
         };
@@ -1438,6 +1594,12 @@ paned:hover {{ background: @accent_color; }}
         self.apply_css();
         let zoom = self.zoom;
         self.each_editor(|e| e.borrow().apply_font(zoom));
+        // Preview tabs share the editor zoom (Ctrl+/− affects them too).
+        self.each_tab(|tab| {
+            if let TabKind::Preview(preview) = &tab.kind {
+                preview.borrow().set_body_size(zoom);
+            }
+        });
     }
     fn toggle_fullscreen(&self) {
         if self.window.is_fullscreen() {
@@ -2226,6 +2388,48 @@ mod tests {
         app.borrow_mut().open_path(second.clone());
         assert_eq!(tab_counts(&app.borrow()), vec![2]);
         let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
+    }
+
+    #[gtk::test]
+    fn clicking_editor_view_makes_its_leaf_focused() {
+        let app = test_app();
+        app.borrow_mut().new_tab();
+        let first_leaf = focused_leaf(&app.borrow());
+        let first_editor = app.borrow().focused_editor().unwrap();
+        // Split a second pane; focus moves to the new leaf.
+        let entry = app.borrow_mut().new_editor_entry(None);
+        app.borrow_mut().split_with_new_tab(entry, true, false);
+        assert_ne!(focused_leaf(&app.borrow()), first_leaf);
+        // Clicking back into the first pane's editor view must make
+        // it the focused leaf again (this is what Ctrl+Z relies on).
+        first_editor.borrow().view.grab_focus();
+        assert_eq!(focused_leaf(&app.borrow()), first_leaf);
+    }
+
+    #[gtk::test]
+    fn open_path_closes_clean_untitled_but_keeps_dirty_one() {
+        let app = test_app();
+        let file = tmp_file("untitled-close.rs", "fn x() {}\n");
+        app.borrow_mut().new_tab(); // clean Untitled placeholder
+        app.borrow_mut().open_path(file.clone());
+        assert_eq!(
+            tab_counts(&app.borrow()),
+            vec![1],
+            "clean Untitled should close"
+        );
+        // A dirty Untitled has work and must survive opening a file.
+        app.borrow_mut().new_tab();
+        let editor = app.borrow().focused_editor().unwrap();
+        editor.borrow_mut().set_text("unsaved work");
+        let second = tmp_file("untitled-dirty.rs", "fn y() {}\n");
+        app.borrow_mut().open_path(second.clone());
+        assert_eq!(
+            tab_counts(&app.borrow()),
+            vec![2],
+            "dirty Untitled must be kept"
+        );
+        let _ = std::fs::remove_file(file);
         let _ = std::fs::remove_file(second);
     }
 

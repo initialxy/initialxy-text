@@ -157,6 +157,11 @@ pub struct Workspace {
     pub tree: Tree,
     pub leaves: BTreeMap<LeafId, LeafState>,
     pub focused_leaf: Option<LeafId>,
+    /// Relative pane weights: a leaf's share of its parent paned is
+    /// its weight over the sum of sibling-subtree weights. A new pane
+    /// takes the mean weight, i.e. 1/(n+1) of the total, while
+    /// existing panes keep their relative proportions.
+    pub weights: BTreeMap<LeafId, f64>,
     next_leaf_id: u64,
     next_tab_id: u64,
 }
@@ -167,6 +172,7 @@ impl Workspace {
             tree: Tree::Empty,
             leaves: BTreeMap::new(),
             focused_leaf: None,
+            weights: BTreeMap::new(),
             next_leaf_id: 1,
             next_tab_id: 1,
         }
@@ -182,7 +188,45 @@ impl Workspace {
         let id = LeafId(self.next_leaf_id);
         self.next_leaf_id += 1;
         self.leaves.insert(id, LeafState::new(id));
+        self.weights.insert(id, 1.0);
         id
+    }
+
+    pub fn leaf_weight(&self, id: LeafId) -> f64 {
+        self.weights.get(&id).copied().unwrap_or(1.0)
+    }
+
+    /// Weight of a new pane: the mean of the existing leaves' weights,
+    /// so it takes 1/(n+1) of the total while existing panes scale by
+    /// n/(n+1) and keep their relative proportions.
+    pub fn new_leaf_weight(&self) -> f64 {
+        if self.weights.is_empty() {
+            return 1.0;
+        }
+        self.weights.values().sum::<f64>() / self.weights.len() as f64
+    }
+
+    /// Rescale the weights of two sibling subtrees so the first takes
+    /// `fraction` of their combined weight, preserving each subtree's
+    /// internal ratios. Used when a divider is dragged.
+    pub fn apply_split_fraction(&mut self, first: &[LeafId], second: &[LeafId], fraction: f64) {
+        if !(0.0..1.0).contains(&fraction) {
+            return;
+        }
+        let s1: f64 = first.iter().map(|id| self.leaf_weight(*id)).sum();
+        let s2: f64 = second.iter().map(|id| self.leaf_weight(*id)).sum();
+        if s1 <= 0.0 || s2 <= 0.0 {
+            return;
+        }
+        let total = s1 + s2;
+        for id in first {
+            self.weights
+                .insert(*id, self.leaf_weight(*id) * (fraction * total / s1));
+        }
+        for id in second {
+            self.weights
+                .insert(*id, self.leaf_weight(*id) * ((1.0 - fraction) * total / s2));
+        }
     }
 
     pub fn attach_root(&mut self, id: LeafId) {
@@ -255,6 +299,7 @@ impl Workspace {
         if self.tree.contains_leaf(leaf_id) {
             self.tree.remove_leaf(leaf_id);
         }
+        self.weights.remove(&leaf_id);
         self.leaves.remove(&leaf_id);
         if self.focused_leaf == Some(leaf_id) {
             self.focused_leaf = self.all_leaves().first().copied();
@@ -323,6 +368,29 @@ fn overlap_1d(a: f64, alen: f64, b: f64, blen: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_pane_takes_mean_weight_preserving_existing_ratios() {
+        let mut ws = Workspace::new();
+        let a = ws.create_leaf();
+        ws.attach_root(a);
+        let b = ws.create_leaf();
+        ws.split_leaf(a, b, true, false);
+        assert!((ws.leaf_weight(a) - 1.0).abs() < 1e-9);
+        assert!((ws.leaf_weight(b) - 1.0).abs() < 1e-9);
+        // Drag the divider to 25% / 75%.
+        ws.apply_split_fraction(&[a], &[b], 0.25);
+        assert!((ws.leaf_weight(a) - 0.5).abs() < 1e-9);
+        assert!((ws.leaf_weight(b) - 1.5).abs() < 1e-9);
+        // A third pane takes the mean weight: 1/3 of the total,
+        // existing panes scale to 2/3 of their previous shares.
+        let c = ws.create_leaf();
+        ws.weights.insert(c, ws.new_leaf_weight());
+        let total: f64 = [a, b, c].iter().map(|id| ws.leaf_weight(*id)).sum();
+        assert!((ws.leaf_weight(a) / total - 1.0 / 6.0).abs() < 1e-9);
+        assert!((ws.leaf_weight(b) / total - 0.5).abs() < 1e-9);
+        assert!((ws.leaf_weight(c) / total - 1.0 / 3.0).abs() < 1e-9);
+    }
 
     #[test]
     fn split_and_collapse_preserve_leaf_order() {

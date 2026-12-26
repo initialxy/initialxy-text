@@ -12,6 +12,15 @@ use std::rc::Rc;
 
 pub type TabCallback = Rc<dyn Fn(LeafId, usize)>;
 
+/// A divider was dragged: the first/second subtree leaf ids and the
+/// first subtree's new share of the paned allocation.
+pub type PanedResizeCallback = Rc<dyn Fn(Vec<LeafId>, Vec<LeafId>, f64)>;
+
+/// Current share of a split's allocation belonging to its first
+/// subtree, read live from the workspace weights so a drag is not
+/// overridden when the window later resizes.
+pub type PanedFractionCallback = Rc<dyn Fn(&[LeafId], &[LeafId]) -> f64>;
+
 pub struct LeafView {
     pub container: gtk::Box,
     pub tabbar: gtk::Box,
@@ -59,8 +68,16 @@ impl PaneView {
     }
 
     /// Rebuild the pane hierarchy while retaining each leaf's existing
-    /// containers. This is called only for structural changes.
-    pub fn rebuild(&mut self, workspace: &Workspace) {
+    /// containers. This is called only for structural changes. Paned
+    /// positions are applied from the workspace's leaf weights once
+    /// the new hierarchy has an allocation; dragging a divider reports
+    /// back through `on_resize` so the weights follow the drag.
+    pub fn rebuild(
+        &mut self,
+        workspace: &Workspace,
+        on_resize: PanedResizeCallback,
+        fraction_for: PanedFractionCallback,
+    ) {
         for id in workspace.leaves.keys() {
             self.ensure_leaf(*id);
         }
@@ -86,7 +103,7 @@ impl PaneView {
             self.root_holder.append(&hint);
             return;
         }
-        let widget = build_tree_widget(&workspace.tree, &self.leaves);
+        let widget = build_tree_widget(&workspace.tree, &self.leaves, &on_resize, &fraction_for);
         self.root_holder.append(&widget);
     }
 
@@ -165,6 +182,7 @@ impl PaneView {
                     tab_box.add_css_class("active");
                 }
                 let button = gtk::Button::with_label(&tab.title());
+                button.set_has_frame(false);
                 button.set_hexpand(true);
                 let activate_for_tab = activate.clone();
                 button.connect_clicked(move |_| activate_for_tab(leaf_id, index));
@@ -177,6 +195,7 @@ impl PaneView {
                     tab_box.append(&dot);
                 } else {
                     let close_button = gtk::Button::with_label("×");
+                    close_button.set_has_frame(false);
                     close_button.add_css_class("tab-close");
                     let close_for_tab = close.clone();
                     close_button.connect_clicked(move |_| close_for_tab(leaf_id, index));
@@ -214,7 +233,24 @@ fn detach_container(container: &gtk::Widget) {
     }
 }
 
-fn build_tree_widget(tree: &Tree, leaves: &BTreeMap<LeafId, LeafView>) -> gtk::Widget {
+fn tree_leaves(tree: &Tree) -> Vec<LeafId> {
+    match tree {
+        Tree::Empty => Vec::new(),
+        Tree::Leaf(id) => vec![*id],
+        Tree::Split { first, second, .. } => {
+            let mut leaves = tree_leaves(first);
+            leaves.extend(tree_leaves(second));
+            leaves
+        }
+    }
+}
+
+fn build_tree_widget(
+    tree: &Tree,
+    leaves: &BTreeMap<LeafId, LeafView>,
+    on_resize: &PanedResizeCallback,
+    fraction_for: &PanedFractionCallback,
+) -> gtk::Widget {
     match tree {
         Tree::Empty => gtk::Box::new(gtk::Orientation::Vertical, 0).upcast(),
         Tree::Leaf(id) => leaves
@@ -233,12 +269,94 @@ fn build_tree_widget(tree: &Tree, leaves: &BTreeMap<LeafId, LeafView>) -> gtk::W
             } else {
                 gtk::Orientation::Vertical
             });
-            paned.set_start_child(Some(&build_tree_widget(first, leaves)));
-            paned.set_end_child(Some(&build_tree_widget(second, leaves)));
+            paned.set_start_child(Some(&build_tree_widget(
+                first,
+                leaves,
+                on_resize,
+                fraction_for,
+            )));
+            paned.set_end_child(Some(&build_tree_widget(
+                second,
+                leaves,
+                on_resize,
+                fraction_for,
+            )));
             paned.set_resize_start_child(true);
             paned.set_resize_end_child(true);
-            paned.set_shrink_start_child(false);
-            paned.set_shrink_end_child(false);
+            // Shrink must stay enabled: with it off, GTK resets the
+            // position to the start child's natural width on every
+            // allocation, fighting set_position.
+            paned.set_shrink_start_child(true);
+            paned.set_shrink_end_child(true);
+            // The tick callback owns the divider position: it
+            // applies the weight fraction whenever the paned's size
+            // changes. GTK 4.12 dropped allocation notifications
+            // and `map` fires before the final size is known, hence
+            // the tick. Drags are recorded from position notifies,
+            // but only from the second consecutive deviating
+            // notify: a layout reset produces exactly one, a drag
+            // many.
+            let horizontal = *horizontal;
+            let first_leaves = tree_leaves(first);
+            let second_leaves = tree_leaves(second);
+            let last_size = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+            let last_applied = std::rc::Rc::new(std::cell::Cell::new(-1));
+            let deviating = std::rc::Rc::new(std::cell::Cell::new(false));
+            let tick_fraction_for = fraction_for.clone();
+            let tick_first_leaves = first_leaves.clone();
+            let tick_second_leaves = second_leaves.clone();
+            let last_size_for_tick = last_size.clone();
+            let last_applied_for_tick = last_applied.clone();
+            let deviating_for_tick = deviating.clone();
+            paned.add_tick_callback(move |paned, _clock| {
+                let size = (paned.width(), paned.height());
+                if size.0 > 0 && size != last_size_for_tick.get() {
+                    last_size_for_tick.set(size);
+                    let total = if horizontal {
+                        paned.width()
+                    } else {
+                        paned.height()
+                    };
+                    if total > 0 {
+                        let new_pos = (tick_fraction_for(&tick_first_leaves, &tick_second_leaves)
+                            * total as f64) as i32;
+                        // Record before setting so the resulting
+                        // notify reads as our own apply.
+                        last_applied_for_tick.set(new_pos);
+                        deviating_for_tick.set(false);
+                        paned.set_position(new_pos);
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+            let on_resize = on_resize.clone();
+            let first_leaves = first_leaves.clone();
+            let second_leaves = second_leaves.clone();
+            let last_applied_for_notify = last_applied.clone();
+            let deviating_for_notify = deviating.clone();
+            paned.connect_position_notify(move |paned| {
+                let pos = paned.position();
+                if pos == last_applied_for_notify.get() {
+                    deviating_for_notify.set(false);
+                    return;
+                }
+                if deviating_for_notify.get() {
+                    let total = if horizontal {
+                        paned.width()
+                    } else {
+                        paned.height()
+                    };
+                    if total > 0 {
+                        on_resize(
+                            first_leaves.clone(),
+                            second_leaves.clone(),
+                            pos as f64 / total as f64,
+                        );
+                    }
+                } else {
+                    deviating_for_notify.set(true);
+                }
+            });
             paned.upcast()
         }
     }

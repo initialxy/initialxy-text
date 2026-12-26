@@ -24,10 +24,13 @@ pub struct PreviewTab {
 }
 
 impl PreviewTab {
-    pub fn new(source_path: PathBuf) -> Self {
+    /// `body_size` is the editor zoom (points); the preview body text
+    /// uses exactly that size and the editor's style-scheme colors, so
+    /// the two panes read as one document.
+    pub fn new(source_path: PathBuf, body_size: f64) -> Self {
         let buffer = gtk::TextBuffer::new(None);
         // Create the tag table in the buffer (apply inserts by name).
-        let _ = make_tags(&buffer);
+        let _ = make_tags(&buffer, body_size);
         let view = gtk::TextView::builder()
             .buffer(&buffer)
             .editable(false)
@@ -41,6 +44,10 @@ impl PreviewTab {
             .hexpand(true)
             .build();
         view.add_css_class("preview-view");
+        // Match the editor: background/foreground from the active
+        // GtkSourceView style scheme (Adwaita / Adwaita-dark), not the
+        // plain GTK theme colors a TextView would otherwise use.
+        install_preview_css();
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
@@ -49,6 +56,7 @@ impl PreviewTab {
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .max_content_width(640)
             .build();
+        scrolled.add_css_class("preview-scroll");
         Self {
             view,
             scrolled,
@@ -56,6 +64,16 @@ impl PreviewTab {
             source_path,
             loading: Cell::new(true),
             image_cache: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Re-apply the editor zoom to the size-bearing tags (Ctrl+/−).
+    pub fn set_body_size(&self, body_size: f64) {
+        let table = self.buffer.tag_table();
+        for (name, factor) in SIZED_TAGS {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_property("size", size_units(body_size, *factor));
+            }
         }
     }
 
@@ -69,33 +87,135 @@ impl PreviewTab {
     }
 }
 
-// Tags carry weight/size/family/underline only; colors come from the
-// system GTK theme (docs/REQUIREMENTS.md §3). body first: tags added later have
-// higher priority, so headings and inline styles must come after it.
-fn make_tags(buffer: &gtk::TextBuffer) -> HashMap<String, gtk::TextTag> {
+/// TextTag `size` is in points; the editor zoom is in pixels, so
+/// convert (1pt = 96/72 px) or the preview renders ~33% larger.
+fn size_units(body_size: f64, factor: f64) -> i32 {
+    (pango::SCALE as f64 * body_size * 0.75 * factor) as i32
+}
+
+/// Size-bearing tags and their factor relative to the body size.
+const SIZED_TAGS: &[(&str, f64)] = &[
+    ("body", 1.0),
+    ("h1", 1.9),
+    ("h2", 1.5),
+    ("h3", 1.3),
+    ("h4", 1.1),
+    ("codeblock", 0.92),
+    ("table", 0.92),
+];
+
+/// The active editor style scheme, matching `App::system_scheme`:
+/// `Adwaita-dark` when the system prefers dark, else `Adwaita`.
+fn active_scheme() -> Option<sourceview5::StyleScheme> {
+    let dark = gtk::Settings::default().is_some_and(|s| {
+        s.property::<gtk::InterfaceColorScheme>("gtk-interface-color-scheme")
+            == gtk::InterfaceColorScheme::Dark
+    });
+    sourceview5::StyleSchemeManager::default().scheme(if dark { "Adwaita-dark" } else { "Adwaita" })
+}
+
+fn scheme_color(
+    scheme: &sourceview5::StyleScheme,
+    style_id: &str,
+    prop: &str,
+) -> Option<gtk::gdk::RGBA> {
+    let style = scheme.style(style_id)?;
+    let value = match prop {
+        "background" => style.background()?,
+        _ => style.foreground()?,
+    };
+    gtk::gdk::RGBA::parse(&value).ok()
+}
+
+fn hex_color(color: &gtk::gdk::RGBA) -> String {
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        (color.red() * 255.0).round() as u32,
+        (color.green() * 255.0).round() as u32,
+        (color.blue() * 255.0).round() as u32
+    )
+}
+
+/// Paint the preview surface with the editor scheme's text
+/// background/foreground via a display CSS provider (gtk4-rs has no
+/// `override_*` helpers). Colors come from the scheme, never hardcoded.
+fn install_preview_css() {
+    let Some(scheme) = active_scheme() else {
+        return;
+    };
+    let Some(bg) = scheme_color(&scheme, "text", "background") else {
+        return;
+    };
+    let fg = scheme_color(&scheme, "text", "foreground");
+    let mut css = format!(".preview-view {{ background: {}; }}", hex_color(&bg));
+    if let Some(fg) = &fg {
+        css.push_str(&format!(".preview-view {{ color: {}; }}", hex_color(fg)));
+    }
+    css.push_str(&format!(
+        ".preview-scroll {{ background: {}; }}",
+        hex_color(&bg)
+    ));
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(&css);
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+}
+
+/// Shade the scheme background slightly toward the foreground so code
+/// blocks read as a distinct panel without introducing a new palette.
+fn panel_background(scheme: &sourceview5::StyleScheme) -> Option<gtk::gdk::RGBA> {
+    let bg = scheme_color(scheme, "text", "background")?;
+    let fg = scheme_color(scheme, "text", "foreground")?;
+    let mix = |a: f32, b: f32| a + (b - a) * 0.20;
+    Some(gtk::gdk::RGBA::new(
+        mix(bg.red(), fg.red()),
+        mix(bg.green(), fg.green()),
+        mix(bg.blue(), fg.blue()),
+        1.0,
+    ))
+}
+
+// Tags carry weight/size/family/underline, plus foreground/background
+// colors taken from the editor's style scheme (never hardcoded).
+// `body` first: tags added later have higher priority, so headings and
+// inline styles must come after it. Inline `code` sets no size on
+// purpose: it inherits the enclosing heading/body size.
+fn make_tags(buffer: &gtk::TextBuffer, body_size: f64) -> HashMap<String, gtk::TextTag> {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer
             .create_tag(Some(name), props)
             .unwrap_or_else(|| gtk::TextTag::new(Some(name)))
     };
+    let scheme = active_scheme();
+    let fg = |style_id: &str| {
+        scheme
+            .as_ref()
+            .and_then(|s| scheme_color(s, style_id, "foreground"))
+    };
     let mut m = HashMap::new();
-    m.insert("body".into(), mk("body", &[("size", &(pango::SCALE * 15))]));
+    let pt = |factor: f64| size_units(body_size, factor);
+    m.insert("body".into(), mk("body", &[("size", &pt(1.0))]));
     let mono = "monospace";
     m.insert(
         "h1".into(),
-        mk("h1", &[("weight", &700), ("size", &(pango::SCALE * 28))]),
+        mk("h1", &[("weight", &700), ("size", &pt(1.9))]),
     );
     m.insert(
         "h2".into(),
-        mk("h2", &[("weight", &700), ("size", &(pango::SCALE * 21))]),
+        mk("h2", &[("weight", &700), ("size", &pt(1.5))]),
     );
     m.insert(
         "h3".into(),
-        mk("h3", &[("weight", &700), ("size", &(pango::SCALE * 17))]),
+        mk("h3", &[("weight", &700), ("size", &pt(1.3))]),
     );
     m.insert(
         "h4".into(),
-        mk("h4", &[("weight", &700), ("size", &(pango::SCALE * 15))]),
+        mk("h4", &[("weight", &700), ("size", &pt(1.1))]),
     );
     m.insert("bold".into(), mk("bold", &[("weight", &700)]));
     m.insert(
@@ -103,30 +223,131 @@ fn make_tags(buffer: &gtk::TextBuffer) -> HashMap<String, gtk::TextTag> {
         mk("italic", &[("style", &pango::Style::Italic)]),
     );
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    m.insert(
-        "code".into(),
-        mk("code", &[("family", &mono), ("size", &(pango::SCALE * 13))]),
-    );
-    m.insert(
-        "codeblock".into(),
-        mk(
+    let panel_hex = scheme
+        .as_ref()
+        .and_then(panel_background)
+        .map(|c| hex_color(&c));
+    // Inline code: monospace, warm accent foreground (the scheme's
+    // preprocessor color, VS Code's yellowish code tone) on the
+    // code-panel tint; no size, so it inherits the enclosing
+    // heading/body size.
+    let code_fg = fg("def:preprocessor").map(|c| hex_color(&c));
+    let code = match (&panel_hex, &code_fg) {
+        (Some(bg), Some(fg)) => mk(
+            "code",
+            &[
+                ("family", &mono),
+                ("background", &bg.as_str()),
+                ("foreground", &fg.as_str()),
+            ],
+        ),
+        (Some(bg), None) => mk("code", &[("family", &mono), ("background", &bg.as_str())]),
+        (None, Some(fg)) => mk("code", &[("family", &mono), ("foreground", &fg.as_str())]),
+        (None, None) => mk("code", &[("family", &mono)]),
+    };
+    m.insert("code".into(), code);
+    let code_size = pt(0.92);
+    let codeblock = match (&panel_hex, &code_fg) {
+        (Some(bg), Some(fg)) => mk(
             "codeblock",
-            &[("family", &mono), ("size", &(pango::SCALE * 13))],
+            &[
+                ("family", &mono),
+                ("size", &code_size),
+                ("background", &bg.as_str()),
+                ("foreground", &fg.as_str()),
+                // Tag margins replace (not add to) the view's 36px
+                // margins, so 48 indents 12px past the body text.
+                ("left_margin", &48),
+                ("right_margin", &48),
+                ("pixels_above_lines", &8),
+                ("pixels_below_lines", &8),
+            ],
+        ),
+        (Some(bg), None) => mk(
+            "codeblock",
+            &[
+                ("family", &mono),
+                ("size", &code_size),
+                ("background", &bg.as_str()),
+                ("left_margin", &48),
+                ("right_margin", &48),
+                ("pixels_above_lines", &8),
+                ("pixels_below_lines", &8),
+            ],
+        ),
+        (None, Some(fg)) => mk(
+            "codeblock",
+            &[
+                ("family", &mono),
+                ("size", &code_size),
+                ("foreground", &fg.as_str()),
+                ("left_margin", &48),
+                ("right_margin", &48),
+                ("pixels_above_lines", &8),
+                ("pixels_below_lines", &8),
+            ],
+        ),
+        (None, None) => mk(
+            "codeblock",
+            &[
+                ("family", &mono),
+                ("size", &code_size),
+                ("left_margin", &48),
+                ("right_margin", &48),
+                ("pixels_above_lines", &8),
+                ("pixels_below_lines", &8),
+            ],
+        ),
+    };
+    m.insert("codeblock".into(), codeblock);
+    let link_hex = fg("def:link").map(|c| hex_color(&c));
+    let link = match &link_hex {
+        Some(hex) => mk(
+            "link",
+            &[
+                ("underline", &pango::Underline::Single),
+                ("foreground", &hex.as_str()),
+            ],
+        ),
+        None => mk("link", &[("underline", &pango::Underline::Single)]),
+    };
+    m.insert("link".into(), link);
+    m.insert(
+        "quote".into(),
+        mk(
+            "quote",
+            &[("style", &pango::Style::Italic), ("left_margin", &16)],
         ),
     );
-    m.insert(
-        "link".into(),
-        mk("link", &[("underline", &pango::Underline::Single)]),
-    );
-    m.insert("quote".into(), mk("quote", &[]));
     m.insert(
         "table".into(),
-        mk(
-            "table",
-            &[("family", &mono), ("size", &(pango::SCALE * 13))],
-        ),
+        mk("table", &[("family", &mono), ("size", &code_size)]),
     );
-    m.insert("muted".into(), mk("muted", &[]));
+    let muted_hex = fg("def:comment").map(|c| hex_color(&c));
+    let muted = match &muted_hex {
+        Some(hex) => mk("muted", &[("foreground", &hex.as_str())]),
+        None => mk("muted", &[]),
+    };
+    m.insert("muted".into(), muted);
+    for (name, style_id) in [
+        ("hl-keyword", "def:keyword"),
+        ("hl-string", "def:string"),
+        ("hl-comment", "def:comment"),
+        ("hl-number", "def:constant"),
+    ] {
+        let color = fg(style_id).map(|c| hex_color(&c));
+        let bold = scheme
+            .as_ref()
+            .and_then(|s| s.style(style_id))
+            .is_some_and(|style| style.is_bold());
+        let tag = match &color {
+            Some(hex) if bold => mk(name, &[("foreground", &hex.as_str()), ("weight", &700)]),
+            Some(hex) => mk(name, &[("foreground", &hex.as_str())]),
+            None if bold => mk(name, &[("weight", &700)]),
+            None => mk(name, &[]),
+        };
+        m.insert(name.into(), tag);
+    }
     m
 }
 
@@ -148,6 +369,7 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
             RenderOp::Image { url } => {
                 insert_image_or_placeholder(&buf, tab, &base_dir, url);
             }
+            RenderOp::Rule => insert_rule(&buf, tab),
         }
     }
     tab.loading.set(false);
@@ -159,6 +381,20 @@ pub fn apply(tab: &PreviewTab, ops: &[RenderOp]) {
 pub fn render(tab: &PreviewTab, markdown: &str) {
     let ops = crate::preview::parse(markdown);
     apply(tab, &ops);
+}
+
+/// A horizontal rule as a full-width separator anchored to the
+/// buffer. The preview column is capped at 640px, so a 640px
+/// separator fills it edge to edge; in a narrower pane the
+/// scrolled window clips the overflow.
+fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab) {
+    let mut iter = buf.end_iter();
+    let anchor = buf.create_child_anchor(&mut iter);
+    let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+    // Stretch to the text area's full width (the anchor clips at the
+    // view's right margin), so the rule runs to the end of the pane.
+    separator.set_width_request(4096);
+    tab.view.add_child_at_anchor(&separator, &anchor);
 }
 
 fn insert_image_or_placeholder(
@@ -222,8 +458,31 @@ fn insert_image_or_placeholder(
 mod tests {
     use super::*;
     #[gtk::test]
+    fn body_tag_uses_editor_zoom_size() {
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+        let table = tab.buffer.tag_table();
+        let body = table.lookup("body").expect("body tag");
+        let size: i32 = body.property("size");
+        assert_eq!(
+            size,
+            (pango::SCALE as f64 * 13.0 * 0.75) as i32,
+            "body must match editor zoom (13px converted to points)"
+        );
+        let code = table.lookup("code").expect("code tag");
+        assert!(
+            code.is_background_set(),
+            "inline code needs a tint background"
+        );
+        let codeblock = table.lookup("codeblock").expect("codeblock tag");
+        assert_eq!(codeblock.property::<i32>("left-margin"), 48);
+        assert!(
+            codeblock.is_background_set(),
+            "codeblock needs a panel background"
+        );
+    }
+    #[gtk::test]
     fn render_basic() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
         let start = tab.buffer.start_iter();
         let end = tab.buffer.end_iter();
@@ -254,7 +513,7 @@ mod tests {
     }
     #[gtk::test]
     fn heading_levels_get_tags() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(&tab, "# H1\n\n## H2\n\n### H3\n");
         assert!(
             tag_names_at(&tab, 0).contains(&"h1".to_string()),
@@ -276,7 +535,7 @@ mod tests {
     }
     #[gtk::test]
     fn code_blocks_and_inline() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
         let t = rendered_text(&tab);
         assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
@@ -296,7 +555,7 @@ mod tests {
     }
     #[gtk::test]
     fn quote_link_and_emphasis() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(
             &tab,
             "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
@@ -320,7 +579,7 @@ mod tests {
     }
     #[gtk::test]
     fn empty_and_missing_image() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(&tab, "");
         assert_eq!(rendered_text(&tab), "", "empty input should render empty");
         render(&tab, "![alt](missing-image-xyz.png)\n");
@@ -332,7 +591,7 @@ mod tests {
     }
     #[gtk::test]
     fn ordered_list_and_table_cells() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"));
+        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
         render(
             &tab,
             "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",

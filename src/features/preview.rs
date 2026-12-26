@@ -53,8 +53,13 @@ impl PreviewController {
 
     /// Build an empty preview tab. The app submits the initial snapshot after
     /// attaching the tab so worker results cannot arrive before it is visible.
-    pub fn create_tab(&self, source_path: PathBuf, workspace: &mut Workspace) -> TabEntry {
-        let preview = PreviewTab::new(source_path);
+    pub fn create_tab(
+        &self,
+        source_path: PathBuf,
+        workspace: &mut Workspace,
+        body_size: f64,
+    ) -> TabEntry {
+        let preview = PreviewTab::new(source_path, body_size);
         let uid = workspace.allocate_tab_id();
         TabEntry {
             kind: TabKind::Preview(Rc::new(RefCell::new(preview))),
@@ -138,7 +143,7 @@ mod tests {
         let leaf = workspace.create_leaf();
         workspace.attach_root(leaf);
         let source = PathBuf::from("/tmp/a.md");
-        let entry = controller.create_tab(source.clone(), &mut workspace);
+        let entry = controller.create_tab(source.clone(), &mut workspace, 13.0);
         let uid = entry.uid;
         workspace.add_tab(leaf, uid);
         let mut tabs = BTreeMap::new();
