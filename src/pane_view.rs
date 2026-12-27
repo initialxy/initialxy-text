@@ -114,7 +114,7 @@ impl PaneView {
         self.leaves.retain(|id, _| valid.contains(id));
 
         if matches!(workspace.tree, Tree::Empty) {
-            let hint = gtk::Label::new(Some("Ctrl+O to open a file"));
+            let hint = gtk::Label::new(Some("Ctrl+Shift+P to search for the next action"));
             hint.set_halign(gtk::Align::Center);
             hint.set_valign(gtk::Align::Center);
             hint.set_margin_top(36);
