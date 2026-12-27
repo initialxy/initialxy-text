@@ -34,6 +34,9 @@ pub struct Palette {
     mode: PaletteMode,
     items: Vec<PaletteItem>,
     selected: usize,
+    /// Whether the highlighted row was chosen explicitly with the arrow
+    /// keys, rather than being the implicit first row after a refresh.
+    selection_explicit: bool,
     quick_open_dir: PathBuf,
     /// Directory the current Quick Open listing was read from (may be
     /// a virtual path expression, not just `quick_open_dir`).
@@ -80,6 +83,7 @@ impl Palette {
             mode: PaletteMode::Commands,
             items: Vec::new(),
             selected: 0,
+            selection_explicit: false,
             quick_open_dir: cwd.clone(),
             listing_dir: cwd,
             activation: None,
@@ -130,6 +134,7 @@ impl Palette {
 
     pub fn open(&mut self, mode: PaletteMode) {
         self.mode = mode;
+        self.selection_explicit = false;
         self.set_entry_text("");
         self.blocker.set_visible(true);
         self.container.set_visible(true);
@@ -148,6 +153,7 @@ impl Palette {
         // A rebuild is caused by a new query or directory, so start at the
         // first available row rather than retaining a stale selection.
         self.selected = 0;
+        self.selection_explicit = false;
         self.items.clear();
 
         match self.mode {
@@ -200,6 +206,15 @@ impl Palette {
                         target,
                     });
                 }
+                // `list_dir_entries` supplies directories before files, but
+                // a prefix match must outrank a substring match even when
+                // the latter is a directory. Keep the provider's order
+                // within each rank so the listing remains stable.
+                let prefix = filter_lower.trim();
+                self.items.sort_by_key(|item| {
+                    let name = item.label.strip_suffix('/').unwrap_or(&item.label);
+                    !name.to_lowercase().starts_with(prefix)
+                });
                 self.items.truncate(QUICK_OPEN_CAP);
             }
             PaletteMode::GoToLine => {
@@ -253,6 +268,7 @@ impl Palette {
             return;
         }
         let n = self.items.len() as isize;
+        self.selection_explicit = true;
         let previous = self.selected;
         self.selected = ((self.selected as isize + delta).rem_euclid(n)) as usize;
         if let Some(old) = self.row_widget(previous) {
@@ -341,14 +357,78 @@ impl Palette {
         self.entry.select_region(end, end);
     }
 
-    /// Tab completion for Quick Open (bash-like): complete the final
-    /// path segment to a directory, appending `/` so the next segment
-    /// can be typed; a unique directory match navigates immediately.
-    /// A `cd <dir>` expression changes the Quick Open base directory.
+    /// The filter for Quick Open's final path segment. An empty filter
+    /// means that no prefix has been typed, even when earlier segments
+    /// such as `Downloads/` are present.
+    fn quick_open_filter(&self) -> String {
+        let query = self.query();
+        let (_, expr) = split_cd(&query);
+        quick_open_listing(&self.quick_open_dir, expr).1
+    }
+
+    /// Put a Quick Open row into the path expression without changing the
+    /// Quick Open base directory. Earlier path segments are retained, so
+    /// selecting `docs/` for `git/project/s` produces `git/project/docs/`.
+    fn populate_target(&mut self, target: &PaletteTarget) {
+        let (name, directory) = match target {
+            PaletteTarget::ParentDir => ("..".to_string(), true),
+            PaletteTarget::NavigateDir(path) => (
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+                true,
+            ),
+            PaletteTarget::OpenPath(path) => (
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.display().to_string()),
+                false,
+            ),
+            _ => return,
+        };
+        let query = self.query();
+        let (cd, expr) = split_cd(&query);
+        let prefix = expr.rfind('/').map(|i| &expr[..=i]).unwrap_or("");
+        let mut path = format!("{prefix}{name}");
+        if directory {
+            path.push('/');
+        }
+        let text = if cd { format!("cd {path}") } else { path };
+        self.set_entry_text(&text);
+        self.refresh();
+        self.entry.grab_focus();
+        self.park_cursor();
+    }
+
+    /// Activate the highlighted Quick Open row. Directories are inserted
+    /// into the expression; files are returned for the host to open.
+    fn activate_selected_quick_open(&mut self) -> Option<PaletteTarget> {
+        let target = self.selected_item().map(|item| item.target)?;
+        if matches!(
+            &target,
+            PaletteTarget::NavigateDir(_) | PaletteTarget::ParentDir
+        ) {
+            self.populate_target(&target);
+            None
+        } else {
+            Some(target)
+        }
+    }
+
+    /// Tab completion for Quick Open. An explicitly arrow-selected row,
+    /// or the implicit row when the final path segment has no prefix,
+    /// is inserted into the path. Otherwise retain bash-like prefix
+    /// completion. A `cd <dir>` expression still changes the base directory.
     /// Focus stays on the entry throughout.
     pub fn complete_tab(&mut self) {
         if !self.is_quick_open() {
             return;
+        }
+        if self.selection_explicit {
+            if let Some(item) = self.selected_item() {
+                self.populate_target(&item.target);
+                return;
+            }
         }
         let text = self.query();
         if let (true, rest) = split_cd(&text) {
@@ -364,6 +444,12 @@ impl Palette {
                 self.complete_segment(rest, "cd ");
             }
             return;
+        }
+        if self.quick_open_filter().is_empty() {
+            if let Some(item) = self.selected_item() {
+                self.populate_target(&item.target);
+                return;
+            }
         }
         if text.ends_with('/') {
             // Already confirmed a directory; just relist.
@@ -423,14 +509,18 @@ impl Palette {
         }
     }
 
-    /// Enter in Quick Open: resolve the path expression first (file
-    /// opens, directory extends the expression, `cd` re-bases), falling
-    /// back to the selected row. Returns `Some(target)` for the host
-    /// to execute (closing the palette), or `None` when navigation
-    /// stayed inside the palette.
+    /// Enter in Quick Open: an explicitly selected row wins. With no
+    /// final-segment prefix, the highlighted row wins as well. Otherwise
+    /// resolve the typed path first (file opens, directory extends the
+    /// expression, `cd` re-bases), falling back to the selected row.
+    /// Returns `Some(target)` for the host to execute (closing the
+    /// palette), or `None` when navigation stayed inside the palette.
     pub fn enter_quick_open(&mut self) -> Option<PaletteTarget> {
         if !self.is_quick_open() {
             return self.selected_item().map(|item| item.target);
+        }
+        if self.selection_explicit {
+            return self.activate_selected_quick_open();
         }
         let text = self.query();
         if let (true, rest) = split_cd(&text) {
@@ -443,7 +533,10 @@ impl Palette {
                 self.park_cursor();
                 return None;
             }
-            return self.selected_item().map(|item| item.target);
+            return self.activate_selected_quick_open();
+        }
+        if self.quick_open_filter().is_empty() {
+            return self.activate_selected_quick_open();
         }
         if !text.is_empty() {
             let resolved = resolve_quick_path(&self.quick_open_dir, &text);
@@ -460,35 +553,22 @@ impl Palette {
                 return None;
             }
         }
-        self.selected_item().map(|item| item.target)
+        self.activate_selected_quick_open()
     }
 
     /// Handle Quick Open navigation internally. Returns a target that the host
     /// should close the palette for and execute, or `None` when navigation
-    /// stayed inside the palette.
+    /// stayed inside the palette. Directory rows insert a path expression;
+    /// only an explicit `cd` command may rebase the Quick Open directory.
     pub fn activate_target(&mut self, target: PaletteTarget) -> Option<PaletteTarget> {
-        if self.mode == PaletteMode::QuickOpen {
-            match &target {
-                PaletteTarget::ParentDir => {
-                    if let Some(parent) = self.quick_open_dir.parent() {
-                        self.quick_open_dir = parent.to_path_buf();
-                        self.set_entry_text("");
-                        self.refresh();
-                        self.entry.grab_focus();
-                        self.park_cursor();
-                    }
-                    return None;
-                }
-                PaletteTarget::NavigateDir(path) => {
-                    self.quick_open_dir = path.clone();
-                    self.set_entry_text("");
-                    self.refresh();
-                    self.entry.grab_focus();
-                    self.park_cursor();
-                    return None;
-                }
-                _ => {}
-            }
+        if self.mode == PaletteMode::QuickOpen
+            && matches!(
+                &target,
+                PaletteTarget::NavigateDir(_) | PaletteTarget::ParentDir
+            )
+        {
+            self.populate_target(&target);
+            return None;
         }
         self.close();
         Some(target)

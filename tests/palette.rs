@@ -8,9 +8,14 @@ fn quick_open_fixture() -> (Palette, PathBuf) {
     let root = std::env::temp_dir().join(format!("initialxy-quickopen-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::create_dir_all(root.join("src/szz")).unwrap();
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
     std::fs::write(root.join("src/main.rs"), "").unwrap();
     std::fs::write(root.join("src/lib.rs"), "").unwrap();
+    std::fs::write(root.join("src/szz/test.md"), "").unwrap();
     std::fs::write(root.join("README.md"), "").unwrap();
+    std::fs::write(root.join("AGENTS.md"), "").unwrap();
     let mut palette = Palette::new();
     palette.set_quick_open_dir(root.clone());
     palette.open(PaletteMode::QuickOpen);
@@ -31,6 +36,132 @@ fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
     palette.refresh();
     let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"main.rs"), "items: {labels:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_prefix_matches_are_ranked_before_substring_matches() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("a");
+    palette.refresh();
+    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"AGENTS.md"), "items: {labels:?}");
+    assert!(labels.contains(&"data/"), "items: {labels:?}");
+
+    palette.entry.set_text("s");
+    palette.refresh();
+    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels.first(), Some(&"src/"), "items: {labels:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_explicit_selection_tab_uses_selected_nested_directory() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/s");
+    palette.refresh();
+    // The first row is the implicit prefix match; move to another row and
+    // ensure Tab uses that row rather than running another prefix search.
+    palette.move_selection(1);
+    let selected = palette.selected_item().unwrap();
+    palette.complete_tab();
+    let expected = format!("src/{}/", selected.label.trim_end_matches('/'));
+    assert_eq!(palette.entry.text().as_str(), expected);
+    assert_eq!(palette.quick_open_dir(), root);
+
+    palette.entry.set_text("src/s");
+    palette.refresh();
+    palette.move_selection(1);
+    assert_eq!(palette.enter_quick_open(), None);
+    assert_eq!(palette.entry.text().as_str(), expected);
+    assert_eq!(palette.quick_open_dir(), root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_empty_final_segment_tab_and_enter_use_highlighted_row() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/");
+    palette.refresh();
+    let first = palette.selected_item().unwrap();
+    assert_eq!(first.label, "sub/");
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/sub/");
+    assert_eq!(palette.quick_open_dir(), root);
+
+    palette.entry.set_text("src/");
+    palette.refresh();
+    assert_eq!(palette.enter_quick_open(), None);
+    assert_eq!(palette.entry.text().as_str(), "src/sub/");
+    assert_eq!(palette.quick_open_dir(), root);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_empty_final_segment_file_enter_opens_and_tab_populates() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/szz/");
+    palette.refresh();
+    assert_eq!(palette.selected_item().unwrap().label, "test.md");
+    assert_eq!(
+        palette.enter_quick_open(),
+        Some(PaletteTarget::OpenPath(root.join("src/szz/test.md")))
+    );
+
+    palette.entry.set_text("src/szz/");
+    palette.refresh();
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/szz/test.md");
+    assert!(palette.is_visible());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_explicit_file_selection_enter_opens_and_tab_populates() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/ma");
+    palette.refresh();
+    palette.move_selection(1);
+    let selected = palette.selected_item().unwrap();
+    let path = match selected.target {
+        PaletteTarget::OpenPath(path) => path,
+        other => panic!("expected a file, got {other:?}"),
+    };
+    assert_eq!(
+        palette.enter_quick_open(),
+        Some(PaletteTarget::OpenPath(path.clone()))
+    );
+
+    palette.entry.set_text("src/ma");
+    palette.refresh();
+    palette.move_selection(1);
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/main.rs");
+    assert!(
+        palette.is_visible(),
+        "Tab populates a file without opening it"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_mouse_directory_populates_instead_of_cd() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("s");
+    palette.refresh();
+    let target = palette
+        .items()
+        .iter()
+        .find_map(|item| match &item.target {
+            PaletteTarget::NavigateDir(path) if path == &root.join("src") => {
+                Some(item.target.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(palette.activate_target(target), None);
+    assert_eq!(palette.entry.text().as_str(), "src/");
+    assert_eq!(palette.quick_open_dir(), root);
     let _ = std::fs::remove_dir_all(&root);
 }
 

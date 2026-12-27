@@ -147,7 +147,8 @@ one-directory location. It emits a `PaletteTarget`:
 
 - `Action(Action)` for registry commands;
 - `OpenPath(PathBuf)` for a file selected in Quick Open;
-- `NavigateDir`/`ParentDir` for palette-internal directory navigation;
+- `NavigateDir`/`ParentDir` for inserting a directory into the Quick Open
+  path expression (only an explicit `cd` command rebases the directory);
 - `SetLanguage(Option<String>)` and `GoToLine` for focused-editor actions.
 
 `App` executes the returned target. Thus palette activation and keyboard
@@ -311,10 +312,16 @@ on the main thread and initializes the editor/preview state. Saves use
 successful save. Close, Save As, and quit continuations retain their explicit
 pending queues.
 
-Quick Open lists exactly one directory with `files::list_dir_entries`;
-directories (including dot-directories) are shown first, followed by files
-(including dotfiles), and directory navigation stays inside the palette.
-It does not recursively scan a workspace. External-change checks stat mtimes
+Quick Open lists exactly one directory with `files::list_dir_entries` and
+filters entries by case-insensitive substring matching. Prefix matches are
+ranked before substring-only matches; within each rank, directories (including
+dot-directories) come before files, with each type sorted alphabetically
+case-insensitively. Arrow-key selection is distinct
+from the implicit first-row highlight: Tab inserts an explicitly selected or
+empty-prefix highlighted row into the path, while Enter inserts directories and
+opens files. Mouse activation follows the same rules, and directory rows never
+implicitly `cd`; only an explicit `cd` command rebases the directory. Quick Open
+does not recursively scan a workspace. External-change checks stat mtimes
 on the worker via `Job::ExternalCheck` and present native Reload/Keep Editing dialogs
 where required.
 

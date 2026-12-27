@@ -383,11 +383,20 @@ palette (opens, or closes if already open).
 | Quick open file | `Ctrl+P` |
 | Fullscreen | `F11` |
 
-Quick open (`Ctrl+P`) lists **one directory only** — like `ls -a`,
-never a recursive walk: directories first, then files, alphabetical,
-including dotfiles and hidden directories. Selecting a directory drills into
-it; `..` goes back up. The header shows the current directory. Typing
-filters the names in the current directory only.
+Quick open (`Ctrl+P`) lists **one directory only** — like `ls -a`, never a
+recursive walk. It includes dotfiles and hidden directories. Entries are
+filtered by case-insensitive substring matching; prefix matches have priority
+over substring-only matches. Within each priority group, directories come
+before files, and directories and files are each sorted alphabetically
+case-insensitively. The header shows the directory being listed. Typing a path
+expression filters the final segment. Arrow keys explicitly select a row: Tab
+inserts the selected item into the path, Enter inserts a directory or opens a
+file, and clicking follows the same rules. Outside an explicit `cd` expression,
+an empty final-segment prefix makes Tab/Enter use the highlighted row; with a
+nonempty prefix and no explicit selection, Tab retains bash-like prefix
+completion. Directory rows never implicitly `cd` —
+only an explicit `cd <dir>` command changes the base directory, and `..` is
+inserted as a path expression rather than navigating implicitly.
 
 Find bar toggles (also clickable small switches, keyboard-first):
 regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.
