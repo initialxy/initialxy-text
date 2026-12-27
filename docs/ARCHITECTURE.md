@@ -100,7 +100,7 @@ testable without making `App` the owner of every widget operation.
 | `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
 | `src/features/mod.rs` | Concrete feature module exports and the shared `DEBOUNCE` constant; no plug-in abstraction or registry. |
-| `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
+| `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
@@ -362,9 +362,10 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **175 tests**, including narrow/wide
+coverage. The current release suite has **183 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
-registry and multi-tab table zoom coverage, strict JSON, case-sensitive Ruby,
+registry and multi-tab table zoom coverage, ruler geometry and font/zoom
+tracking, strict JSON, case-sensitive Ruby,
 C# verbatim strings, light/dark rendering, shared preview color resolution,
 language-registry consistency, shared CSS provider coverage, and representative
 GtkSourceView comparisons.

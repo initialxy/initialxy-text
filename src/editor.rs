@@ -2,6 +2,7 @@ use crate::config::Config;
 use crate::language;
 use crate::text;
 pub use crate::text::{byte_range_from_chars, char_range_from_bytes};
+use glib::prelude::*;
 use gtk4 as gtk;
 use sourceview5::prelude::*;
 use std::path::PathBuf;
@@ -19,10 +20,63 @@ pub struct Ghost {
 /// Line-spacing padding as a fraction of the font size.
 pub const LINE_PADDING_FACTOR: f64 = 0.275;
 
+const RULER_ALPHA: f32 = 0.22;
+/// GtkSourceView's right-margin-position property accepts 1 through 1000.
+const GTK_MAX_RULER_COLUMN: u32 = 1000;
+
+/// X coordinate of a ruler column in the editor view's widget coordinates.
+///
+/// GtkSourceView measures its native right margin with a layout containing
+/// that many underscores. Reusing the same measurement keeps the overlay
+/// aligned with tabs, line numbers, zoom, and horizontal scrolling.
+pub fn ruler_column_x(view: &sourceview5::View, column: u32) -> Option<i32> {
+    if column == 0 || column > GTK_MAX_RULER_COLUMN {
+        return None;
+    }
+    let layout = view.create_pango_layout(Some(&"_".repeat(column as usize)));
+    let width = (layout.size().0 + pango::SCALE - 1) / pango::SCALE;
+    let buffer_x = width + view.left_margin();
+    Some(
+        view.buffer_to_window_coords(gtk::TextWindowType::Widget, buffer_x, 0)
+            .0,
+    )
+}
+
+#[allow(deprecated)]
+fn ruler_color(view: &sourceview5::View) -> gtk::gdk::RGBA {
+    let scheme_color = view
+        .buffer()
+        .downcast_ref::<sourceview5::Buffer>()
+        .and_then(|buffer| buffer.style_scheme())
+        .and_then(|scheme| scheme.style("right-margin"))
+        .and_then(|style| style.foreground())
+        .and_then(|value| gtk::gdk::RGBA::parse(&value).ok());
+    let color = scheme_color.unwrap_or_else(|| view.style_context().color());
+    gtk::gdk::RGBA::new(color.red(), color.green(), color.blue(), RULER_ALPHA)
+}
+
+/// Move the cursor by one word while extending the selection.
+///
+/// This operates on GTK handles so callers can release an editor
+/// `RefCell` borrow before cursor-moved callbacks run.
+pub(crate) fn select_word_in_view(
+    view: &sourceview5::View,
+    buffer: &sourceview5::Buffer,
+    direction: i32,
+) {
+    view.emit_move_cursor(gtk::MovementStep::Words, direction, true);
+    let mut insert = buffer.iter_at_mark(&buffer.get_insert());
+    view.scroll_to_iter(&mut insert, 0.25, false, 0.0, 0.0);
+}
+
 pub struct EditorTab {
     pub buffer: sourceview5::Buffer,
     pub view: sourceview5::View,
+    /// Full-height ruler painted above the text, including empty rows.
+    pub ruler: gtk::DrawingArea,
     pub scrolled: gtk::ScrolledWindow,
+    /// Outer overlay containing the scrolled editor and the ruler.
+    pub container: gtk::Overlay,
     pub path: Option<PathBuf>,
     pub dirty: bool,
     /// Monotonically increasing buffer-text revision for stale worker results.
@@ -83,6 +137,50 @@ impl EditorTab {
         view.set_bottom_margin(6);
         view.set_pixels_above_lines(2);
         view.set_pixels_below_lines(2);
+        // GtkSourceView 5.22 paints its native margin before the text
+        // background, so empty rows can lose the guide. Paint our own
+        // non-interactive line after the text instead. The native margin
+        // position is retained as the shared column measurement state, but
+        // native painting is disabled to avoid drawing it twice.
+        let ruler = gtk::DrawingArea::new();
+        ruler.set_can_target(false);
+        ruler.set_focusable(false);
+        ruler.set_hexpand(true);
+        ruler.set_vexpand(true);
+        ruler.set_halign(gtk::Align::Fill);
+        ruler.set_valign(gtk::Align::Fill);
+        ruler.set_content_width(1);
+        ruler.set_content_height(1);
+        let draw_view = view.downgrade();
+        ruler.set_draw_func(move |area, cr, width, height| {
+            if !area.is_visible() {
+                return;
+            }
+            let Some(view) = draw_view.upgrade() else {
+                return;
+            };
+            let column = view.right_margin_position();
+            let Some(x) = ruler_column_x(&view, column) else {
+                return;
+            };
+            let origin_x = view
+                .compute_bounds(area)
+                .map(|bounds| bounds.x().round() as i32)
+                .unwrap_or(0);
+            let x = x + origin_x;
+            if x < 0 || x >= width {
+                return;
+            }
+            let color = ruler_color(&view);
+            cr.set_source_rgba(
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+                color.alpha() as f64,
+            );
+            cr.rectangle(x as f64, 0.0, 1.0, height as f64);
+            let _ = cr.fill();
+        });
         let scrolled = gtk::ScrolledWindow::builder()
             .child(&view)
             .vexpand(true)
@@ -94,10 +192,35 @@ impl EditorTab {
             })
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .build();
+        let container = gtk::Overlay::new();
+        container.set_child(Some(&scrolled));
+        container.add_overlay(&ruler);
+        container.set_hexpand(true);
+        container.set_vexpand(true);
+        let scroll_ruler = ruler.downgrade();
+        scrolled.hadjustment().connect_value_changed(move |_| {
+            if let Some(ruler) = scroll_ruler.upgrade() {
+                ruler.queue_draw();
+            }
+        });
+        let scroll_ruler = ruler.downgrade();
+        scrolled.hadjustment().connect_changed(move |_| {
+            if let Some(ruler) = scroll_ruler.upgrade() {
+                ruler.queue_draw();
+            }
+        });
+        let buffer_ruler = ruler.downgrade();
+        buffer.connect_changed(move |_| {
+            if let Some(ruler) = buffer_ruler.upgrade() {
+                ruler.queue_draw();
+            }
+        });
         let mut tab = Self {
             buffer,
             view,
+            ruler,
             scrolled,
+            container,
             path: None,
             dirty: false,
             revision,
@@ -189,8 +312,19 @@ impl EditorTab {
     /// Apply editor settings (ruler, wrap) from config. Colors come
     /// from the system GTK theme; nothing theme-related lives here.
     pub fn apply_settings(&mut self, cfg: &Config) {
-        self.view.set_show_right_margin(cfg.editor.ruler > 0);
-        self.view.set_right_margin_position(cfg.editor.ruler);
+        let ruler = cfg.editor.ruler;
+        let enabled = ruler > 0;
+        // Keep positive values within GtkSourceView's property range;
+        // zero remains the explicit disable value.
+        let column = ruler.clamp(1, GTK_MAX_RULER_COLUMN);
+        self.ruler.set_visible(enabled);
+        // The overlay is painted after the text; do not also paint the
+        // native margin underneath it.
+        self.view.set_show_right_margin(false);
+        if enabled {
+            self.view.set_right_margin_position(column);
+        }
+        self.ruler.queue_draw();
         self.set_wrap(cfg.editor.wrap);
     }
 
@@ -206,6 +340,7 @@ impl EditorTab {
         } else {
             gtk::PolicyType::Automatic
         });
+        self.ruler.queue_draw();
     }
 
     pub fn apply_font(&self, size: f64) {
@@ -214,6 +349,8 @@ impl EditorTab {
         let pad = (size * LINE_PADDING_FACTOR).round() as i32;
         self.view.set_pixels_above_lines(pad);
         self.view.set_pixels_below_lines(pad);
+        // App::apply_css has changed the font; re-measure on the next draw.
+        self.ruler.queue_draw();
     }
 
     pub fn cursor_offset(&self) -> usize {
@@ -226,6 +363,13 @@ impl EditorTab {
     pub fn place_cursor(&self, offset: usize) {
         let iter = self.buffer.iter_at_offset(offset as i32);
         self.buffer.place_cursor(&iter);
+    }
+
+    /// Move by one word while extending the selection. Using Gtk's
+    /// word-movement operation keeps this consistent with the editor's
+    /// existing Ctrl+Left/Right navigation, including Unicode text.
+    pub fn select_word(&self, direction: i32) {
+        select_word_in_view(&self.view, &self.buffer, direction);
     }
 
     /// Line range covered by the current selection, or the cursor line

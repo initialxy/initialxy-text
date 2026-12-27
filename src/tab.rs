@@ -35,7 +35,7 @@ pub struct TabEntry {
 impl TabEntry {
     pub fn widget(&self) -> gtk::Widget {
         match &self.kind {
-            TabKind::Editor(editor) => editor.borrow().scrolled.clone().upcast(),
+            TabKind::Editor(editor) => editor.borrow().container.clone().upcast(),
             TabKind::Preview(preview) => preview.borrow().container.clone().upcast(),
         }
     }

@@ -38,13 +38,16 @@ pub fn config_path() -> PathBuf {
 
 /// Parse config TOML. Pure (no file I/O) so it is unit-testable.
 /// Unknown keys are ignored; missing keys fall back to defaults;
-/// negative integers clamp to 0.
+/// negative integers clamp to 0. Large positive ruler values saturate
+/// before the editor applies GtkSourceView's upper bound.
 pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
     let val: toml::Value = toml::from_str(text)?;
     let mut cfg = Config::default();
     if let Some(ed) = val.get("editor") {
         if let Some(r) = ed.get("ruler").and_then(|x| x.as_integer()) {
-            cfg.editor.ruler = r.max(0) as u32;
+            // Saturate rather than truncate large TOML integers; the editor
+            // applies GtkSourceView's smaller upper bound when rendering.
+            cfg.editor.ruler = u32::try_from(r.max(0)).unwrap_or(u32::MAX);
         }
         if let Some(m) = ed.get("completion_min_length").and_then(|x| x.as_integer()) {
             cfg.editor.completion_min_length = m.max(0) as usize;

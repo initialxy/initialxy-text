@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, file
 open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 175 tests passing; pre-commit
+and initial previews use a loading state. 183 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -82,7 +82,7 @@ workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
 pane_view.rs   GtkPaned/GtkStack/tab bars and safe reparenting
 palette.rs     reusable list palette and item providers
 app.rs         host coordination: files, quit, dialogs, high-level actions
-editor.rs      one GtkSourceView buffer/view, ghost integration, and document revisions
+editor.rs      GtkSourceView buffer/view, full-height ruler overlay, ghost integration, and document revisions
 features/      concrete Find, Preview, and Autofill controllers
 text.rs        pure offsets, suggestions, line edits, JSON formatting
 files.rs       bounded directory listing and atomic file I/O
@@ -187,11 +187,15 @@ The zoom range is clamped to 8–32 px.
 A "View: Toggle Line Wrap" palette command (`Alt+Z`) switches
 between the two for all open editors immediately.
 
-**Right-margin ruler**: a subtle vertical guide line at the
-configured column (default **120**), drawn by GtkSourceView's
-right margin — visual only: no wrapping, no error highlighting,
-no enforcement. Changing `ruler` and saving the config file
-applies immediately to all open editors.
+**Right-margin ruler**: a faint, full-height vertical guide at the
+configured column (default **120**), painted by a non-interactive
+editor overlay after the text so it remains visible on empty rows.
+It uses the active built-in scheme's right-margin color — visual only:
+no wrapping, no error highlighting, no enforcement. Positive values are
+clamped to GtkSourceView's 1–1000 range; `0` disables the guide.
+Changing `ruler` and saving the config file applies immediately to all
+open editors. Font-size changes and zoom re-measure the guide against the
+current text layout.
 
 ## 5. Tabs & split panes
 
@@ -202,7 +206,7 @@ applies immediately to all open editors.
   in adjacent panes remain independent and can stay open simultaneously;
   moving or closing a leaf retains the state of the remaining leaves.
 - **There is no "create empty pane" hotkey.** Splitting happens only
-  by moving the current tab: `Ctrl+Shift+←` / `→` / `↑` / `↓` moves
+  by moving the current tab: `Ctrl+Alt+←` / `→` / `↑` / `↓` moves
   it into the pane on that side, creating a split in that direction
   if none exists (the tab leaves its old pane; if that empties the
   pane, the split merges). Moving a pane's only tab into a side with
@@ -353,7 +357,8 @@ palette (opens, or closes if already open).
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` (also `Ctrl+PgDn` / `Ctrl+PgUp`) |
 | Jump to tab 1–9 | `Ctrl+1` … `Ctrl+9` |
 | Focus pane left/right/up/down | `Ctrl+K` `Ctrl+←/→/↑/↓` |
-| Move tab to left/right/up/down pane | `Ctrl+Shift+←/→/↑/↓` (creates a split in that direction if none exists) |
+| Move tab to left/right/up/down pane | `Ctrl+Alt+←/→/↑/↓` (creates a split in that direction if none exists) |
+| Move / select by word | `Ctrl+←/→` / `Ctrl+Shift+←/→` (in the editor) |
 | Close all tabs in pane | `Ctrl+K` `Ctrl+W` (closing the last tab auto-merges the split) |
 | Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (also `Ctrl+Shift+Z`) |
 | Cut / Copy / Paste / Select all | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` |
@@ -438,8 +443,8 @@ advanced. `$1` expansion is our own code either way.
   after typing, highest-frequency word with the same prefix,
   `Tab` accepts, `Esc` dismisses (§6).
 - **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
-  config, `0` disables (§4).
-- **Tab moving**: `Ctrl+Shift+←/→/↑/↓` + palette commands; splits
+  config, `0` disables; a full-height overlay keeps it visible on empty rows (§4).
+- **Tab moving**: `Ctrl+Alt+←/→/↑/↓` + palette commands; splits
   are created only by moving a tab (no empty-pane hotkeys);
   drag-and-drop deferred (§5).
 - **Cargo.lock**: committed (binary app, reproducible builds).

@@ -24,7 +24,9 @@ impl Composition {
         let window = gtk::Window::builder()
             .application(app)
             .title("initialxy-text")
-            .default_width(960)
+            // Leave room for the default 120-column ruler at the default
+            // font size; the guide would otherwise start just off-screen.
+            .default_width(1200)
             .default_height(640)
             .build();
         let editor_app = App::new(window);

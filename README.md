@@ -24,7 +24,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 175):
+Tests (headless, 183):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -45,7 +45,8 @@ immediately.
 - `Ctrl+Shift+P` command palette · `Ctrl+P` quick open · `Ctrl+G` go to line
 - `Ctrl+F` find · `Ctrl+H` replace (independent per pane; regex on by default; `Alt+R`/`Alt+C`/`Alt+W` toggles; `Ctrl+Alt+Enter` replace one, `Ctrl+Shift+Enter` replace all; preview find is read-only)
 - `Ctrl+Shift+V` Markdown preview · `Ctrl+K V` preview in a right split
-- `Ctrl+Shift+←/→/↑/↓` move the current tab into a split pane
+- `Ctrl+Alt+←/→/↑/↓` move the current tab into a split pane
+- `Ctrl+←/→` move by word · `Ctrl+Shift+←/→` select by word
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes
 - `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor and preview)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line

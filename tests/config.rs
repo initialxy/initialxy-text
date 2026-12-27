@@ -23,6 +23,12 @@ fn parse_partial_and_clamps() {
     let cfg = parse_config("[editor]\nruler = -5\nwrap = false\nfont_size = 16\n").unwrap();
     assert_eq!(cfg.editor.font_size, Some(16.0));
     assert_eq!(cfg.editor.ruler, 0, "negative ruler clamps to 0");
+    let large_cfg = parse_config("[editor]\nruler = 4294967296\n").unwrap();
+    assert_eq!(
+        large_cfg.editor.ruler,
+        u32::MAX,
+        "large positive values saturate"
+    );
     assert!(!cfg.editor.wrap);
     assert_eq!(cfg.editor.completion_min_length, 3, "missing key defaults");
     assert_eq!(cfg.editor.font_size, Some(16.0));

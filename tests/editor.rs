@@ -1,6 +1,8 @@
 use gtk4 as gtk;
 use initialxy_text::config::Config;
-use initialxy_text::editor::{byte_range_from_chars, char_range_from_bytes, EditorTab};
+use initialxy_text::editor::{
+    byte_range_from_chars, char_range_from_bytes, ruler_column_x, EditorTab,
+};
 use initialxy_text::text;
 use sourceview5::prelude::*;
 use std::path::PathBuf;
@@ -10,6 +12,130 @@ fn tab_with(text: &str) -> EditorTab {
     tab.set_text(text);
     tab
 }
+
+fn pump() {
+    let context = glib::MainContext::default();
+    for _ in 0..100 {
+        context.iteration(false);
+    }
+}
+
+#[gtk::test]
+fn ruler_geometry_matches_text_and_scrolling() {
+    let mut tab = tab_with("");
+    let window = gtk::Window::new();
+    window.set_child(Some(&tab.container));
+    window.set_default_size(1200, 640);
+    window.present();
+    pump();
+    assert!(tab.ruler.is_visible());
+    assert_eq!(tab.ruler.width(), tab.container.width());
+    assert_eq!(tab.ruler.height(), tab.container.height());
+    assert!(
+        !tab.ruler.can_target(),
+        "the ruler must not intercept input"
+    );
+    let empty_x = ruler_column_x(&tab.view, 120).expect("ruler x");
+
+    tab.set_text(&"x".repeat(120));
+    pump();
+    let iter = tab.buffer.iter_at_offset(120);
+    let location = tab.view.iter_location(&iter);
+    let (text_x, _) =
+        tab.view
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
+    assert!(
+        (empty_x - text_x).abs() <= 1,
+        "ruler must align with column 120 (empty={empty_x}, text={text_x})"
+    );
+
+    tab.set_text("");
+    pump();
+    assert_eq!(
+        ruler_column_x(&tab.view, 120),
+        Some(empty_x),
+        "empty rows must not change the ruler position"
+    );
+
+    tab.set_text(&"x".repeat(300));
+    // Force overflow without relying on asynchronous natural-size propagation
+    // in the shared GTK test context.
+    tab.view.set_size_request(2400, 100);
+    let mut cfg = Config::default();
+    cfg.editor.wrap = false;
+    tab.apply_settings(&cfg);
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 1200, 640), -1);
+    tab.scrolled.hadjustment().set_value(100.0);
+    pump();
+    assert_eq!(tab.scrolled.hadjustment().value(), 100.0);
+    let scrolled_x = ruler_column_x(&tab.view, 120).expect("scrolled ruler x");
+    assert!(
+        scrolled_x < empty_x,
+        "horizontal scrolling moves the guide (empty={empty_x}, scrolled={scrolled_x}, adjustment={}, visible={:?})",
+        tab.scrolled.hadjustment().value(),
+        tab.view.visible_rect()
+    );
+    let iter = tab.buffer.iter_at_offset(120);
+    let location = tab.view.iter_location(&iter);
+    let (text_x, _) =
+        tab.view
+            .buffer_to_window_coords(gtk::TextWindowType::Widget, location.x(), location.y());
+    assert!(
+        (scrolled_x - text_x).abs() <= 1,
+        "scrolled ruler must stay aligned (ruler={scrolled_x}, text={text_x})"
+    );
+}
+
+#[gtk::test]
+fn ruler_defaults_and_updates_with_settings() {
+    let mut tab = tab_with("ruler");
+    assert!(tab.ruler.is_visible());
+    assert!(
+        !tab.view.shows_right_margin(),
+        "native painting is disabled"
+    );
+    assert_eq!(tab.view.right_margin_position(), 120);
+
+    let mut cfg = Config::default();
+    cfg.editor.ruler = 80;
+    tab.apply_settings(&cfg);
+    assert!(tab.ruler.is_visible());
+    assert_eq!(tab.view.right_margin_position(), 80);
+
+    cfg.editor.ruler = 1001;
+    tab.apply_settings(&cfg);
+    assert!(tab.ruler.is_visible());
+    assert_eq!(tab.view.right_margin_position(), 1000);
+
+    cfg.editor.ruler = 0;
+    tab.apply_settings(&cfg);
+    assert!(!tab.ruler.is_visible());
+}
+
+#[gtk::test]
+fn select_word_extends_selection_in_both_directions() {
+    let tab = tab_with("one two three");
+    tab.place_cursor(3);
+    tab.select_word(1);
+    let (start, end) = tab.buffer.selection_bounds().expect("right selection");
+    assert_eq!((start.offset(), end.offset()), (3, 7));
+    assert_eq!(tab.buffer.text(&start, &end, false), " two");
+
+    tab.place_cursor(7);
+    tab.select_word(-1);
+    let (start, end) = tab.buffer.selection_bounds().expect("left selection");
+    assert_eq!((start.offset(), end.offset()), (4, 7));
+    assert_eq!(tab.buffer.text(&start, &end, false), "two");
+
+    let tab = tab_with("one café au lait");
+    tab.place_cursor(4);
+    tab.select_word(1);
+    let (start, end) = tab.buffer.selection_bounds().expect("Unicode selection");
+    assert_eq!((start.offset(), end.offset()), (4, 8));
+    assert_eq!(tab.buffer.text(&start, &end, false), "café");
+}
+
 #[gtk::test]
 fn suggest_picks_most_frequent() {
     // "function" appears twice, "format" once; typing "fun" should

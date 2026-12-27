@@ -48,6 +48,21 @@ fn clear_pending_k(app: &mut App) {
     app.pending_k_gen += 1; // invalidate any pending expiry timer
 }
 
+fn editor_has_focus(app: &App) -> bool {
+    <gtk::Window as gtk::prelude::RootExt>::focus(&app.window)
+        .is_some_and(|focused| focused.is::<sourceview5::View>())
+}
+
+fn arrow_direction(keyval: gtk::gdk::Key) -> Option<Dir> {
+    match keyval {
+        gtk::gdk::Key::Left => Some(Dir::Left),
+        gtk::gdk::Key::Right => Some(Dir::Right),
+        gtk::gdk::Key::Up => Some(Dir::Up),
+        gtk::gdk::Key::Down => Some(Dir::Down),
+        _ => None,
+    }
+}
+
 pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
     let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
     let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
@@ -65,28 +80,27 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             app.run_action(Action::CloseAllPane);
             return true;
         }
-        if ctrl && keyval == gtk::gdk::Key::Left {
-            app.focus_pane(Dir::Left);
-            return true;
+        // Ctrl+K Ctrl+Arrow focuses a pane. Tab movement uses the
+        // unchorded VS Code-style Ctrl+Alt+Arrow binding below.
+        if ctrl && !shift && !alt {
+            if let Some(direction) = arrow_direction(keyval) {
+                app.focus_pane(direction);
+                return true;
+            }
         }
-        if ctrl && keyval == gtk::gdk::Key::Right {
-            app.focus_pane(Dir::Right);
-            return true;
-        }
-        if ctrl && keyval == gtk::gdk::Key::Up {
-            app.focus_pane(Dir::Up);
-            return true;
-        }
-        if ctrl && keyval == gtk::gdk::Key::Down {
-            app.focus_pane(Dir::Down);
-            return true;
+        // A direct Ctrl+Alt binding still wins if Ctrl+K was pressed first.
+        if ctrl && alt && !shift {
+            if let Some(direction) = arrow_direction(keyval) {
+                app.move_tab(direction);
+                return true;
+            }
         }
         // Bare `V` (no Ctrl required) matches VS Code's Ctrl+K V.
         if letter(keyval) == Some('v') {
             app.open_preview(true);
             return true;
         }
-        return false; // chord expired / unrecognized: fall through
+        return false; // Let GTK handle an unrecognized chord key.
     }
     // Ctrl+Shift+K is Delete Line, not the start of a chord.
     if ctrl && !shift && letter(keyval) == Some('k') {
@@ -157,6 +171,36 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
                 return true;
             }
             _ => return false,
+        }
+    }
+
+    // Let the editor handle word selection instead of treating these
+    // keys as tab movement. The operation uses the same word boundaries
+    // as Gtk's normal Ctrl+Left/Right navigation.
+    if ctrl && shift && !alt && editor_has_focus(app) {
+        let direction = match keyval {
+            gtk::gdk::Key::Left => Some(-1),
+            gtk::gdk::Key::Right => Some(1),
+            _ => None,
+        };
+        if let (Some(direction), Some(editor)) = (direction, app.focused_editor()) {
+            // Cursor-moved handlers may re-borrow the editor to dismiss a
+            // ghost suggestion. Drop our borrow before emitting the move.
+            let (view, buffer) = {
+                let editor = editor.borrow();
+                (editor.view.clone(), editor.buffer.clone())
+            };
+            crate::editor::select_word_in_view(&view, &buffer, direction);
+            return true;
+        }
+    }
+
+    // VS Code-style tab movement. Keep this separate from
+    // Ctrl+Shift+Left/Right, which is word selection in the editor.
+    if ctrl && alt && !shift {
+        if let Some(direction) = arrow_direction(keyval) {
+            app.move_tab(direction);
+            return true;
         }
     }
 
@@ -266,22 +310,6 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             app.next_tab(-1);
             return true;
         }
-        if shift && keyval == gtk::gdk::Key::Left {
-            app.move_tab(Dir::Left);
-            return true;
-        }
-        if shift && keyval == gtk::gdk::Key::Right {
-            app.move_tab(Dir::Right);
-            return true;
-        }
-        if shift && keyval == gtk::gdk::Key::Up {
-            app.move_tab(Dir::Up);
-            return true;
-        }
-        if shift && keyval == gtk::gdk::Key::Down {
-            app.move_tab(Dir::Down);
-            return true;
-        }
         if shift && letter(keyval) == Some('k') {
             app.delete_line();
             return true;
@@ -340,12 +368,8 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
         }
     }
     // Printable insertion -> schedule auto-fill debounce.
-    if !ctrl && !alt && unicode.is_some_and(|c| !c.is_control()) {
-        if let Some(focused) = <gtk::Window as gtk::prelude::RootExt>::focus(&app.window) {
-            if focused.is::<sourceview5::View>() {
-                app.schedule_autofill();
-            }
-        }
+    if !ctrl && !alt && unicode.is_some_and(|c| !c.is_control()) && editor_has_focus(app) {
+        app.schedule_autofill();
     }
     false
 }

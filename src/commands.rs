@@ -133,22 +133,22 @@ pub const COMMANDS: &[CommandDef] = &[
     CommandDef {
         action: Action::MoveLeft,
         name: "View: Move Tab to Left Split",
-        shortcut: "Ctrl+Shift+←",
+        shortcut: "Ctrl+Alt+←",
     },
     CommandDef {
         action: Action::MoveRight,
         name: "View: Move Tab to Right Split",
-        shortcut: "Ctrl+Shift+→",
+        shortcut: "Ctrl+Alt+→",
     },
     CommandDef {
         action: Action::MoveUp,
         name: "View: Move Tab to Up Split",
-        shortcut: "Ctrl+Shift+↑",
+        shortcut: "Ctrl+Alt+↑",
     },
     CommandDef {
         action: Action::MoveDown,
         name: "View: Move Tab to Down Split",
-        shortcut: "Ctrl+Shift+↓",
+        shortcut: "Ctrl+Alt+↓",
     },
     CommandDef {
         action: Action::Find,

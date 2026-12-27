@@ -30,14 +30,14 @@ PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
 preview color resolution, and language-registry metadata. Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 175 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 183 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 175 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 183 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -83,8 +83,8 @@ files, quit, and high-level actions through `App` behind
 - `features/`: concrete Find, Preview, and Autofill controllers; no plugin
   trait or feature registry. Preview owns source-scoped request state and
   lazily shared preview/table CSS providers; the app coordinates tab loading/retry state.
-- `editor.rs`: one `GtkSourceView` buffer/view plus ghost integration and
-  document revisions for stale ReplaceAll rejection.
+- `editor.rs`: one `GtkSourceView` buffer/view, full-height ruler overlay,
+  ghost integration, and document revisions for stale ReplaceAll rejection.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
 - `files.rs`: bounded directory listing and atomic file I/O boundary.
 - `find.rs`: pure regex/search options and `$n` expansion.

@@ -2,7 +2,7 @@ use gtk::prelude::*;
 use gtk4 as gtk;
 use initialxy_text::app::{effective_font_size, schedule_preview_for, App};
 use initialxy_text::config::Config;
-use initialxy_text::editor::EditorTab;
+use initialxy_text::editor::{ruler_column_x, EditorTab};
 use initialxy_text::features::find::FindController;
 use initialxy_text::palette::PaletteMode;
 use initialxy_text::tab::TabKind;
@@ -216,6 +216,31 @@ fn pump() {
     for _ in 0..20 {
         context.iteration(false);
     }
+}
+
+fn ruler_text_x(app: &App) -> (i32, i32) {
+    let editor = app.focused_editor().unwrap();
+    let editor = editor.borrow();
+    let ruler_x = ruler_column_x(&editor.view, 120).expect("ruler x");
+    let iter = editor.buffer.iter_at_offset(120);
+    let location = editor.view.iter_location(&iter);
+    let (text_x, _) = editor.view.buffer_to_window_coords(
+        gtk::TextWindowType::Widget,
+        location.x(),
+        location.y(),
+    );
+    (ruler_x, text_x)
+}
+
+fn pump_until(mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        pump();
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    condition()
 }
 
 #[gtk::test]
@@ -691,6 +716,59 @@ fn zoom_reset_uses_the_configured_default() {
     }
 }
 
+#[gtk::test]
+fn ruler_tracks_zoom_and_configured_font_size() {
+    let app = test_app();
+    app.borrow().window.set_default_size(1800, 640);
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    // Compare single-line column geometry; wrapping changes the iterator's x.
+    app.borrow_mut().config.editor.wrap = false;
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text(&"x".repeat(120));
+    app.borrow_mut().set_zoom(8.0);
+    let initial_settled = pump_until(|| {
+        let (ruler, text) = ruler_text_x(&app.borrow());
+        (ruler - text).abs() <= 1 && ruler < 1200
+    });
+    let (initial_ruler, initial_text) = ruler_text_x(&app.borrow());
+    assert!(
+        initial_settled,
+        "initial geometry did not settle: ruler={initial_ruler} text={initial_text} zoom={}",
+        app.borrow().zoom
+    );
+    assert!((initial_ruler - initial_text).abs() <= 1);
+
+    {
+        let mut app = app.borrow_mut();
+        app.config.editor.font_size = Some(20.0);
+        app.reset_zoom();
+    }
+    assert!(pump_until(|| {
+        let (ruler, text) = ruler_text_x(&app.borrow());
+        (ruler - text).abs() <= 1 && ruler > initial_ruler + 100
+    }));
+    let (configured_ruler, configured_text) = ruler_text_x(&app.borrow());
+    assert!((configured_ruler - configured_text).abs() <= 1);
+
+    let old_zoom = app.borrow().zoom;
+    let zoom_modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::plus, zoom_modifiers));
+    assert_eq!(app.borrow().zoom, old_zoom + 1.0);
+    assert!(pump_until(|| {
+        let (ruler, text) = ruler_text_x(&app.borrow());
+        (ruler - text).abs() <= 1 && ruler > configured_ruler
+    }));
+    let (zoomed_ruler, zoomed_text) = ruler_text_x(&app.borrow());
+    assert!(
+        (zoomed_ruler - zoomed_text).abs() <= 1,
+        "zoomed ruler={zoomed_ruler} text={zoomed_text}"
+    );
+}
+
 #[test]
 fn commands_have_unique_actions() {
     let mut actions: Vec<_> = initialxy_text::commands::COMMANDS
@@ -730,6 +808,76 @@ fn palette_return_is_consumed_by_dispatcher() {
         .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
     assert!(!app.borrow().palette.is_visible());
     assert_eq!(tab_counts(&app.borrow()), vec![2]);
+}
+
+#[gtk::test]
+fn ctrl_shift_arrows_select_word_in_focused_editor() {
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("one two three");
+    editor.borrow_mut().place_cursor(3);
+    editor.borrow().view.grab_focus();
+    pump();
+
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Right, modifiers));
+    let editor = editor.borrow();
+    let (start, end) = editor.buffer.selection_bounds().expect("word selection");
+    assert_eq!(editor.buffer.text(&start, &end, false), " two");
+    assert_eq!(tab_counts(&app.borrow()), vec![1]);
+}
+
+#[gtk::test]
+fn ctrl_shift_word_selection_releases_editor_borrow() {
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    {
+        let mut editor = editor.borrow_mut();
+        editor.set_text("one");
+        editor.place_cursor(3);
+        assert!(editor.insert_ghost(3, " two"));
+    }
+    editor.borrow().view.grab_focus();
+    pump();
+
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Right, modifiers));
+    let editor = editor.borrow();
+    assert!(
+        editor.ghost.is_none(),
+        "cursor movement must be able to dismiss the ghost"
+    );
+    assert_eq!(editor.text(), "one");
+}
+
+#[gtk::test]
+fn ctrl_alt_arrow_moves_tab() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Right, modifiers));
+    assert_eq!(app.borrow().all_leaves().len(), 2);
+}
+
+#[gtk::test]
+fn ctrl_alt_arrow_after_ctrl_k_moves_tab() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::k, gtk::gdk::ModifierType::CONTROL_MASK));
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Right, modifiers));
+    assert!(!app.borrow().pending_k);
+    assert_eq!(app.borrow().all_leaves().len(), 2);
 }
 
 #[gtk::test]
