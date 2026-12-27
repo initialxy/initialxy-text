@@ -38,7 +38,14 @@ warnings. Fix history is in `git log`.
 ```sh
 cargo build --release
 xvfb-run -a cargo test --release   # 198 tests; GTK tests use #[gtk::test]
+make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
+
+`packaging/build-appimage.sh` bundles the release binary plus its
+`ldd` closure, GTK/GLib runtime data, desktop file and icon into an
+AppDir and packs it with `appimagetool` (self-bootstrapped into
+`dist/.tools/`; `APPIMAGETOOL`/`PATCHELF` override). It ends with a
+headless Xvfb smoke test. `dist/` is gitignored.
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
 X11 only; use `wtype` for keys and `grimshot` for screenshots). Sway is

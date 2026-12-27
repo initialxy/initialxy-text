@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=initialxy-text
+GenericName=Text Editor
+Comment=Light, fast, minimal plain-text editor
+Exec=initialxy-text %F
+Icon=org.initialxy.Text
+Terminal=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;
+StartupWMClass=org.initialxy.Text

@@ -31,6 +31,25 @@ Tests (headless, 183):
 xvfb-run -a cargo test --release
 ```
 
+## AppImage
+
+A self-contained AppImage (bundled GTK4/GtkSourceView, no system
+install needed) is built with:
+
+```sh
+make appimage
+# or directly:
+./packaging/build-appimage.sh
+```
+
+Output: `dist/initialxy-text-<version>-<arch>.AppImage`. The script
+builds the release binary, assembles an AppDir with the `ldd`
+dependency closure plus GTK/GLib runtime data, and packs it with
+`appimagetool` (downloaded and cached under `dist/.tools/` on first
+use; `APPIMAGETOOL`/`PATCHELF` env vars override). It finishes with a
+headless smoke test that the AppImage launches under Xvfb. Run the
+result with `./dist/initialxy-text-*.AppImage`.
+
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
 settings — optional base `font_size` in pixels, ruler, auto-fill
 threshold, line wrap — plus an optional `theme` name selecting

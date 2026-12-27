@@ -1,0 +1,11 @@
+#!/bin/sh
+# AppImage entry point: point GTK/GLib at the bundled libraries and data,
+# then exec the real binary. The host's GTK stack is never used.
+HERE="$(dirname "$(readlink -f "$0")")"
+
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$HERE/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
+export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
+export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"
+
+exec "$HERE/usr/bin/initialxy-text" "$@"
