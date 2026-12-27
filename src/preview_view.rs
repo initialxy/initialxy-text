@@ -1192,8 +1192,21 @@ struct ScrollSnapshot {
 fn capture_scroll(tab: &PreviewTab) -> ScrollSnapshot {
     let view = &tab.view;
     let visible = view.visible_rect();
-    let (anchor, block_anchor) = view
-        .iter_at_location(view.left_margin(), visible.y().max(0))
+    // The viewport top can sit in a line's above-padding, where
+    // `iter_at_location` returns `None` (and `visible.y()` can be
+    // negative). Probe downward to the first real line instead of
+    // giving up and losing the anchor entirely.
+    let mut probe_y = visible.y().max(0);
+    let probed = loop {
+        if probe_y > visible.y() + visible.height() {
+            break None;
+        }
+        if let Some(iter) = view.iter_at_location(view.left_margin(), probe_y) {
+            break Some(iter);
+        }
+        probe_y += 1;
+    };
+    let (anchor, block_anchor) = probed
         .map(|iter| {
             let offset = iter.offset();
             let block_anchor = {
@@ -1284,9 +1297,16 @@ struct ScrollRestore {
     scroll: ScrollSnapshot,
     block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
     attempt: u8,
+    last_sample: Option<(i32, i32, f64, f64)>,
 }
 
-fn schedule_scroll_restore(state: ScrollRestore) {
+fn schedule_scroll_restore(mut state: ScrollRestore) {
+    // `restore_scroll` reads `visible_rect()` and line positions,
+    // which are only settled once GTK has allocated and laid out
+    // the replacement buffer. Require two consecutive identical
+    // geometry samples before trusting them; a single sample can
+    // still be from the pre-allocation state. The attempt cap
+    // forces the restore rather than spinning forever.
     glib::idle_add_local_once(move || {
         if state.render_generation.get() != state.generation
             || state.user_scroll_epoch.get() != state.expected_user_scroll_epoch
@@ -1296,17 +1316,28 @@ fn schedule_scroll_restore(state: ScrollRestore) {
         let (Some(view), Some(scrolled)) = (state.view.upgrade(), state.scrolled.upgrade()) else {
             return;
         };
-        let scroll = state.scroll;
+        let sample = (
+            view.visible_rect().y(),
+            view.visible_rect().height(),
+            scrolled.vadjustment().value(),
+            scrolled.vadjustment().upper(),
+        );
+        if state.attempt < 30 && state.last_sample.is_none_or(|last| last != sample) {
+            state.last_sample = Some(sample);
+            state.attempt += 1;
+            schedule_scroll_restore(state);
+            return;
+        }
+        state.last_sample = Some(sample);
         if !restore_scroll(
             &view,
             &scrolled,
-            scroll,
+            state.scroll,
             &state.block_offsets,
-            state.attempt < 2,
+            state.attempt < 30,
         ) {
-            let mut retry = state;
-            retry.attempt += 1;
-            schedule_scroll_restore(retry);
+            state.attempt += 1;
+            schedule_scroll_restore(state);
             return;
         }
         if let Some(backing) = state.backing.upgrade() {
@@ -1397,6 +1428,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
             scroll,
             block_offsets: tab.rendered_block_offsets.clone(),
             attempt: 0,
+            last_sample: None,
         });
     } else {
         let backing = tab.backing.clone();
