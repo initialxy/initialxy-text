@@ -80,7 +80,7 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays, leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges and a host-installed classified-link handler, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -278,11 +278,21 @@ by newer renders or native user scrolling.
 
 `RenderOp::Link` retains each destination and rendered character range;
 an outer-container, capture-phase `GtkGestureClick` translates widget
-coordinates (including the text view's top margin and scroll offset),
-hit-tests those ranges, and opens the URL asynchronously with
-`gtk::UriLauncher`. Visible preview find jobs are resubmitted after a
-render replaces the buffer. While a new parse is pending, an existing
-rendered preview remains visible.
+coordinates (including the text view's top margin and scroll offset)
+and hit-tests those ranges. `preview_view::classify_preview_link`
+then classifies the destination against the source path: scheme-bearing
+URLs (and `file:` URLs, which resolve to local paths) are `External`,
+bare paths are `Internal` (resolved against the source directory, with
+`#fragment`/`?query` stripped and `.`/`..` normalized lexically), and
+bare `#fragment`/`?query` destinations are `Anchor`. The app's
+`wire_preview_link` handler opens `External` destinations asynchronously
+with `gtk::UriLauncher` (the default browser for web URLs), opens
+`Internal` paths as editor tabs via `App::open_path`, and ignores
+`Anchor`s. An `EventControllerMotion` on the same container shows the
+hand ("pointer") cursor while hovering a link range, restoring the
+default cursor elsewhere. Visible preview find jobs are resubmitted
+after a render replaces the buffer. While a new parse is pending, an
+existing rendered preview remains visible.
 
 Live edits schedule a 300 ms debounced parse. Tab activation, focus, and
 structural moves call `refresh_loading_preview`; if another Preview job

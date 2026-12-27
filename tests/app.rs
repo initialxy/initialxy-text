@@ -1053,3 +1053,53 @@ fn save_tab_roundtrip() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed content\n");
     let _ = std::fs::remove_file(path);
 }
+
+#[gtk::test]
+fn preview_internal_link_opens_file_in_app() {
+    use initialxy_text::preview_view::PreviewLinkTarget;
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let dir = std::env::temp_dir().join(format!(
+        "initialxy-test-{}-preview-link",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "linked content\n").unwrap();
+    let source = dir.join("docs").join("guide.md");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "[Target](../target.txt)\n").unwrap();
+    let editor = app.borrow().focused_editor().unwrap();
+    {
+        let mut editor = editor.borrow_mut();
+        editor.path = Some(source.clone());
+        editor.set_text("[Target](../target.txt)\n");
+    }
+    app.borrow_mut().open_preview(false);
+    let preview = {
+        let app = app.borrow();
+        let leaf_id = focused_leaf(&app);
+        let tab_id = app.workspace.active_tab(leaf_id).unwrap();
+        let TabKind::Preview(preview) = &app.tabs[&tab_id].kind else {
+            panic!("expected preview tab");
+        };
+        preview.clone()
+    };
+    // Clicking the link activates it through the app-installed handler.
+    preview.borrow().activate_link("../target.txt");
+    // The internal file opens as an editor tab in the app.
+    let opened = app.borrow().tabs.values().any(|tab| match &tab.kind {
+        TabKind::Editor(editor) => editor.borrow().path.as_deref() == Some(target.as_path()),
+        _ => false,
+    });
+    assert!(
+        opened,
+        "internal preview link did not open {target:?} in the app"
+    );
+    // The same classification keeps web URLs external.
+    assert_eq!(
+        initialxy_text::preview_view::classify_preview_link("https://google.com", &source),
+        PreviewLinkTarget::External("https://google.com".to_string())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

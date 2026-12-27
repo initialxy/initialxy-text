@@ -339,8 +339,9 @@ on the main thread.
   (like VS Code's preview), **not** a monospace text dump:
   scaled/bold headings, bold/italic/strikethrough,
   indented/bulleted/numbered/task lists, blockquote indent,
-  horizontal rules, and clickable links (open in the default
-  browser). `Ctrl+F` searches the rendered preview text read-only; the
+  horizontal rules, and clickable links: web URLs open in the default
+  browser, while internal file paths (e.g. `../AGENTS.md`) open as
+  editor tabs in the app; hovering a link shows the hand cursor. `Ctrl+F` searches the rendered preview text read-only; the
   replacement controls are hidden for preview tabs. Only code
   spans/blocks and tables use monospace (tables as aligned columns).
   **Local images are rendered inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +

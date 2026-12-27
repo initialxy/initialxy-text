@@ -91,6 +91,10 @@ pub struct PreviewTab {
     /// Rendered link text ranges and destinations, used for click
     /// hit-testing without changing the read-only text buffer.
     pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
+    /// Host-supplied handler for classified link clicks. When unset
+    /// (standalone tabs), external links still open via the system
+    /// launcher and internal links are ignored.
+    link_handler: Rc<RefCell<Option<PreviewLinkHandler>>>,
     /// Buffer ranges for the most recently applied typed blocks. These
     /// are derived render state, replaced together on every refresh.
     rendered_block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
@@ -282,6 +286,7 @@ impl PreviewTab {
             backing,
             table_grids: Rc::new(RefCell::new(Vec::new())),
             table_css_provider,
+            link_handler: Rc::new(RefCell::new(None)),
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             rendered_block_offsets: Rc::new(RefCell::new(Vec::new())),
             table_sync_generation: Rc::new(Cell::new(0)),
@@ -346,6 +351,20 @@ impl PreviewTab {
         });
     }
 
+    /// Install the host's handler for classified link clicks. The app
+    /// uses this to open internal file links as editor tabs; external
+    /// links keep going to the default browser.
+    pub fn set_link_handler(&self, handler: PreviewLinkHandler) {
+        *self.link_handler.borrow_mut() = Some(handler);
+    }
+
+    /// Classify `dest` against this preview's source and dispatch it
+    /// through the installed link handler (or the default external-only
+    /// fallback). This is the entry point the click gesture uses.
+    pub fn activate_link(&self, dest: &str) {
+        dispatch_preview_link(&self.link_handler, &self.source_path, dest);
+    }
+
     fn install_link_handler(&self) {
         let gesture = gtk::GestureClick::new();
         gesture.set_button(1);
@@ -356,24 +375,52 @@ impl PreviewTab {
         let view = self.view.downgrade();
         let container = self.container.downgrade();
         let ranges = self.link_ranges.clone();
+        let handler = self.link_handler.clone();
+        let source_path = self.source_path.clone();
         gesture.connect_pressed(move |_, n_press, x, y| {
             if n_press != 1 {
                 return;
             }
-            let (Some(view), Some(container)) = (view.upgrade(), container.upgrade()) else {
-                return;
-            };
-            let Some(offset) = preview_offset_at_location(&view, &container, x, y) else {
+            let Some(offset) = offset_at(&view, &container, x, y) else {
                 return;
             };
             if let Some(url) = link_at_offset(&ranges.borrow(), offset) {
-                open_preview_link(&url);
+                dispatch_preview_link(&handler, &source_path, &url);
             }
         });
         // Capture at the outer container: GtkTextView installs its own
         // selection gesture, which can otherwise claim a press before a
         // bubble-phase handler on the view itself.
         self.container.add_controller(gesture);
+        self.install_link_hover_handler();
+    }
+
+    /// Show the hand ("pointer") cursor while the pointer is over a
+    /// link, like a web browser; restore the default cursor elsewhere.
+    /// Uses the same hit-testing as link clicks.
+    fn install_link_hover_handler(&self) {
+        let motion = gtk::EventControllerMotion::new();
+        let view = self.view.downgrade();
+        let container = self.container.downgrade();
+        let ranges = self.link_ranges.clone();
+        let hovering = Rc::new(Cell::new(false));
+        let hovering_motion = hovering.clone();
+        motion.connect_motion(move |_, x, y| {
+            let Some(offset) = offset_at(&view, &container, x, y) else {
+                return;
+            };
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            update_link_hover_cursor(&view, &ranges.borrow(), &hovering_motion, Some(offset));
+        });
+        let view = self.view.downgrade();
+        motion.connect_leave(move |_| {
+            if let Some(view) = view.upgrade() {
+                update_link_hover_cursor(&view, &[], &hovering, None);
+            }
+        });
+        self.container.add_controller(motion);
     }
 
     /// Re-apply the shared base size to tags, line spacing, and tables.
@@ -410,6 +457,20 @@ impl PreviewTab {
     }
 }
 
+/// Hit-test a container-coordinate point against the view's buffer
+/// through weak references, so handlers installed before the tab is
+/// attached (or after it is dropped) simply miss instead of panicking.
+fn offset_at(
+    view: &gtk::glib::WeakRef<gtk::TextView>,
+    container: &gtk::glib::WeakRef<gtk::Overlay>,
+    x: f64,
+    y: f64,
+) -> Option<i32> {
+    let view = view.upgrade()?;
+    let container = container.upgrade()?;
+    preview_offset_at_location(&view, &container, x, y)
+}
+
 /// Convert a click in the outer preview container to a text-buffer
 /// offset. GtkTextView's hit-testing uses text-area Y coordinates, so
 /// remove the top margin and add the current scroll offset.
@@ -437,7 +498,191 @@ pub fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
         .map(|(_, _, url)| url.clone())
 }
 
-fn open_preview_link(url: &str) {
+/// The hand cursor used over links: the freedesktop "pointer" name,
+/// with the legacy X11 "hand2" as a fallback for themes without it.
+fn hand_cursor() -> Option<gtk::gdk::Cursor> {
+    gtk::gdk::Cursor::from_name("pointer", None)
+        .or_else(|| gtk::gdk::Cursor::from_name("hand2", None))
+}
+
+/// Switch the view's cursor to the hand while `offset` is over a link
+/// and back to the default cursor otherwise. `hovering` tracks the
+/// last applied state so repeated motion events over the same state
+/// do not re-set the cursor.
+pub fn update_link_hover_cursor(
+    view: &gtk::TextView,
+    ranges: &[LinkRange],
+    hovering: &Cell<bool>,
+    offset: Option<i32>,
+) {
+    let over_link = offset.is_some_and(|offset| link_at_offset(ranges, offset).is_some());
+    if over_link == hovering.get() {
+        return;
+    }
+    hovering.set(over_link);
+    if over_link {
+        if let Some(cursor) = hand_cursor() {
+            view.set_cursor(Some(&cursor));
+        }
+    } else {
+        view.set_cursor(None);
+    }
+}
+
+/// Where a Markdown link destination leads, relative to the preview's
+/// source file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreviewLinkTarget {
+    /// A URI with a scheme (`https://…`, `mailto:…`) or a
+    /// protocol-relative `//…` destination: open with the system
+    /// launcher (the default browser for web URLs).
+    External(String),
+    /// A file path resolved against the source file's directory,
+    /// with any `#fragment`/`?query` stripped and `.`/`..`
+    /// normalized lexically. Open inside the app.
+    Internal(PathBuf),
+    /// A bare `#fragment`/`?query` (or empty) destination: it only
+    /// refers to the current document, so there is nothing to open.
+    Anchor,
+}
+
+/// Handler invoked with a classified link destination.
+pub type PreviewLinkHandler = Rc<dyn Fn(PreviewLinkTarget)>;
+
+/// Classify a Markdown link destination against the preview's source
+/// path. Any destination carrying a URI scheme is external, except
+/// `file:` URLs, which name a local path; everything else is a path
+/// relative to the source file's directory (or absolute).
+pub fn classify_preview_link(dest: &str, source_path: &Path) -> PreviewLinkTarget {
+    let dest = dest.trim();
+    if dest.is_empty() || dest.starts_with('#') || dest.starts_with('?') {
+        return PreviewLinkTarget::Anchor;
+    }
+    if dest.starts_with("//") {
+        return PreviewLinkTarget::External(dest.to_string());
+    }
+    if let Some(scheme) = uri_scheme(dest) {
+        if scheme.eq_ignore_ascii_case("file") {
+            let rest = &dest[scheme.len() + 1..];
+            let rest = rest.strip_prefix("//").unwrap_or(rest);
+            let rest = rest
+                .strip_prefix("localhost/")
+                .map(|tail| format!("/{tail}"))
+                .unwrap_or_else(|| rest.to_string());
+            let decoded = percent_decode(&rest);
+            return if decoded.is_empty() {
+                PreviewLinkTarget::Anchor
+            } else {
+                PreviewLinkTarget::Internal(resolve_internal(&decoded, source_path))
+            };
+        }
+        return PreviewLinkTarget::External(dest.to_string());
+    }
+    let path_part = dest.split(['#', '?']).next().unwrap_or("");
+    if path_part.is_empty() {
+        return PreviewLinkTarget::Anchor;
+    }
+    PreviewLinkTarget::Internal(resolve_internal(&percent_decode(path_part), source_path))
+}
+
+/// The URI scheme of `dest`, if the text before the first `:` is a
+/// valid scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
+fn uri_scheme(dest: &str) -> Option<&str> {
+    let colon = dest.find(':')?;
+    let scheme = &dest[..colon];
+    if scheme.is_empty() || !scheme.as_bytes()[0].is_ascii_alphabetic() {
+        return None;
+    }
+    scheme
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        .then_some(scheme)
+}
+
+fn resolve_internal(decoded: &str, source_path: &Path) -> PathBuf {
+    let joined = if Path::new(decoded).is_absolute() {
+        PathBuf::from(decoded)
+    } else {
+        source_path
+            .parent()
+            .map_or_else(|| PathBuf::from(decoded), |parent| parent.join(decoded))
+    };
+    normalize_path(&joined)
+}
+
+/// Collapse `.` and `..` components without touching the filesystem.
+fn normalize_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            Component::Normal(part) => out.push(part),
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+        }
+    }
+    out
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let decoded = if bytes[i] == b'%' && i + 2 < bytes.len() {
+            match (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                (Some(hi), Some(lo)) => Some((hi * 16 + lo) as u8),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match decoded {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Classify `dest` and hand it to the installed handler. With no
+/// handler installed, external links still go to the system launcher
+/// and internal/anchor links are ignored.
+fn dispatch_preview_link(
+    handler: &RefCell<Option<PreviewLinkHandler>>,
+    source_path: &Path,
+    dest: &str,
+) {
+    let target = classify_preview_link(dest, source_path);
+    // Clone the handler out before calling it: the handler may
+    // re-enter the preview (e.g. opening a tab) while we dispatch.
+    let installed = handler.borrow().clone();
+    if let Some(handler) = installed {
+        handler(target);
+    } else if let PreviewLinkTarget::External(url) = target {
+        open_preview_link(&url);
+    }
+}
+
+/// Open an external link with the system launcher (the default
+/// browser for web URLs). The parent window is optional, so this
+/// does not depend on the view's root being realized.
+pub fn open_preview_link(url: &str) {
     let launcher = gtk::UriLauncher::new(url);
     let callback_url = url.to_string();
     // The parent window is optional. Avoid depending on the view's root,

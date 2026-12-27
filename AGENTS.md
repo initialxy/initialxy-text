@@ -104,7 +104,9 @@ files, quit, and high-level actions through `App` behind
 - `preview.rs`: pure Markdown parsing into `Document`/`RenderBatch` and
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
   decorations/tables/images, `PreviewTags` typography, layout-spaced rules,
-  loading state, and scroll anchors.
+  loading state, scroll anchors, and classified link clicks (internal
+  paths open in-app via a host-installed handler, web URLs via the system
+  launcher) with hand-cursor hover.
 - `language.rs`: the shared language registry for display names, IDs,
   extensions, special filenames, shebangs, Markdown aliases, keyword lookup,
   and curated lexical rules; `lang_specs.rs` and `lang_keywords.rs` are

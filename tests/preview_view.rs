@@ -1130,3 +1130,131 @@ fn refresh_preserves_scroll_position() {
         adjustment.value()
     );
 }
+
+#[test]
+fn classify_preview_link_web_urls_are_external() {
+    use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
+    let source = PathBuf::from("/repo/docs/guide.md");
+    for dest in [
+        "https://google.com",
+        "http://example.com/a?b=1#frag",
+        "mailto:someone@example.com",
+        "//cdn.example.com/lib.js",
+    ] {
+        assert_eq!(
+            classify_preview_link(dest, &source),
+            PreviewLinkTarget::External(dest.to_string()),
+            "dest {dest}"
+        );
+    }
+}
+
+#[test]
+fn classify_preview_link_internal_paths_resolve_against_source_dir() {
+    use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
+    let source = PathBuf::from("/repo/docs/guide.md");
+    assert_eq!(
+        classify_preview_link("../AGENTS.md", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md"))
+    );
+    assert_eq!(
+        classify_preview_link("./sibling.md", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sibling.md"))
+    );
+    assert_eq!(
+        classify_preview_link("sub/page.md#section", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sub/page.md"))
+    );
+    assert_eq!(
+        classify_preview_link("/abs/path.md?x=1#y", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/abs/path.md"))
+    );
+    assert_eq!(
+        classify_preview_link("a/b/../../c.md", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/c.md"))
+    );
+    assert_eq!(
+        classify_preview_link("my%20file.md", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/my file.md"))
+    );
+    assert_eq!(
+        classify_preview_link("file:///abs/x.md", &source),
+        PreviewLinkTarget::Internal(PathBuf::from("/abs/x.md"))
+    );
+}
+
+#[test]
+fn classify_preview_link_same_document_is_anchor() {
+    use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
+    let source = PathBuf::from("/repo/docs/guide.md");
+    assert_eq!(
+        classify_preview_link("#heading", &source),
+        PreviewLinkTarget::Anchor
+    );
+    assert_eq!(
+        classify_preview_link("", &source),
+        PreviewLinkTarget::Anchor
+    );
+}
+
+#[gtk::test]
+fn activate_link_dispatches_classified_target_to_handler() {
+    use initialxy_text::preview_view::PreviewLinkTarget;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let tab = PreviewTab::new(PathBuf::from("/repo/docs/guide.md"), 13.0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let seen_handler = seen.clone();
+    tab.set_link_handler(Rc::new(move |target| {
+        seen_handler.borrow_mut().push(target);
+    }));
+    tab.activate_link("../AGENTS.md");
+    tab.activate_link("https://google.com");
+    tab.activate_link("#heading");
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md")),
+            PreviewLinkTarget::External("https://google.com".to_string()),
+            PreviewLinkTarget::Anchor,
+        ]
+    );
+}
+
+#[gtk::test]
+fn link_hover_switches_cursor_to_hand_over_link_text() {
+    use initialxy_text::preview_view::update_link_hover_cursor;
+    use std::cell::Cell;
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    render(&tab, "[Example](https://example.com) plain text\n");
+    let window = gtk::Window::new();
+    window.set_child(Some(&tab.container));
+    window.present();
+    let context = glib::MainContext::default();
+    for _ in 0..20 {
+        context.iteration(false);
+    }
+    let hovering = Cell::new(false);
+    let ranges = tab.link_ranges.borrow().clone();
+    assert!(!ranges.is_empty(), "link ranges missing");
+    // Hovering the link text shows the hand cursor.
+    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(ranges[0].0 + 1));
+    assert!(hovering.get());
+    assert!(
+        tab.view.cursor().is_some(),
+        "hand cursor expected over a link"
+    );
+    // Moving off the link restores the default cursor.
+    let plain_offset = ranges[0].1 + 2;
+    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(plain_offset));
+    assert!(!hovering.get());
+    assert!(
+        tab.view.cursor().is_none(),
+        "default cursor expected off a link"
+    );
+    // Leaving the preview entirely also restores the default cursor.
+    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(ranges[0].0 + 1));
+    update_link_hover_cursor(&tab.view, &[], &hovering, None);
+    assert!(!hovering.get());
+    assert!(tab.view.cursor().is_none());
+}

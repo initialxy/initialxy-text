@@ -1169,6 +1169,7 @@ paned:hover {{ background: @accent_color; }}
             .preview
             .create_tab(path.clone(), &mut self.workspace, self.zoom);
         self.wire_preview_focus(&entry);
+        self.wire_preview_link(&entry);
         self.tabs.insert(entry.uid, entry.clone());
         if side {
             self.split_with_new_tab(entry, true, false);
@@ -1179,6 +1180,29 @@ paned:hover {{ background: @accent_color; }}
         // Attach first, then submit the initial snapshot. focus/activation
         // retries will cover a loading preview if another job supersedes it.
         self.submit_preview_for(&editor);
+    }
+
+    /// Route preview link clicks: web URLs go to the default browser
+    /// via the system launcher, while internal file paths open as
+    /// editor tabs in the app. Same-document anchors do nothing.
+    fn wire_preview_link(&self, entry: &TabEntry) {
+        use crate::preview_view::{open_preview_link, PreviewLinkHandler, PreviewLinkTarget};
+        let TabKind::Preview(preview) = &entry.kind else {
+            return;
+        };
+        let app = self.self_rc();
+        let handler: PreviewLinkHandler = Rc::new(move |target| match target {
+            PreviewLinkTarget::External(url) => open_preview_link(&url),
+            PreviewLinkTarget::Internal(path) => {
+                if let Some(app) = app.upgrade() {
+                    if let Ok(mut app) = app.try_borrow_mut() {
+                        app.open_path(path);
+                    }
+                }
+            }
+            PreviewLinkTarget::Anchor => {}
+        });
+        preview.borrow().set_link_handler(handler);
     }
 
     /// Record the preview's leaf as focused when its view gains
