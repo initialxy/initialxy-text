@@ -104,7 +104,7 @@ testable without making `App` the owner of every widget operation.
 | `src/features/mod.rs` | Concrete feature module exports and the shared `DEBOUNCE` constant; no plug-in abstraction or registry. |
 | `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
-| `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
+| `src/find.rs` | Search options (`Search::compile`), VS Code-style multiline detection, regex construction with line anchors, and regex-only replacement expansion (`$n`, escapes, case ops). |
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
@@ -197,8 +197,8 @@ the worker.
 
 | Job | Input snapshot and identity | Computation | Result/application rule |
 | --- | --- | --- | --- |
-| `Find` | `Arc<str>`, `Search`, `LeafId`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error | Latest-wins Find within a leaf; result is routed to that leaf/tab and checked before highlighting. |
-| `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
+| `Find` | `Arc<str>`, `Search`, `LeafId`, `TabId`, generation | `compute_find` returns character-offset match ranges or a regex error; whole-document for multiline patterns, per line otherwise | Latest-wins Find within a leaf; result is routed to that leaf/tab and checked before highlighting. |
+| `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error; per line for non-multiline searches, whole-document otherwise, with regex-only template expansion | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
 | `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview for the same source; result is applied only to matching source previews with the current generation. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error, falling back to lossy decoding for non-UTF-8 files | Discrete job with no generation; result is routed to the requested tab. |
@@ -252,12 +252,18 @@ GLib idle turn instead of panicking or dropping the result silently.
 
 Each leaf's find entry/option changes refresh that leaf's active editor or
 preview through the worker, scanning document text (an unaccepted ghost
-suggestion is excluded). Matches are stored as character offsets, and
-next/previous navigation highlights via tags and scrolls without moving the
-caret. Preview searches are read-only. Replace one operates on the current
-match in an editor; Replace All submits a bounded whole-document job and
-applies a current result as one replacement/undo operation in the originating
-leaf.
+suggestion is excluded). `find::Search::compile` decides whether the
+search is multiline (a literal newline or an unescaped `\n`/`\r`/`\W`
+regex escape, as in VS Code): multiline searches scan the whole document
+with `(?m)` line anchors, others scan line by line so `.`, `\s` and
+negated classes cannot match the line break. Matches are stored as
+character offsets, and next/previous navigation highlights via tags and
+scrolls without moving the caret. Preview searches are read-only. Replace
+one re-captures in the whole document so `^`/`$`/`\b` see the same
+context the match was found with; Replace All submits a bounded
+whole-document job and applies a current result as one
+replacement/undo operation in the originating leaf. Replacement templates
+expand escapes and `$` references only in regex mode.
 
 ### Markdown preview
 
@@ -384,7 +390,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **184 tests**, including narrow/wide
+coverage. The current release suite has **224 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,

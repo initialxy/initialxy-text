@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, file
 open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 184 tests passing; pre-commit
+and initial previews use a loading state. 224 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -59,7 +59,7 @@ Non-goals (explicitly out of scope):
 | GUI toolkit | **GTK4** via `gtk4` (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and synchronized to the disk cache at startup; languages load on first use (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
 | Markdown preview | **`pulldown-cmark`** → typed **`Document`/`RenderBatch`** → native **`GtkTextView`** + **`GtkGrid`** + decoration painter | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into typed blocks, text-buffer tags, native table grids, and native code/rule decorations. No browser engine, no web process — preview costs almost no memory (§7). |
-| Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
+| Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`, `\n`/`\t`, case ops) implemented by us, VS Code-style and regex-mode only. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings plus an optional editor theme name. See §4. |
 | Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
 
@@ -87,7 +87,7 @@ editor.rs      GtkSourceView buffer/view, full-height ruler overlay, ghost integ
 features/      concrete Find, Preview, and Autofill controllers
 text.rs        pure offsets, suggestions, line edits, JSON formatting
 files.rs       bounded directory listing and atomic file I/O
-find.rs        find/replace regex scanning, $n expansion, search options
+find.rs        find/replace regex scanning, VS Code-style multiline detection, $n expansion, search options
 language.rs    extension/shebang → GtkSourceView language id
 document.rs    pure typed Markdown blocks, inlines, IDs, and source ranges
 preview.rs     pure pulldown-cmark events → Document and RenderBatch
@@ -442,21 +442,31 @@ accepted limitation: find/replace here is intentionally not
 advanced. `$1` expansion is our own code either way.
 
 - Regex **on by default** for the search pattern, toggleable (above).
-  Plain-text mode when toggled off. (The replacement string always
-  uses `$n` expansion in both modes.) Invalid regex: bar shows the
+  Plain-text mode when toggled off. Invalid regex: bar shows the
   error, no crash, last valid pattern retained for highlighting.
-- Search scans the whole buffer with the `regex` crate on the
-  worker thread. Matches
+- **Line anchors and multiline, VS Code-style.** `^`/`$` always
+  match the start/end of a *line* (so `^` → prefix inserts at every
+  line start, `$` → suffix at every line end, including the final
+  empty line after a trailing newline). A pattern is searched over
+  the whole buffer only when it can cross lines — a literal newline
+  or an unescaped `\n`, `\r`, or `\W` escape; otherwise each line
+  is searched separately, so `.`, `\s`, `[^...]`, and `\W` never
+  match the line break and `\s` alone does not cross lines (e.g.
+  `^abcde\nfg` matches the two-line pair, `fg$` matches `fg` but
+  not `fgh`). Search runs on the worker thread. Matches
   highlighted, current match scrolled into view, count shown
   (`3/42`). `Enter`/`Shift+Enter` in the find entry walk matches;
   `Tab` moves to the replace entry, where plain `Enter` replaces
   the current match. The bar overlays only the editor stack (not
   the tab bar), with a uniform 12 px margin on all sides; the
   regex error line is left-aligned with the entries.
-- Replacement expansion, VS Code-style: `$1`–`$9`, `${1}`, `$0`
-  (whole match), named groups `$name` / `${name}`, `$$` = literal
-  `$`. Unknown group numbers expand to empty string (VS Code
-  behavior).
+- **Replacement expansion is regex-mode only** (plain mode inserts
+  the replacement literally), VS Code-style: `$1`–`$99`, `${1}`,
+  `$0`/`$&` (whole match), named groups `$name` / `${name}`,
+  `$$` = literal `$`, `\n` = newline, `\t` = tab, `\\` = one
+  backslash (other `\x`, including `\r`, stay literal), and
+  `\u`/`\U`/`\l`/`\L` case ops on the next `$` reference.
+  Unknown group numbers/names expand to empty string.
 - Find scans use document text, excluding an unaccepted ghost
   suggestion; replace dismisses a visible ghost first. Replace one
   replaces the current match and advances (on the refreshed match

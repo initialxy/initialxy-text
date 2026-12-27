@@ -604,15 +604,31 @@ impl FindController {
         let text = editor.document_text();
         let (start_byte, end_byte) = editor::byte_range_from_chars(&text, start_char, end_char);
         let replacement = if self.use_regex {
-            match find::build_regex(self.entry.text().as_ref(), true, self.case, self.word) {
+            // Re-capture in the whole document, not the isolated match
+            // slice: `^`/`$`/`\b` and multiline matches then see the
+            // same context they were found with. Pick the capture whose
+            // whole match is exactly the stored range.
+            match find::build_regex(
+                self.entry.text().as_ref(),
+                self.use_regex,
+                self.case,
+                self.word,
+            ) {
                 Ok(regex) => regex
-                    .captures(&text[start_byte..end_byte])
+                    .captures_iter(&text)
+                    .find(|captures| {
+                        captures
+                            .get(0)
+                            .is_some_and(|m| m.start() == start_byte && m.end() == end_byte)
+                    })
                     .map(|captures| find::expand_replacement(&template, &captures))
                     .unwrap_or_else(|| template.clone()),
                 Err(_) => template.clone(),
             }
         } else {
-            find::expand_literal(&template, &text[start_byte..end_byte])
+            // Plain mode: the replacement is literal (no `$n`, `\n`
+            // or `\t` expansion), matching VS Code.
+            template.clone()
         };
         {
             let mut start = editor.buffer.iter_at_offset(start_char as i32);

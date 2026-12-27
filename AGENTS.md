@@ -28,16 +28,18 @@ asynchronous initial preview rendering, a typed Markdown document model,
 stable scroll anchors, layout-spaced rules, shared find-tag construction,
 PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
-preview color resolution, and language-registry metadata. Tests live in
+preview color resolution, language-registry metadata, and VS Code-aligned
+regex find/replace semantics (line anchors, multiline `\n` matching,
+regex-only replacement escapes). Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 213 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 224 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 213 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 224 tests; GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 
@@ -96,7 +98,9 @@ files, quit, and high-level actions through `App` behind
   ghost integration, and document revisions for stale ReplaceAll rejection.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
 - `files.rs`: bounded directory listing and atomic file I/O boundary.
-- `find.rs`: pure regex/search options and `$n` expansion.
+- `find.rs`: pure regex/search options, VS Code-style multiline
+  detection (`^`/`$` line anchors, `\n` cross-line matches) and
+  regex-only replacement expansion (`$n`, `\n`/`\t`, case ops).
 - `find_tags.rs`: shared editor/preview find-tag construction with stable
   names and functional highlight colors.
 - `document.rs`: pure typed Markdown blocks/inlines, stable IDs, and

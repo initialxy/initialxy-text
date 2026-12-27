@@ -99,6 +99,126 @@ fn compute_replace_all_expands_groups() {
 }
 
 #[test]
+fn compute_find_line_anchors_and_newline() {
+    // VS Code screenshots: `^abcde\nfg` matches the line 2-3 pair only,
+    // and `fg$` matches line 3 only (not `fgh` on line 5).
+    let text = "zzz\nabcde\nfg\nxabcde\nfgh";
+    assert_eq!(
+        compute_find(text, &search(r"^abcde\nfg", true)).unwrap(),
+        vec![(4, 12)]
+    );
+    assert_eq!(
+        compute_find(text, &search(r"fg$", true)).unwrap(),
+        vec![(10, 12)]
+    );
+    // `^` / `$` hit every line, including the empty final line after
+    // a trailing newline.
+    assert_eq!(
+        compute_find("a\nb\n", &search("^", true)).unwrap(),
+        vec![(0, 0), (2, 2), (4, 4)]
+    );
+    assert_eq!(
+        compute_find("a\nb\n", &search("$", true)).unwrap(),
+        vec![(1, 1), (3, 3), (4, 4)]
+    );
+    // A plain pattern with a literal newline also crosses lines
+    // (without the `^` anchor, the `xabcde` / `fgh` pair matches too).
+    assert_eq!(
+        compute_find(text, &search("abcde\nfg", false)).unwrap(),
+        vec![(4, 12), (14, 22)]
+    );
+}
+
+#[test]
+fn compute_find_non_multiline_never_crosses_lines() {
+    // Without a `\n` escape, VS Code searches line by line: `\s`
+    // alone does not match the line break, and `.` / `[^x]` do not
+    // either.
+    assert_eq!(
+        compute_find("a\nb", &search(r"a\sb", true)).unwrap(),
+        Vec::<(usize, usize)>::new()
+    );
+    assert_eq!(
+        compute_find("a\nb", &search(r"a.*b", true)).unwrap(),
+        Vec::<(usize, usize)>::new()
+    );
+    assert_eq!(
+        compute_find("a\nb", &search(r"[^x]", true)).unwrap(),
+        vec![(0, 1), (2, 3)]
+    );
+    // An explicit `\n` in the pattern switches to whole-document
+    // search, so the match spans the break.
+    assert_eq!(
+        compute_find("a\nb", &search(r"a\nb", true)).unwrap(),
+        vec![(0, 3)]
+    );
+    assert_eq!(
+        compute_find("a\nb", &search(r"a.*\nb", true)).unwrap(),
+        vec![(0, 3)]
+    );
+}
+
+#[test]
+fn compute_replace_all_line_anchors() {
+    // Prefix / suffix tricks: `^` inserts at every line start, `$` at
+    // every line end, including the final empty line.
+    assert_eq!(
+        compute_replace_all("a\nb\nc", &search("^", true), ">> ").unwrap(),
+        ">> a\n>> b\n>> c"
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\nc", &search("$", true), "!").unwrap(),
+        "a!\nb!\nc!"
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\n", &search("^", true), "> ").unwrap(),
+        "> a\n> b\n> "
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\n", &search("$", true), "!").unwrap(),
+        "a!\nb!\n!"
+    );
+    // Anchored capture over every line.
+    assert_eq!(
+        compute_replace_all("a\nb", &search(r"^(.+)", true), "> $1").unwrap(),
+        "> a\n> b"
+    );
+    // A cross-line match is replaced as one match.
+    assert_eq!(
+        compute_replace_all(
+            "zzz\nabcde\nfg\nxabcde\nfgh",
+            &search(r"^abcde\nfg", true),
+            "X"
+        )
+        .unwrap(),
+        "zzz\nX\nxabcde\nfgh"
+    );
+}
+
+#[test]
+fn compute_replace_all_replacement_escapes_are_regex_only() {
+    // Regex mode: `\n` / `\t` insert real breaks/tabs, `$n` expands.
+    assert_eq!(
+        compute_replace_all("a", &search("a", true), r"a\nb").unwrap(),
+        "a\nb"
+    );
+    assert_eq!(
+        compute_replace_all("foo bar", &search(r"(\w+) (\w+)", true), r"$2\t$1").unwrap(),
+        "bar\tfoo"
+    );
+    // Plain mode: the template is literal, `\n` stays two characters
+    // and `$1` is not a group reference.
+    assert_eq!(
+        compute_replace_all("a", &search("a", false), r"\n$1").unwrap(),
+        r"\n$1"
+    );
+    assert_eq!(
+        compute_replace_all("a a", &search("a", false), r"\t").unwrap(),
+        r"\t \t"
+    );
+}
+
+#[test]
 fn replace_all_document_generation_invalidates_pending_job() {
     let replace = counter();
     let document = counter();
