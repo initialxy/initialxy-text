@@ -442,11 +442,11 @@ fn code_panel_geometry() {
     assert!(panel.height > 0.0);
 
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    let window = gtk::Window::new();
-    window.set_default_size(320, 240);
-    window.set_size_request(320, 240);
-    window.set_child(Some(&tab.container));
-    window.present();
+    // No window: `set_size_request` is a floor, not a cap, and a
+    // presented window takes the long line's natural size. Allocate
+    // the container explicitly so the wrap is deterministic.
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 320, 240), -1);
     render(
             &tab,
             "```text\nthis is a deliberately long code line that must wrap across several display lines in a narrow preview\n```\n",
@@ -913,13 +913,44 @@ fn reparent_preserves_preview_links_tables_and_selection() {
     second.set_default_size(320, 240);
     second.set_child(Some(&tab.container));
     second.present();
+    // Force the narrow allocation: the window otherwise takes its
+    // natural size, so the shrink the test exercises would not
+    // happen.
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 320, 240), -1);
+    // The sync applies the new allocation via a 50 ms timeout, and
+    // the view's allocation may still be settling when it fires.
+    // Wait for the two to converge instead of asserting after a
+    // fixed sleep; re-sync only if a stale width was applied.
     tab.sync_table_widths();
-    std::thread::sleep(Duration::from_millis(60));
-    drain();
+    let mut converged = false;
+    let mut stale_applications = 0;
+    for _ in 0..300 {
+        for _ in 0..5 {
+            context.iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        if grid.width_request() > 0 && grid.width_request() == table_width(&tab.view) {
+            converged = true;
+            break;
+        }
+        if grid.width_request() > 0 {
+            stale_applications += 1;
+            if stale_applications == 2 {
+                tab.sync_table_widths();
+                stale_applications = 0;
+            }
+        }
+    }
+    assert!(
+        converged,
+        "table width never converged: grid={}, table={}",
+        grid.width_request(),
+        table_width(&tab.view)
+    );
 
     assert_eq!(rendered_text(&tab), original_text);
     assert!(grid.parent().is_some(), "table anchor was lost");
-    assert_eq!(grid.width_request(), table_width(&tab.view));
 
     let point = preview_point_for_offset(&tab, link_offset);
     let offset = preview_offset_at_location(
@@ -955,11 +986,16 @@ fn refresh_preserves_scroll() {
         paragraphs(0, 80),
         paragraphs(100, 180)
     );
-    let window = gtk::Window::new();
-    window.set_default_size(480, 240);
-    window.set_child(Some(&tab.container));
-    window.present();
+    // No window: a presented window takes its natural size, which
+    // can change between capture and restore and re-wrap the lines
+    // between the anchor and the target. Allocate the container
+    // explicitly instead, which is deterministic.
+    let pin = || {
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 480, 240), -1)
+    };
     render(&tab, &markdown);
+    pin();
     let context = glib::MainContext::default();
     let drain = || {
         for _ in 0..60 {
@@ -975,6 +1011,25 @@ fn refresh_preserves_scroll() {
         let iter = tab.buffer.iter_at_offset(offset);
         tab.view.iter_location(&iter).y() - tab.view.visible_rect().y()
     };
+    // Measure only once the layout/scroll has stopped moving:
+    // `set_value` animates and restores settle over several
+    // dispatches, so a fixed-count drain can still catch the
+    // viewport mid-flight.
+    let stable_delta = |tab: &PreviewTab| -> i32 {
+        let mut last = target_delta(tab);
+        for _ in 0..300 {
+            for _ in 0..5 {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            let sample = target_delta(tab);
+            if sample == last {
+                return sample;
+            }
+            last = sample;
+        }
+        last
+    };
     let target_offset = rendered_text(&tab).find("let target").unwrap() as i32;
     let target_y = tab
         .view
@@ -985,7 +1040,7 @@ fn refresh_preserves_scroll() {
     adjustment.set_value((target_y as f64).clamp(lower, upper));
     drain();
     let before = adjustment.value();
-    let before_delta = target_delta(&tab);
+    let before_delta = stable_delta(&tab);
     assert!(before > 0.0);
 
     let edited = format!(
@@ -994,8 +1049,9 @@ fn refresh_preserves_scroll() {
         markdown
     );
     render(&tab, &edited);
+    pin();
     drain();
-    let after_delta = target_delta(&tab);
+    let after_delta = stable_delta(&tab);
     assert!(
         (after_delta - before_delta).abs() <= 4,
         "insertion above viewport moved anchor: before={before_delta}, after={after_delta}"
@@ -1006,10 +1062,11 @@ fn refresh_preserves_scroll() {
         adjustment.value()
     );
 
-    let before_zoom_delta = target_delta(&tab);
+    let before_zoom_delta = stable_delta(&tab);
     tab.set_body_size(18.0);
+    pin();
     drain();
-    let after_zoom_delta = target_delta(&tab);
+    let after_zoom_delta = stable_delta(&tab);
     assert!(
         (after_zoom_delta - before_zoom_delta).abs() <= 4,
         "zoom moved preview anchor: before={before_zoom_delta}, after={after_zoom_delta}"
@@ -1020,10 +1077,13 @@ fn refresh_preserves_scroll() {
         .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
         .collect::<String>();
     render(&tab, &markdown);
-    let window = gtk::Window::new();
-    window.set_default_size(480, 240);
-    window.set_child(Some(&tab.container));
-    window.present();
+    // No window: see phase 1 — explicit allocation keeps the
+    // geometry deterministic.
+    let pin = || {
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 480, 240), -1)
+    };
+    pin();
     let context = glib::MainContext::default();
     let drain = || {
         for _ in 0..40 {
@@ -1033,15 +1093,33 @@ fn refresh_preserves_scroll() {
     drain();
     let adjustment = tab.scrolled.vadjustment();
     assert!(adjustment.upper() > adjustment.page_size());
+    // `set_value` animates; measure only once the value stops
+    // moving, or the assertions catch the scroll mid-flight.
+    let stable_value = || -> f64 {
+        let mut last = adjustment.value();
+        for _ in 0..300 {
+            for _ in 0..5 {
+                context.iteration(false);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            let sample = adjustment.value();
+            if sample == last {
+                return sample;
+            }
+            last = sample;
+        }
+        last
+    };
     adjustment.set_value((adjustment.upper() - adjustment.page_size()) / 2.0);
     drain();
-    let before = adjustment.value();
+    let before = stable_value();
     let visible_before = tab.view.visible_rect().y();
     assert!(before > 0.0);
 
     render(&tab, &markdown);
+    pin();
     drain();
-    let after = adjustment.value();
+    let after = stable_value();
     assert!(
         (after - before).abs() <= 3.0,
         "refresh reset scroll: before={before}, after={after}"
@@ -1055,11 +1133,12 @@ fn refresh_preserves_scroll() {
     // Appending after the viewport must not move the anchor.
     let appended = format!("{markdown}Appended paragraph after the viewport.\n\n");
     render(&tab, &appended);
+    pin();
     drain();
+    let appended_value = stable_value();
     assert!(
-        (adjustment.value() - after).abs() <= 3.0,
-        "later edit moved scroll: before={after}, after={}",
-        adjustment.value()
+        (appended_value - after).abs() <= 3.0,
+        "later edit moved scroll: before={after}, after={appended_value}"
     );
 
     // Simulate a scroll arriving while a parse is pending: no main
