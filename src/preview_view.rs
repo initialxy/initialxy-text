@@ -564,7 +564,22 @@ fn install_preview_css(provider: &gtk::CssProvider) {
     };
     css.push_str(&format!(
         r#"
-.preview-table {{ border: 1px solid {table_border}; }}
+.preview-table {{
+    border: 1px solid {table_border};
+    border-radius: {CODE_PANEL_RADIUS}px;
+}}
+.preview-table .preview-table-top-left {{
+    border-top-left-radius: {CODE_PANEL_RADIUS}px;
+}}
+.preview-table .preview-table-top-right {{
+    border-top-right-radius: {CODE_PANEL_RADIUS}px;
+}}
+.preview-table .preview-table-bottom-left {{
+    border-bottom-left-radius: {CODE_PANEL_RADIUS}px;
+}}
+.preview-table .preview-table-bottom-right {{
+    border-bottom-right-radius: {CODE_PANEL_RADIUS}px;
+}}
 .preview-table .preview-table-cell,
 .preview-table .preview-table-header {{
     border-right: 1px solid {table_border};
@@ -1267,6 +1282,18 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
             } else {
                 "preview-table-cell"
             });
+            if row_index == 0 && column_index == 0 {
+                label.add_css_class("preview-table-top-left");
+            }
+            if row_index == 0 && column_index + 1 == columns {
+                label.add_css_class("preview-table-top-right");
+            }
+            if row_index + 1 == rows.len() && column_index == 0 {
+                label.add_css_class("preview-table-bottom-left");
+            }
+            if row_index + 1 == rows.len() && column_index + 1 == columns {
+                label.add_css_class("preview-table-bottom-right");
+            }
             install_table_padding(&label, &tab.table_css_provider);
             grid.attach(&label, column_index as i32, row_index as i32, 1, 1);
         }

@@ -608,6 +608,10 @@ fn table_grid_layout_zoom_and_refresh() {
     assert!(labels.iter().all(|label| label.wraps()));
     assert!(labels.iter().all(|label| label.is_selectable()));
     assert!(labels[0].has_css_class("preview-table-header"));
+    assert!(labels[0].has_css_class("preview-table-top-left"));
+    assert!(labels[2].has_css_class("preview-table-top-right"));
+    assert!(labels[6].has_css_class("preview-table-bottom-left"));
+    assert!(labels[8].has_css_class("preview-table-bottom-right"));
     let old_size = table_label_size(&labels[0]);
     assert_eq!(old_size, size_units(13.0, 1.0));
     assert!(labels
