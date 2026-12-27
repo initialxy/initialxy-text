@@ -113,16 +113,18 @@ impl PreviewPalette {
         palette.string = syntax_style(scheme, &["def:string"]);
         palette.comment = syntax_style(scheme, &["def:comment"]);
         palette.number = syntax_style(scheme, &["def:constant", "def:number"]);
-        palette.rule = match (&palette.comment.foreground, &palette.foreground) {
-            (Some(color), _) => Some(RuleColor {
-                color: *color,
-                alpha: 1.0,
-            }),
-            (None, Some(color)) => Some(RuleColor {
-                color: *color,
-                alpha: 0.35,
-            }),
-            (None, None) => None,
+        // A horizontal rule is a thematic break: prefer the scheme's
+        // dedicated `def:thematic-break` so it can be recolored without
+        // changing comment text, falling back to `def:comment` (as
+        // before) and then to a translucent `text` foreground.
+        palette.rule = match (
+            foreground(scheme, "def:thematic-break"),
+            palette.comment.foreground,
+            palette.foreground,
+        ) {
+            (Some(color), _, _) | (None, Some(color), _) => Some(RuleColor { color, alpha: 1.0 }),
+            (None, None, Some(color)) => Some(RuleColor { color, alpha: 0.35 }),
+            (None, None, None) => None,
         };
         palette
     }

@@ -61,6 +61,36 @@ fn palette_uses_scheme_surface_and_statement_colors() {
 }
 
 #[gtk::test]
+fn rule_prefers_thematic_break_over_comment() {
+    // `classic` defines both, with different colors: the rule must
+    // follow `def:thematic-break`, not `def:comment`.
+    let scheme = sourceview5::StyleSchemeManager::default()
+        .scheme("classic")
+        .expect("classic");
+    let palette = PreviewPalette::from_scheme(Some(&scheme));
+    let thematic_break = scheme_color(&scheme, "def:thematic-break", false);
+    let comment = scheme_color(&scheme, "def:comment", false);
+    assert_ne!(thematic_break, comment);
+    assert_eq!(
+        palette.rule.as_ref().map(|rule| hex_color(&rule.color)),
+        thematic_break.as_ref().map(hex_color)
+    );
+    assert_eq!(palette.rule.as_ref().map(|rule| rule.alpha), Some(1.0));
+
+    // `Adwaita` has no `def:thematic-break`: fall back to `def:comment`.
+    let scheme = sourceview5::StyleSchemeManager::default()
+        .scheme("Adwaita")
+        .expect("Adwaita");
+    let palette = PreviewPalette::from_scheme(Some(&scheme));
+    assert_eq!(
+        palette.rule.as_ref().map(|rule| hex_color(&rule.color)),
+        scheme_color(&scheme, "def:comment", false)
+            .as_ref()
+            .map(hex_color)
+    );
+}
+
+#[gtk::test]
 fn keyword_style_uses_the_existing_statement_fallback() {
     let scheme = sourceview5::StyleSchemeManager::default()
         .scheme("Adwaita-dark")

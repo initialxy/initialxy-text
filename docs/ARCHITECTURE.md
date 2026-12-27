@@ -109,7 +109,7 @@ testable without making `App` the owner of every widget operation.
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
-| `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. |
+| `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. Horizontal-rule color prefers `def:thematic-break`, falling back to `def:comment`, then translucent `text`. |
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |

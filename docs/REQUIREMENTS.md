@@ -156,7 +156,10 @@ layout and typography; there is no app-level theme or light/dark toggle.
   use a 10% foreground tint; inline code text uses `def:statement`.
   Horizontal rules reserve symmetric layout spacing through a zoom-aware
   `rule` tag. Code panels and rules are painted by a native backing layer
-  using the active GtkSourceView scheme; their geometry follows display
+  using the active GtkSourceView scheme; a rule uses the scheme's
+  `def:thematic-break` foreground when defined, falling back to
+  `def:comment` and then to `text` at 35% opacity, so a drop-in theme can
+  recolor rules independently of comments. Their geometry follows display
   lines, scrolling, zoom, and the allocated pane width. Wrapped table
   cells and the scrolled window's content minimum keep narrow panes from being
   inflated by an anchored table.
