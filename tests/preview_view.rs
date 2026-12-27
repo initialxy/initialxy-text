@@ -127,6 +127,27 @@ fn rule_spacing_is_layout_owned_and_zoom_aware() {
             "rule newline did not reserve layout space: rule={rule_height}, next={next_height}, extra={extra:?}"
         );
 
+    let text = rendered_text(&tab);
+    let before_y = tab
+        .view
+        .iter_location(
+            &tab.buffer
+                .iter_at_offset(text.find("Before.").unwrap() as i32),
+        )
+        .y();
+    let rule_y = tab.view.iter_location(&rule_iter).y();
+    let after_y = tab
+        .view
+        .iter_location(
+            &tab.buffer
+                .iter_at_offset(text.find("After.").unwrap() as i32),
+        )
+        .y();
+    assert!(
+        (rule_y - before_y - (after_y - rule_y)).abs() <= 1,
+        "rule spacing should be symmetric: before={before_y}, rule={rule_y}, after={after_y}"
+    );
+
     let old_above = rule.property::<i32>("pixels-above-lines");
     tab.set_body_size(18.0);
     assert!(rule.property::<i32>("pixels-above-lines") > old_above);

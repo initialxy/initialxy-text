@@ -510,12 +510,14 @@ pub fn parse_document(markdown: &str) -> Document {
                 }
             }
             Event::Rule => {
-                // Own line, blank lines either side: the rule must not be
-                // glued onto the surrounding paragraph text.
+                // The prefix newline is tagged as the rule's own line. The
+                // preceding block already supplies the separator above it;
+                // emit only one separator below it so both sides have the
+                // same blank-line count.
                 push_generated!("\n", vec!["body".into()]);
                 let range = builder.current_range;
                 builder.push_block(range, BlockKind::Rule);
-                push_generated!("\n\n", vec!["body".into()]);
+                push_generated!("\n", vec!["body".into()]);
             }
             Event::TaskListMarker(checked) => {
                 let marker = if checked { "[x] " } else { "[ ] " };

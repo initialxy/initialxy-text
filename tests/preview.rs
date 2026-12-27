@@ -89,12 +89,11 @@ fn rule_is_on_its_own_line() {
         .iter()
         .position(|op| matches!(op, RenderOp::Rule))
         .expect("rule op missing");
-    // The rule sits between blank-line separators, on its own line.
+    // The rule sits between matching blank-line separators, on its own line.
     assert!(matches!(&ops[rule_pos - 1], RenderOp::Text { text, .. } if text == "\n"));
-    assert!(matches!(&ops[rule_pos + 1], RenderOp::Text { text, .. } if text == "\n\n"));
+    assert!(matches!(&ops[rule_pos + 1], RenderOp::Text { text, .. } if text == "\n"));
     let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
-    assert!(joined.contains("Before."), "{joined}");
-    assert!(joined.contains("After."), "{joined}");
+    assert_eq!(joined, "Before.\n\n\n\nAfter.\n\n");
 }
 #[test]
 fn inline_code_in_heading_keeps_heading_tag() {
