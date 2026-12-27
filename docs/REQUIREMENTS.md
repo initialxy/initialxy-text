@@ -38,7 +38,8 @@ Goals:
   therefore out of scope.
 - **System-level GTK theming only, like gedit**: default colors and
   light/dark appearance come from the system GTK theme. No app-level
-  theming, no TOML theme keys, no light/dark toggle (§3).
+  theming and no light/dark toggle (§3); only the editor's syntax
+  highlighting may be overridden with drop-in GtkSourceView schemes.
 - Hotkeys + command palette only. No menu bar, no sidebar, no status bar.
 
 Non-goals (explicitly out of scope):
@@ -59,7 +60,7 @@ Non-goals (explicitly out of scope):
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and synchronized to the disk cache at startup; languages load on first use (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
 | Markdown preview | **`pulldown-cmark`** → typed **`Document`/`RenderBatch`** → native **`GtkTextView`** + **`GtkGrid`** + decoration painter | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into typed blocks, text-buffer tags, native table grids, and native code/rule decorations. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`) implemented by us. |
-| Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings only (no themes). See §4. |
+| Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings plus an optional editor theme name. See §4. |
 | Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
 
 Rejected alternatives: Electron/Tauri+web UI (heavier, slower);
@@ -75,7 +76,7 @@ pure logic, GTK views, and concrete feature controllers):
 ```
 lib.rs         library crate: all modules + language-spec installation
 main.rs        explicit GTK composition root only
-config.rs      TOML load, editor settings only
+config.rs      TOML load, editor settings + theme name
 commands.rs    typed actions and metadata
 keys.rs        keyval-based hotkey/chord dispatch (layout-independent)
 workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
@@ -100,17 +101,28 @@ lang_keywords.rs generated: pure keyword sets for Markdown code blocks
 For module ownership, data/control flow, worker routing, and concurrency
 invariants, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
-## 3. Look and feel — system GTK chrome, built-in editor schemes
+## 3. Look and feel — system GTK chrome, editor schemes
 
 GTK chrome follows the system-level GTK theme, like gedit. Editor and
-preview syntax colors use GtkSourceView's built-in Adwaita/Adwaita-dark
-scheme selected by the system dark preference. The app supplies layout
-and typography; there is no app-level theme or light/dark toggle.
+preview syntax colors use the editor scheme selected by the system
+dark preference: GtkSourceView's built-in Adwaita/Adwaita-dark, or a
+drop-in user scheme when configured (see below). The app supplies
+layout and typography; there is no app-level theme or light/dark toggle.
 
 - **No app-defined theme palette or generated schemes.** No `Theme` struct,
-  TOML theme sections, or generated GtkSourceView style schemes.
+  TOML theme sections, or generated GtkSourceView style schemes. The one
+  exception is drop-in user schemes: `theme = "my_theme"` selects
+  `~/.config/initialxy-text/themes/my_theme-light.xml` /
+  `my_theme-dark.xml` (plain GtkSourceView style schemes; use
+  `parent-scheme="Adwaita"` / `"Adwaita-dark"` for partial overrides),
+  falling back to the built-in scheme when a file is missing. Working
+  templates live in `examples/sample_theme-light.xml` /
+  `examples/sample_theme-dark.xml`. The
+  variant follows the same system dark preference as the built-in
+  schemes, and editor tabs re-apply the scheme on config reload
+  (previews pick it up on their next render).
   `preview_style.rs` only centralizes derivation of preview surface and
-  syntax colors from the active built-in scheme for CSS, tags, and painting.
+  syntax colors from the active editor scheme for CSS, tags, and painting.
   GTK chrome uses theme variables; editor and preview syntax colors are read
   from that scheme. The shared `find_tags.rs` constructor preserves the
   existing find-match/find-current colors; changing those colors is a
@@ -118,10 +130,10 @@ and typography; there is no app-level theme or light/dark toggle.
 - **No app-level light/dark toggle.** The app has no separate theme
   switch or dark-mode setting. GTK follows the system theme
   automatically; changing the system theme changes the app. Syntax
-  highlighting uses GtkSourceView's built-in `Adwaita` /
-  `Adwaita-dark` scheme according to GTK's current color-scheme
-  preference when editor settings are applied and when preview colors are
-  resolved.
+  highlighting uses the editor scheme (built-in `Adwaita` /
+  `Adwaita-dark`, or a configured drop-in theme) according to GTK's
+  current color-scheme preference when editor settings are applied and
+  when preview colors are resolved.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
   with their system appearance. Application CSS sets layout, spacing,
@@ -166,10 +178,12 @@ Config File" opens it in a new editor tab (creating it from the
 bundled defaults if it doesn't exist yet). No dedicated hotkey —
 the palette is the entry point, as in VS Code.
 
-The config holds **editor settings only**, in an `[editor]` table.
-No theme keys.
+The config holds **editor settings**, in an `[editor]` table, plus an
+optional top-level `theme` name selecting drop-in editor style
+schemes from `~/.config/initialxy-text/themes/` (§3):
 
 ```toml
+# theme = "my_theme"   # themes/my_theme-light.xml / my_theme-dark.xml
 [editor]
 # font_size = 13     # optional base size in px; omit to follow GTK
 ruler = 120          # right-margin guide column; 0 disables it
@@ -192,7 +206,7 @@ between the two for all open editors immediately.
 **Right-margin ruler**: a faint, full-height vertical guide at the
 configured column (default **120**), painted by a non-interactive
 editor overlay after the text so it remains visible on empty rows.
-It uses the active built-in scheme's right-margin color — visual only:
+It uses the active scheme's right-margin color — visual only:
 no wrapping, no error highlighting, no enforcement. Positive values are
 clamped to GtkSourceView's 1–1000 range; `0` disables the guide.
 Changing `ruler` and saving the config file applies immediately to all
@@ -317,8 +331,8 @@ on the main thread.
   `RenderBatch` of flat operations plus per-block ranges. The main thread
   translates those operations into a `GtkTextBuffer` with text tags and
   native table/image children. Tags carry weight/size/family/line spacing;
-  colors come from the system theme and built-in GtkSourceView schemes
-  (§3). This is a styled, proportional-font rendering
+  colors come from the system theme and the active editor GtkSourceView
+  scheme (§3). This is a styled, proportional-font rendering
   (like VS Code's preview), **not** a monospace text dump:
   scaled/bold headings, bold/italic/strikethrough,
   indented/bulleted/numbered/task lists, blockquote indent,
@@ -471,7 +485,8 @@ advanced. `$1` expansion is our own code either way.
   H2 weight 700; no "find in selection" scope.
 - **System theme supersedes app theming**: no TOML themes, generated
   schemes, or light/dark toggle; GTK chrome follows the system theme and
-  editor syntax uses built-in Adwaita/Adwaita-dark (§3).
+  editor syntax uses built-in Adwaita/Adwaita-dark, overridable only by
+  drop-in user style schemes (§3).
 - **Snappy is an additional goal**: the main thread must never
   block on secondary work; offload with a single `std::thread`
   worker only — lightweight goal unchanged.

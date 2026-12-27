@@ -28,8 +28,10 @@ commands are in [../AGENTS.md](../AGENTS.md).
   rename rather than exposing a partially written destination.
 - **The system GTK theme remains authoritative.** Application CSS is for
   layout and typography; syntax highlighting uses the built-in
-  GtkSourceView schemes. There is no generated theme or theme configuration
-  system.
+  GtkSourceView schemes, overridable only by drop-in user style schemes
+  (`theme = "..."` in the config, `themes/<name>-light.xml` /
+  `<name>-dark.xml`, resolved by `appearance::scheme_for`). There is no
+  generated theme or theme configuration system.
 
 ## Composition root and ownership
 
@@ -89,7 +91,7 @@ testable without making `App` the owner of every widget operation.
 
 | Module | Technical responsibility |
 | --- | --- |
-| `src/appearance.rs` | Single owner for system dark-preference selection of the built-in Adwaita/Adwaita-dark GtkSourceView scheme. |
+| `src/appearance.rs` | Single owner for system dark-preference selection of the editor GtkSourceView scheme: drop-in `theme` scheme when installed, else built-in Adwaita/Adwaita-dark; owns the themes search-path install and rescan. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
@@ -107,11 +109,11 @@ testable without making `App` the owner of every widget operation.
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
-| `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the built-in scheme without defining an app theme. |
+| `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. |
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
-| `src/config.rs` | TOML parsing/loading for editor settings only, including the optional base `font_size`; no theme state. |
+| `src/config.rs` | TOML parsing/loading for editor settings (including the optional base `font_size`) and the optional `theme` name; `themes_dir()` locates drop-in schemes. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
 `RenderBatch` retains the flat `RenderOp` stream and the operation range

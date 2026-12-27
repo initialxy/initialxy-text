@@ -5,8 +5,9 @@
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP, no
 status bar. GTK chrome follows the system theme; editor syntax uses the
-built-in Adwaita/Adwaita-dark scheme selected by the system dark
-preference (no app theme toggle).
+Adwaita/Adwaita-dark scheme selected by the system dark preference,
+or a drop-in user scheme via the `theme` config key (no app theme
+toggle).
 
 See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full spec,
 look-and-feel contract, and hotkey table;
@@ -31,8 +32,11 @@ xvfb-run -a cargo test --release
 ```
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
-settings only — optional base `font_size` in pixels, ruler, auto-fill
-threshold, line wrap; no theme keys). Omit `font_size` to follow the
+settings — optional base `font_size` in pixels, ruler, auto-fill
+threshold, line wrap — plus an optional `theme` name selecting
+drop-in editor style schemes from
+`~/.config/initialxy-text/themes/`; copyable templates are in
+`examples/`). Omit `font_size` to follow the
 system GTK font size. The same base size scales the editor and Markdown
 Preview. Open it
 from the command palette: `Ctrl+Shift+P` →
@@ -56,7 +60,7 @@ The native preview uses typed document rendering, continuous code panels
 and rules, native tables/images, source-scoped refreshes, and stable scroll
 anchors. A newly opened preview has a loading state and refreshes if
 activation finds it still pending. Preview surface and syntax colors are
-resolved by `preview_style.rs` from the same built-in scheme; this is not an
+resolved by `preview_style.rs` from the same editor scheme; this is not an
 additional application theme.
 
 Syntax highlighting for a curated set of common programming, web,

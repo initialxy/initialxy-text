@@ -1,8 +1,9 @@
 //! Shared color and semantic-style resolution for the native Markdown preview.
 //!
 //! The application chrome follows the system GTK theme. Preview surfaces and
-//! syntax colors instead come from the same built-in GtkSourceView scheme as
-//! the editor. This module owns that derivation so CSS, text tags, and the
+//! syntax colors instead come from the same editor GtkSourceView scheme as
+//! the editor (built-in Adwaita/Adwaita-dark or a drop-in theme). This
+//! module owns that derivation so CSS, text tags, and the
 //! decoration painter cannot drift into separate color decisions.
 
 use crate::appearance::system_scheme;

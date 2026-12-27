@@ -122,6 +122,11 @@ impl App {
         // tests go straight to App::new under #[gtk::test]).
         crate::install_language_specs();
         let config = config::load();
+        // Drop-in editor themes (config `theme = "..."`) resolve
+        // through the scheme search path; install it before the first
+        // scheme lookup, like the language specs above.
+        crate::appearance::install_theme_search_path(&config::themes_dir());
+        crate::appearance::apply_theme(config.theme.clone());
         let zoom = effective_font_size(&config);
         let (worker_sender, worker_receiver) = futures_channel::mpsc::unbounded();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -278,6 +283,10 @@ paned:hover {{ background: @accent_color; }}
     pub fn reload_config(&mut self) {
         let old_font_size = self.config.editor.font_size;
         self.config = config::load();
+        // A theme edit may add/change drop-in scheme files: rescan so
+        // apply_editor_settings picks the new scheme up. Previews
+        // resolve the scheme on their next render.
+        crate::appearance::apply_theme(self.config.theme.clone());
         // A changed default establishes a new zoom baseline. Other config
         // edits preserve a user's current zoom level.
         if old_font_size != self.config.editor.font_size {

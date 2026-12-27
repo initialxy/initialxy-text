@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sample editor theme (light variant) for initialxy-text.
+
+  To use it:
+    1. Copy this file to ~/.config/initialxy-text/themes/sample_theme-light.xml
+       (and sample_theme-dark.xml for the dark variant).
+    2. Add `theme = "sample_theme"` to ~/.config/initialxy-text/initialxy-text.toml.
+    3. Save the config file (or restart) to apply it.
+
+  This is a partial override: parent-scheme="Adwaita" means every
+  style not listed below keeps the built-in Adwaita appearance.
+  To make a theme from scratch, drop the parent-scheme attribute and
+  define every style you want (all other styles fall back to defaults).
+
+  Rename the file and the id attribute together (e.g. my_theme-light.xml
+  with id="my_theme-light") and set `theme = "my_theme"`.
+-->
+<style-scheme id="sample_theme-light" _name="Sample Theme Light" parent-scheme="Adwaita" version="1.0">
+  <author>initialxy-text</author>
+  <description>Sample partial override of Adwaita</description>
+
+  <!-- Editor surface -->
+  <style name="text" background="#ffffff" foreground="#1f2328"/>
+  <style name="selection" background="#2f81f740"/>
+  <style name="cursor" foreground="#1f2328"/>
+  <style name="current-line" background="#1f23280d"/>
+  <style name="line-numbers" background="#ffffff" foreground="#9aa4b2"/>
+  <style name="right-margin" foreground="#656d76"/>
+  <style name="search-match" background="#2f81f740"/>
+  <style name="bracket-match" background="#2f81f740"/>
+
+  <!-- Code: generic (def:) styles apply to every language -->
+  <style name="def:comment" foreground="#6a737d" italic="true"/>
+  <style name="def:keyword" foreground="#cf222e" bold="true"/>
+  <style name="def:statement" foreground="#cf222e" bold="true"/>
+  <style name="def:string" foreground="#0a3069"/>
+  <style name="def:character" foreground="#0a3069"/>
+  <style name="def:number" foreground="#0550ae"/>
+  <style name="def:constant" foreground="#0550ae"/>
+  <style name="def:type" foreground="#953800"/>
+  <style name="def:function" foreground="#8250df"/>
+  <style name="def:operator" foreground="#0550ae"/>
+  <style name="def:preprocessor" foreground="#cf222e"/>
+  <style name="def:error" foreground="#cf222e" underline="error"/>
+  <style name="def:identifier" foreground="#1f2328"/>
+
+  <!-- Markup (Markdown preview and markup languages) -->
+  <style name="def:heading" foreground="#953800" bold="true"/>
+  <style name="def:markup-heading" foreground="#953800" bold="true"/>
+  <style name="def:markup-bold" foreground="#1f2328" bold="true"/>
+  <style name="def:markup-italic" foreground="#1f2328" italic="true"/>
+  <style name="def:emphasis" foreground="#1f2328" italic="true"/>
+  <style name="def:strong-emphasis" foreground="#1f2328" bold="true"/>
+  <style name="def:inline-code" foreground="#0a3069"/>
+  <style name="def:link-text" foreground="#0969da" underline="single"/>
+  <style name="def:list-marker" foreground="#6a737d"/>
+  <style name="def:thematic-break" foreground="#6a737d"/>
+</style-scheme>

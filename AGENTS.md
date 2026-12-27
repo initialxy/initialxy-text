@@ -30,14 +30,14 @@ PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
 preview color resolution, and language-registry metadata. Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 184 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 198 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 184 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 198 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -70,8 +70,8 @@ without a process-global app pointer). `src/app.rs` coordinates window,
 files, quit, and high-level actions through `App` behind
 `Rc<RefCell<App>>`.
 
-- `appearance.rs`: shared system dark-preference selection of the built-in
-  Adwaita/Adwaita-dark GtkSourceView scheme.
+- `appearance.rs`: shared system dark-preference selection of the editor
+  GtkSourceView scheme (built-in Adwaita/Adwaita-dark or a drop-in theme).
 - `preview_style.rs`: shared preview surface/syntax color and semantic-style
   resolver for CSS, text tags, and backing painting; it is not an app theme.
 - `commands.rs`: typed actions and metadata.
@@ -101,9 +101,10 @@ files, quit, and high-level actions through `App` behind
   and curated lexical rules; `lang_specs.rs` and `lang_keywords.rs` are
   generated from `data/language-specs/`.
 - `worker.rs`: the single background worker and typed result targets.
-- `config.rs`: TOML editor settings only (no themes — GTK chrome follows the
-  system theme and syntax uses the built-in scheme per
-  `docs/REQUIREMENTS.md` §3).
+- `config.rs`: TOML editor settings plus an optional `theme` name for
+  drop-in editor style schemes (GTK chrome follows the system theme and
+  syntax uses the built-in scheme unless a `themes/<name>-light.xml` /
+  `<name>-dark.xml` file is installed, per `docs/REQUIREMENTS.md` §3).
 
 ### Worker design
 
@@ -168,9 +169,12 @@ cached by path + mtime.
   define-regex refs.
 - **No app-level theming.** GTK chrome colors come from the system GTK
   theme; syntax highlighting uses GtkSourceView's built-in `Adwaita` /
-  `Adwaita-dark` scheme by dark preference (`appearance::system_scheme`).
-  App chrome CSS is layout/typography only (GTK theme variables if a color
-  is unavoidable); no generated schemes, no TOML themes.
+  `Adwaita-dark` scheme by dark preference (`appearance::system_scheme`),
+  overridable only by drop-in `themes/<name>-light.xml` /
+  `<name>-dark.xml` GtkSourceView schemes selected by the config `theme`
+  name (partial overrides via `parent-scheme`). App chrome CSS is
+  layout/typography only (GTK theme variables if a color is unavoidable);
+  no generated schemes, no TOML theme palettes.
 - **Dialogs are native** (`gtk::AlertDialog` via `show_choice` /
   `show_error`).
   Do not hand-roll dialog windows. Button labels carry Alt

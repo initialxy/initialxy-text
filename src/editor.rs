@@ -113,8 +113,9 @@ impl EditorTab {
             crate::find_tags::create(buffer.upcast_ref::<gtk::TextBuffer>());
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
-        // Built-in GtkSourceView scheme matching the system dark
-        // preference (Adwaita / Adwaita-dark); see appearance::system_scheme().
+        // Editor GtkSourceView scheme for the system dark preference
+        // (built-in Adwaita / Adwaita-dark, or a drop-in theme);
+        // see appearance::system_scheme().
         if let Some(s) = scheme {
             buffer.set_style_scheme(Some(s));
         }

@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
-/// Editor settings only. The app follows the system GTK theme (see
-/// docs/REQUIREMENTS.md §3): no TOML themes, no generated style schemes.
+/// Editor settings, plus an optional editor syntax-highlighting theme
+/// name. The app follows the system GTK theme (see
+/// docs/REQUIREMENTS.md §3): no app-level themes, no generated style
+/// schemes. A theme name selects drop-in GtkSourceView style-scheme
+/// files in `themes_dir()`; see `appearance::scheme_for`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorSettings {
     pub ruler: u32,
@@ -24,16 +27,39 @@ impl Default for EditorSettings {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     pub editor: EditorSettings,
+    /// Drop-in editor scheme name (`theme = "my_theme"` selects
+    /// `themes/my_theme-light.xml` / `themes/my_theme-dark.xml`).
+    /// `None` uses the built-in Adwaita/Adwaita-dark schemes.
+    pub theme: Option<String>,
 }
 
-pub fn config_path() -> PathBuf {
+/// A theme name is used verbatim in a file name, so it must be a
+/// single safe path component: non-empty, `[A-Za-z0-9_-]` only.
+/// Anything else (including `../` traversal) is rejected.
+pub fn is_valid_theme_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn initialxy_dir() -> PathBuf {
     // A literal "~" would never be expanded; fall back to the home
     // directory explicitly, then to a relative .config.
     dirs::config_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
         .unwrap_or_else(|| PathBuf::from(".config"))
         .join("initialxy-text")
-        .join("initialxy-text.toml")
+}
+
+pub fn config_path() -> PathBuf {
+    initialxy_dir().join("initialxy-text.toml")
+}
+
+/// Directory holding drop-in editor style-scheme files:
+/// `<theme>-light.xml` / `<theme>-dark.xml`.
+pub fn themes_dir() -> PathBuf {
+    initialxy_dir().join("themes")
 }
 
 /// Parse config TOML. Pure (no file I/O) so it is unit-testable.
@@ -43,6 +69,13 @@ pub fn config_path() -> PathBuf {
 pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
     let val: toml::Value = toml::from_str(text)?;
     let mut cfg = Config::default();
+    if let Some(theme) = val
+        .get("theme")
+        .and_then(|x| x.as_str())
+        .filter(|name| is_valid_theme_name(name))
+    {
+        cfg.theme = Some(theme.to_string());
+    }
     if let Some(ed) = val.get("editor") {
         if let Some(r) = ed.get("ruler").and_then(|x| x.as_integer()) {
             // Saturate rather than truncate large TOML integers; the editor
@@ -90,7 +123,13 @@ pub fn default_config_text() -> String {
     let cfg = Config::default();
     format!(
         "# initialxy-text configuration — hand-edit, then save the file to apply.\n\
-         # The editor follows the system GTK theme; only editor settings live here.\n\n\
+         # The editor follows the system GTK theme; only editor settings live here.\n\
+         # Optional editor syntax-highlighting theme: drop-in GtkSourceView\n\
+         # style-scheme files in ~/.config/initialxy-text/themes/, named\n\
+         # <theme>-light.xml and/or <theme>-dark.xml. Use\n\
+         # parent-scheme=\"Adwaita\" / \"Adwaita-dark\" for partial overrides;\n\
+         # a missing file falls back to the built-in scheme.\n\
+         # theme = \"my_theme\"\n\n\
          [editor]\n\
          # Optional base font size in pixels; omit to follow the GTK setting.\n\
          # font_size = 13\n\
