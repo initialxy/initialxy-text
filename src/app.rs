@@ -111,8 +111,9 @@ pub struct App {
 
 impl App {
     pub fn new(window: gtk::Window) -> Rc<RefCell<Self>> {
-        // Before any language lookup (once-only; ensure_window already
-        // called it in production, tests go straight to App::new).
+        // Before any language lookup (once-only; GTK is initialized by
+        // then, since construction happens from activate/open, and
+        // tests go straight to App::new under #[gtk::test]).
         crate::install_language_specs();
         let config = config::load();
         let zoom = effective_font_size(&config);

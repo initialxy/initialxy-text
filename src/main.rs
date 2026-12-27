@@ -36,7 +36,9 @@ impl Composition {
 }
 
 fn main() {
-    initialxy_text::install_language_specs();
+    // Language specs are installed by App::new, after GTK is initialized
+    // by Application::run — LanguageManager must not be touched before
+    // that, or GtkSourceView panics.
     let app = gtk::Application::builder()
         .application_id("org.initialxy.Text")
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
