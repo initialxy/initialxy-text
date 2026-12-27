@@ -103,6 +103,8 @@ pub struct PreviewTab {
     render_generation: Rc<Cell<u64>>,
     /// Native input notifications invalidate deferred scroll restoration.
     user_scroll_epoch: Rc<Cell<u64>>,
+    /// Holds and then follows the old anchor during buffer validation.
+    scroll_guard: Rc<ScrollGuard>,
 }
 
 fn bump_user_scroll_epoch(epoch: &Rc<Cell<u64>>) {
@@ -256,6 +258,24 @@ impl PreviewTab {
         container.add_css_class("preview-container");
         container.add_overlay(&scrolled);
         let adj = scrolled.vadjustment();
+        let rendered_block_offsets = Rc::new(RefCell::new(Vec::new()));
+        let render_generation = Rc::new(Cell::new(0));
+        let scroll_guard = Rc::new(ScrollGuard::new(
+            view.downgrade(),
+            scrolled.downgrade(),
+            backing.downgrade(),
+            render_generation.clone(),
+            user_scroll_epoch.clone(),
+            rendered_block_offsets.clone(),
+        ));
+        let guard = scroll_guard.clone();
+        adj.connect_value_changed(move |adjustment| {
+            guard_scroll(adjustment, &guard);
+        });
+        let guard = scroll_guard.clone();
+        adj.connect_changed(move |adjustment| {
+            guard_scroll(adjustment, &guard);
+        });
         let redraw = backing.downgrade();
         adj.connect_value_changed(move |_| {
             if let Some(backing) = redraw.upgrade() {
@@ -288,10 +308,11 @@ impl PreviewTab {
             table_css_provider,
             link_handler: Rc::new(RefCell::new(None)),
             link_ranges: Rc::new(RefCell::new(Vec::new())),
-            rendered_block_offsets: Rc::new(RefCell::new(Vec::new())),
+            rendered_block_offsets,
             table_sync_generation: Rc::new(Cell::new(0)),
-            render_generation: Rc::new(Cell::new(0)),
+            render_generation,
             user_scroll_epoch,
+            scroll_guard,
         };
         tab.install_table_resize_handler();
         tab.install_link_handler();
@@ -1189,6 +1210,120 @@ struct ScrollSnapshot {
     block_anchor: Option<BlockScrollAnchor>,
 }
 
+/// GtkTextView can reset its adjustment while a buffer is replaced and
+/// validated. Hold the old pixel offset during that work, then follow
+/// the saved content anchor as layout arrives. Never override a newer
+/// user scroll or a newer render.
+type GeometrySample = (i32, i32, f64, f64);
+
+struct ScrollGuard {
+    active: Cell<bool>,
+    generation: Cell<u64>,
+    expected_user_scroll_epoch: Cell<u64>,
+    value: Cell<f64>,
+    updating: Cell<bool>,
+    attempt: Cell<u8>,
+    last_sample: RefCell<Option<GeometrySample>>,
+    render_generation: Rc<Cell<u64>>,
+    user_scroll_epoch: Rc<Cell<u64>>,
+    view: glib::WeakRef<gtk::TextView>,
+    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+    backing: glib::WeakRef<gtk::DrawingArea>,
+    snapshot: RefCell<Option<ScrollSnapshot>>,
+    block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
+}
+
+impl ScrollGuard {
+    fn new(
+        view: glib::WeakRef<gtk::TextView>,
+        scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+        backing: glib::WeakRef<gtk::DrawingArea>,
+        render_generation: Rc<Cell<u64>>,
+        user_scroll_epoch: Rc<Cell<u64>>,
+        block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
+    ) -> Self {
+        Self {
+            active: Cell::new(false),
+            generation: Cell::new(0),
+            expected_user_scroll_epoch: Cell::new(0),
+            value: Cell::new(0.0),
+            updating: Cell::new(false),
+            attempt: Cell::new(0),
+            last_sample: RefCell::new(None),
+            render_generation,
+            user_scroll_epoch,
+            view,
+            scrolled,
+            backing,
+            snapshot: RefCell::new(None),
+            block_offsets,
+        }
+    }
+
+    fn start(&self, generation: u64, expected_user_scroll_epoch: u64, value: f64) {
+        self.generation.set(generation);
+        self.expected_user_scroll_epoch
+            .set(expected_user_scroll_epoch);
+        self.value.set(value);
+        self.attempt.set(0);
+        self.last_sample.borrow_mut().take();
+        self.snapshot.borrow_mut().take();
+        self.active.set(true);
+    }
+
+    fn set_snapshot(&self, snapshot: ScrollSnapshot) {
+        *self.snapshot.borrow_mut() = Some(snapshot);
+    }
+
+    fn stop(&self, generation: u64) {
+        if self.generation.get() == generation {
+            self.active.set(false);
+        }
+    }
+
+    fn cancel(&self) {
+        self.active.set(false);
+        self.snapshot.borrow_mut().take();
+        self.last_sample.borrow_mut().take();
+    }
+}
+
+fn guard_scroll(adjustment: &gtk::Adjustment, guard: &ScrollGuard) {
+    if !guard.active.get() {
+        return;
+    }
+    if guard.user_scroll_epoch.get() != guard.expected_user_scroll_epoch.get() {
+        guard.active.set(false);
+        return;
+    }
+    if guard.updating.get() {
+        return;
+    }
+    let snapshot = guard.snapshot.borrow().as_ref().copied();
+    let value = match (guard.view.upgrade(), guard.scrolled.upgrade(), snapshot) {
+        (Some(view), Some(scrolled), Some(snapshot)) => {
+            let Some(value) = scroll_target(
+                &view,
+                &scrolled,
+                snapshot,
+                guard.block_offsets.as_ref(),
+                true,
+            ) else {
+                // GTK can briefly report an empty range while it
+                // validates the buffer. Leave the adjustment alone;
+                // the next layout notification will retry the anchor.
+                return;
+            };
+            value
+        }
+        _ => guard.value.get(),
+    };
+    guard.updating.set(true);
+    let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+    adjustment.set_value(value.clamp(adjustment.lower(), upper));
+    guard.updating.set(false);
+}
+
 fn capture_scroll(tab: &PreviewTab) -> ScrollSnapshot {
     let view = &tab.view;
     let visible = view.visible_rect();
@@ -1236,25 +1371,22 @@ fn capture_scroll(tab: &PreviewTab) -> ScrollSnapshot {
     }
 }
 
-fn restore_scroll(
+fn scroll_target(
     view: &gtk::TextView,
     scrolled: &gtk::ScrolledWindow,
     snapshot: ScrollSnapshot,
     block_offsets: &RefCell<Vec<RenderedBlockOffset>>,
     allow_retry: bool,
-) -> bool {
+) -> Option<f64> {
     let adjustment = scrolled.vadjustment();
     let lower = adjustment.lower();
     let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
-    // Clearing a TextBuffer can temporarily leave the adjustment with
-    // no range. Do not clamp a previously scrolled document to that
-    // transient value; the caller retries after GTK lays out the lines.
     if allow_retry
         && snapshot.value > lower
         && adjustment.upper() <= adjustment.page_size()
         && view.buffer().char_count() > 0
     {
-        return false;
+        return None;
     }
     let anchored_offset = {
         let offsets = block_offsets.borrow();
@@ -1282,38 +1414,57 @@ fn restore_scroll(
             value = adjustment.value() + (target_visible_y - view.visible_rect().y()) as f64;
         }
     }
-    adjustment.set_value(value.clamp(lower, upper));
-    true
+    Some(value.clamp(lower, upper))
 }
 
-struct ScrollRestore {
-    view: glib::WeakRef<gtk::TextView>,
-    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
-    backing: glib::WeakRef<gtk::DrawingArea>,
-    render_generation: Rc<Cell<u64>>,
-    user_scroll_epoch: Rc<Cell<u64>>,
+impl ScrollGuard {
+    fn restore(
+        &self,
+        view: &gtk::TextView,
+        scrolled: &gtk::ScrolledWindow,
+        generation: u64,
+        allow_retry: bool,
+    ) -> bool {
+        let Some(snapshot) = self.snapshot.borrow().as_ref().copied() else {
+            return false;
+        };
+        let Some(value) = scroll_target(
+            view,
+            scrolled,
+            snapshot,
+            self.block_offsets.as_ref(),
+            allow_retry,
+        ) else {
+            return false;
+        };
+        self.stop(generation);
+        scrolled.vadjustment().set_value(value);
+        true
+    }
+}
+
+fn schedule_scroll_restore(
+    guard: Rc<ScrollGuard>,
     generation: u64,
     expected_user_scroll_epoch: u64,
-    scroll: ScrollSnapshot,
-    block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
-    attempt: u8,
-    last_sample: Option<(i32, i32, f64, f64)>,
-}
-
-fn schedule_scroll_restore(mut state: ScrollRestore) {
-    // `restore_scroll` reads `visible_rect()` and line positions,
-    // which are only settled once GTK has allocated and laid out
-    // the replacement buffer. Require two consecutive identical
-    // geometry samples before trusting them; a single sample can
-    // still be from the pre-allocation state. The attempt cap
-    // forces the restore rather than spinning forever.
+) {
+    // The dynamic guard follows layout notifications. This settled
+    // idle pass performs the final restore and then releases it, so
+    // later user input and ordinary scrolling are not intercepted.
     glib::idle_add_local_once(move || {
-        if state.render_generation.get() != state.generation
-            || state.user_scroll_epoch.get() != state.expected_user_scroll_epoch
-        {
+        if guard.render_generation.get() != generation || guard.generation.get() != generation {
             return;
         }
-        let (Some(view), Some(scrolled)) = (state.view.upgrade(), state.scrolled.upgrade()) else {
+        if guard.user_scroll_epoch.get() != expected_user_scroll_epoch {
+            guard.stop(generation);
+            return;
+        }
+        if guard.snapshot.borrow().is_none() {
+            guard.active.set(false);
+            return;
+        }
+        let (Some(view), Some(scrolled)) = (guard.view.upgrade(), guard.scrolled.upgrade()) else {
+            guard.stop(generation);
             return;
         };
         let sample = (
@@ -1322,25 +1473,21 @@ fn schedule_scroll_restore(mut state: ScrollRestore) {
             scrolled.vadjustment().value(),
             scrolled.vadjustment().upper(),
         );
-        if state.attempt < 30 && state.last_sample.is_none_or(|last| last != sample) {
-            state.last_sample = Some(sample);
-            state.attempt += 1;
-            schedule_scroll_restore(state);
+        let attempt = guard.attempt.get();
+        let last_sample = *guard.last_sample.borrow();
+        if attempt < 30 && last_sample.is_none_or(|last| last != sample) {
+            *guard.last_sample.borrow_mut() = Some(sample);
+            guard.attempt.set(attempt + 1);
+            schedule_scroll_restore(guard, generation, expected_user_scroll_epoch);
             return;
         }
-        state.last_sample = Some(sample);
-        if !restore_scroll(
-            &view,
-            &scrolled,
-            state.scroll,
-            &state.block_offsets,
-            state.attempt < 30,
-        ) {
-            state.attempt += 1;
-            schedule_scroll_restore(state);
+        *guard.last_sample.borrow_mut() = Some(sample);
+        if !guard.restore(&view, &scrolled, generation, attempt < 30) {
+            guard.attempt.set(attempt + 1);
+            schedule_scroll_restore(guard, generation, expected_user_scroll_epoch);
             return;
         }
-        if let Some(backing) = state.backing.upgrade() {
+        if let Some(backing) = guard.backing.upgrade() {
             backing.queue_draw();
         }
     });
@@ -1348,11 +1495,17 @@ fn schedule_scroll_restore(mut state: ScrollRestore) {
 
 /// Apply a typed render batch to the preview buffer (main thread only).
 pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
-    let had_content = tab.buffer.char_count() > 0;
+    let old_len = tab.buffer.char_count();
+    let had_content = old_len > 0;
     let scroll = capture_scroll(tab);
     let expected_user_scroll_epoch = tab.user_scroll_epoch.get();
     let generation = tab.render_generation.get().wrapping_add(1);
     tab.render_generation.set(generation);
+    tab.scroll_guard.cancel();
+    if had_content {
+        tab.scroll_guard
+            .start(generation, expected_user_scroll_epoch, scroll.value);
+    }
     let buf = tab.buffer.clone();
     let old_grids = std::mem::take(&mut *tab.table_grids.borrow_mut());
     for grid in old_grids {
@@ -1362,7 +1515,6 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     tab.rule_offsets.borrow_mut().clear();
     tab.link_ranges.borrow_mut().clear();
     tab.rendered_block_offsets.borrow_mut().clear();
-    buf.set_text("");
     let base_dir = tab
         .source_path
         .parent()
@@ -1400,7 +1552,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
                     insert_image_or_placeholder(&buf, tab, &base_dir, url);
                 }
                 RenderOp::Table { rows } => insert_table(&buf, tab, rows),
-                RenderOp::Rule => insert_rule(&buf, tab),
+                RenderOp::Rule => insert_rule(&buf, tab, old_len),
             }
         }
         rendered_block_offsets.push(RenderedBlockOffset {
@@ -1409,27 +1561,53 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
             end: buf.end_iter().offset(),
         });
     }
+    let new_len = buf.char_count() - old_len;
+    if had_content && new_len > 0 {
+        // The appended ranges are absolute until the old prefix is
+        // removed. Move into the appended copy first: deleting the
+        // visible old prefix otherwise resets GtkTextView's adjustment.
+        for (start, end) in tab.codeblock_ranges.borrow_mut().iter_mut() {
+            *start -= old_len;
+            *end -= old_len;
+        }
+        for offset in tab.rule_offsets.borrow_mut().iter_mut() {
+            *offset -= old_len;
+        }
+        for (start, end, _) in tab.link_ranges.borrow_mut().iter_mut() {
+            *start -= old_len;
+            *end -= old_len;
+        }
+        for block in &mut rendered_block_offsets {
+            block.start -= old_len;
+            block.end -= old_len;
+        }
+        let adjustment = tab.scrolled.vadjustment();
+        tab.scroll_guard.updating.set(true);
+        let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        adjustment.set_value(upper);
+        let mut start = buf.start_iter();
+        let mut old_end = buf.iter_at_offset(old_len);
+        buf.delete(&mut start, &mut old_end);
+        let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+        adjustment.set_value(scroll.value.clamp(adjustment.lower(), upper));
+        tab.scroll_guard.updating.set(false);
+    } else if had_content {
+        buf.set_text("");
+    }
     *tab.rendered_block_offsets.borrow_mut() = rendered_block_offsets;
+    if had_content && new_len > 0 {
+        tab.scroll_guard.set_snapshot(scroll);
+    }
     tab.backing.queue_draw();
     tab.scrolled.queue_resize();
-    if had_content {
+    if had_content && new_len > 0 {
         // Restore after GTK has had a chance to lay out the replacement
-        // buffer. A newer render invalidates this callback. Initial
-        // loads do not need restoration and must not overwrite a scroll
-        // position established while the window is being laid out.
-        schedule_scroll_restore(ScrollRestore {
-            view: tab.view.downgrade(),
-            scrolled: tab.scrolled.downgrade(),
-            backing: tab.backing.downgrade(),
-            render_generation: tab.render_generation.clone(),
-            user_scroll_epoch: tab.user_scroll_epoch.clone(),
+        // buffer. A newer render or real user scroll cancels this pass.
+        schedule_scroll_restore(
+            tab.scroll_guard.clone(),
             generation,
             expected_user_scroll_epoch,
-            scroll,
-            block_offsets: tab.rendered_block_offsets.clone(),
-            attempt: 0,
-            last_sample: None,
-        });
+        );
     } else {
         let backing = tab.backing.clone();
         glib::idle_add_local_once(move || backing.queue_draw());
@@ -1598,9 +1776,9 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
 /// `rule` tag. The parser has already emitted the preceding generated
 /// newline; tagging it reserves real layout space without adding an
 /// anchor or changing the text-buffer/find/selection contract.
-fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab) {
+fn insert_rule(buf: &gtk::TextBuffer, tab: &PreviewTab, content_start: i32) {
     let end = buf.end_iter().offset();
-    let rule_offset = if end > 0 && buf.iter_at_offset(end - 1).ends_line() {
+    let rule_offset = if end > content_start && end > 0 && buf.iter_at_offset(end - 1).ends_line() {
         end - 1
     } else {
         // Compatibility for hand-built render batches: ensure a rule

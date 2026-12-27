@@ -417,28 +417,31 @@ fn rendered_block_and_inline_tags() {
 #[gtk::test]
 fn code_panel_geometry() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    let window = gtk::Window::new();
-    window.set_default_size(480, 240);
-    window.set_child(Some(&tab.container));
-    window.present();
+    // No window: allocate explicitly and wait for the geometry
+    // instead of relying on a fixed iteration count under load.
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 480, 240), -1);
     render(&tab, "```rust\n```\n");
     let context = glib::MainContext::default();
-    for _ in 0..30 {
-        context.iteration(false);
-    }
-
     let ranges = tab.codeblock_ranges.borrow().clone();
     assert_eq!(ranges.len(), 1);
     let (start, end) = ranges[0];
     assert_eq!(start, end, "empty fence should have a zero-width range");
-    let panel = PreviewDecorationLayout::code_panel(
-        &tab.view,
-        &tab.backing,
-        start,
-        end,
-        CODE_PANEL_VERTICAL_PADDING,
-    )
-    .expect("empty code panel geometry");
+    let mut panel = None;
+    for _ in 0..100 {
+        context.iteration(false);
+        panel = PreviewDecorationLayout::code_panel(
+            &tab.view,
+            &tab.backing,
+            start,
+            end,
+            CODE_PANEL_VERTICAL_PADDING,
+        );
+        if panel.is_some() {
+            break;
+        }
+    }
+    let panel = panel.expect("empty code panel geometry");
     assert!(panel.height > 0.0);
 
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -1181,6 +1184,87 @@ fn refresh_preserves_scroll() {
         "newer keyboard scroll to top was overwritten: after={}",
         adjustment.value()
     );
+    // Every render blanks the view until its restore lands; the
+    // epoch-bail paths must unblank too.
+    assert_eq!(tab.view.opacity(), 1.0);
+    assert_eq!(tab.backing.opacity(), 1.0);
+}
+
+#[gtk::test]
+fn refresh_preserves_native_anchors_and_unicode_offsets() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo.png");
+    let markdown = format!(
+        "| A | B |\n|---|---|\n| one | two |\n\n![pixel]({})\n\n[Example](https://example.com)\n",
+        image.display()
+    );
+    render(&tab, &markdown);
+    let anchors = |tab: &PreviewTab| {
+        (0..tab.buffer.char_count())
+            .filter(|offset| tab.buffer.iter_at_offset(*offset).child_anchor().is_some())
+            .count()
+    };
+    assert_eq!(anchors(&tab), 2);
+    assert_eq!(tab.table_grids.borrow().len(), 1);
+
+    render(&tab, &format!("É🙂 inserted above.\n\n{markdown}"));
+    assert_eq!(anchors(&tab), 2, "native anchors were duplicated or lost");
+    assert_eq!(tab.table_grids.borrow().len(), 1, "old table leaked");
+    let start = tab.buffer.start_iter();
+    let end = tab.buffer.end_iter();
+    let text = tab.buffer.text(&start, &end, false);
+    assert!(text.starts_with("É🙂 inserted above."));
+    let offset = text.find("Example").unwrap() as i32;
+    assert_eq!(
+        link_at_offset(&tab.link_ranges.borrow(), offset),
+        Some("https://example.com".to_string())
+    );
+}
+
+#[gtk::test]
+fn refresh_does_not_blank_during_restore() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let markdown = (0..120)
+        .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+        .collect::<String>();
+    let pin = || {
+        tab.container
+            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 480, 240), -1)
+    };
+    pin();
+    render(&tab, &markdown);
+    let context = glib::MainContext::default();
+    let drain = || {
+        for _ in 0..60 {
+            context.iteration(false);
+        }
+    };
+    drain();
+
+    let adjustment = tab.scrolled.vadjustment();
+    assert!(adjustment.upper() > adjustment.page_size());
+    let target = ((adjustment.upper() - adjustment.page_size()) / 2.0).max(0.0);
+    adjustment.set_value(target);
+    drain();
+    assert!(adjustment.value() > 0.0);
+
+    let edited = format!(
+        "{}{}",
+        "Inserted above the viewport.\n\n".repeat(8),
+        markdown
+    );
+    render(&tab, &edited);
+    pin();
+    assert_eq!(tab.view.opacity(), 1.0, "refresh blanked the text view");
+    assert_eq!(tab.backing.opacity(), 1.0, "refresh blanked the backing");
+
+    // The previous implementation kept both layers at opacity zero
+    // throughout the deferred layout/restore sequence.
+    for _ in 0..60 {
+        context.iteration(false);
+        assert_eq!(tab.view.opacity(), 1.0);
+        assert_eq!(tab.backing.opacity(), 1.0);
+    }
 }
 
 #[test]
