@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, file
 open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 183 tests passing; pre-commit
+and initial previews use a loading state. 184 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -383,10 +383,10 @@ palette (opens, or closes if already open).
 | Quick open file | `Ctrl+P` |
 | Fullscreen | `F11` |
 
-Quick open (`Ctrl+P`) lists **one directory only** — like `ls`,
-never a recursive walk: directories first, then files, alphabetical
-(hidden entries skipped). Selecting a directory drills into it;
-`..` goes back up. The header shows the current directory. Typing
+Quick open (`Ctrl+P`) lists **one directory only** — like `ls -a`,
+never a recursive walk: directories first, then files, alphabetical,
+including dotfiles and hidden directories. Selecting a directory drills into
+it; `..` goes back up. The header shows the current directory. Typing
 filters the names in the current directory only.
 
 Find bar toggles (also clickable small switches, keyboard-first):

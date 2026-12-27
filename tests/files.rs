@@ -86,7 +86,10 @@ fn list_dir_entries_one_level_dirs_first() {
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, vec!["Alpha", "zeta", "Alpha.rs", "beta.rs"]);
+    assert_eq!(
+        names,
+        vec![".hdir", "Alpha", "zeta", ".hidden", "Alpha.rs", "beta.rs"]
+    );
     assert!(list_dir_entries(&root.join("missing")).is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }

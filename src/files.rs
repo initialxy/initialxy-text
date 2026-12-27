@@ -78,7 +78,7 @@ pub fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// List one directory level, directories first and then files, each sorted
-/// case-insensitively by name. Hidden entries are skipped.
+/// case-insensitively by name. Dotfiles and hidden directories are included.
 pub fn list_dir_entries(dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
@@ -86,10 +86,6 @@ pub fn list_dir_entries(dir: &Path) -> Vec<PathBuf> {
         return Vec::new();
     };
     for entry in entries.flatten() {
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
-        }
         let path = entry.path();
         if path.is_dir() {
             dirs.push(path);

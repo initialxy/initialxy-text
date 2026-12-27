@@ -99,6 +99,26 @@ fn quick_open_cd_persists_across_reopenings() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[gtk::test]
+fn quick_open_lists_and_navigates_dotfiles() {
+    let (mut palette, root) = quick_open_fixture();
+    std::fs::create_dir(root.join(".config")).unwrap();
+    std::fs::write(root.join(".config/initialxy-text.toml"), "").unwrap();
+    std::fs::write(root.join(".env"), "").unwrap();
+    palette.refresh();
+
+    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&".config/"), "items: {labels:?}");
+    assert!(labels.contains(&".env"), "items: {labels:?}");
+
+    palette.entry.set_text(".config");
+    assert_eq!(palette.enter_quick_open(), None);
+    assert_eq!(palette.entry.text().as_str(), ".config/");
+    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"initialxy-text.toml"), "items: {labels:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn quick_open_listing_splits_path_expression() {
     let base = PathBuf::from("/home/user/proj");

@@ -312,10 +312,10 @@ successful save. Close, Save As, and quit continuations retain their explicit
 pending queues.
 
 Quick Open lists exactly one directory with `files::list_dir_entries`;
-directories are shown first, hidden entries are skipped, and directory
-navigation stays inside the palette. It does not recursively scan a
-workspace. External-change checks stat mtimes on the worker via
-`Job::ExternalCheck` and present native Reload/Keep Editing dialogs
+directories (including dot-directories) are shown first, followed by files
+(including dotfiles), and directory navigation stays inside the palette.
+It does not recursively scan a workspace. External-change checks stat mtimes
+on the worker via `Job::ExternalCheck` and present native Reload/Keep Editing dialogs
 where required.
 
 ## Main-thread invariants
@@ -362,7 +362,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **183 tests**, including narrow/wide
+coverage. The current release suite has **184 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,
