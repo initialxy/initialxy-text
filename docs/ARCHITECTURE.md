@@ -101,7 +101,7 @@ testable without making `App` the owner of every widget operation.
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
 | `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
-| `src/features/mod.rs` | Concrete feature module exports and the shared `DEBOUNCE` constant; no plug-in abstraction or registry. |
+| `src/features/mod.rs` | Concrete feature module exports and the shared `Debouncer` (generation-checked `DEBOUNCE` timer used by Find, Preview, and Autofill); no plug-in abstraction or registry. |
 | `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options (`Search::compile`), VS Code-style multiline detection, regex construction with line anchors, and regex-only replacement expansion (`$n`, escapes, case ops). |
@@ -272,6 +272,21 @@ only while its find bar is open — and re-run the search through a
 so bursts of edits submit one worker job and stale offsets are never
 navigated or replaced.
 
+Every re-search enters through one policy gate,
+`App::request_find_refresh(leaf_id, FindRefreshReason)`: query edits,
+tab/pane changes, preview renders, and loads submit immediately,
+while only `DocumentChanged` invalidates first and debounces. The
+`changed` handler routes through `schedule_find_for`, which only
+decides *which* leaf (the edited editor's, if it is its active tab);
+the gate decides *how*. `refresh_find_for_leaf` is the single submit
+path and enforces the open-bar guard. This is deliberately not an
+event emitter: in a single-window `Rc<RefCell<App>>` app, direct typed
+calls keep trigger sites grep-able and preserve the capture-then-borrow
+and generation-timer invariants, while a pub/sub bus would hide them
+and need subscription cleanup on leaf/tab close. The debounce timer
+itself is the shared `features::Debouncer`, whose counter doubles as
+the job generation for Preview and Autofill.
+
 ### Markdown preview
 
 Opening a preview requires a saved Markdown source. `PreviewController`
@@ -397,7 +412,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **225 tests**, including narrow/wide
+coverage. The current release suite has **229 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,

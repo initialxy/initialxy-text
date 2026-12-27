@@ -1,5 +1,6 @@
 //! Markdown preview worker state and result routing.
 
+use crate::features::Debouncer;
 use crate::preview_view::{self, PreviewTab};
 use crate::tab::{TabEntry, TabId, TabKind};
 use crate::worker::{Generation, Job, Worker, WorkerResult};
@@ -9,14 +10,14 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 pub struct PreviewController {
-    /// Main-thread request state, keyed by source. Each counter is
+    /// Main-thread request state, keyed by source. Each debouncer is
     /// shared with the worker so jobs for different sources remain
     /// independent while stale results are still rejected.
-    sources: RefCell<BTreeMap<PathBuf, Arc<AtomicU64>>>,
+    sources: RefCell<BTreeMap<PathBuf, Debouncer>>,
     /// One display-wide stylesheet provider shared by all preview tabs.
     /// Initialized lazily so constructing the pure controller does not require GTK.
     preview_css_provider: RefCell<Option<gtk::CssProvider>>,
@@ -57,18 +58,16 @@ impl PreviewController {
             .clone()
     }
 
-    fn generation_counter(&self, source_path: &Path) -> Arc<AtomicU64> {
+    fn debouncer(&self, source_path: &Path) -> Debouncer {
         self.sources
             .borrow_mut()
             .entry(source_path.to_path_buf())
-            .or_insert_with(|| Arc::new(AtomicU64::new(0)))
+            .or_default()
             .clone()
     }
 
     fn next_generation(&self, source_path: &Path) -> (Arc<AtomicU64>, u64) {
-        let counter = self.generation_counter(source_path);
-        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
-        (counter, generation)
+        self.debouncer(source_path).next()
     }
 
     /// Drop a source's generation counter once no preview tab for it
@@ -86,7 +85,7 @@ impl PreviewController {
         self.sources
             .borrow()
             .get(source_path)
-            .map(|counter| counter.load(Ordering::SeqCst))
+            .map(Debouncer::current)
             .unwrap_or(0)
     }
 
@@ -136,12 +135,7 @@ impl PreviewController {
     where
         F: FnOnce() + 'static,
     {
-        let (counter, generation) = self.next_generation(&source_path);
-        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
-            if counter.load(Ordering::SeqCst) == generation {
-                callback();
-            }
-        });
+        self.debouncer(&source_path).schedule(callback);
     }
 
     /// Submit a parse job for the source's preview tabs. The app checks
@@ -181,7 +175,7 @@ impl PreviewController {
             .sources
             .borrow()
             .get(result_source.as_path())
-            .map(|counter| counter.load(Ordering::SeqCst));
+            .map(Debouncer::current);
         if current_generation != Some(generation) || result_source.as_path() != expected_source {
             return false;
         }

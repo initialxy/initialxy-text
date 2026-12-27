@@ -1,10 +1,10 @@
 //! Debounced auto-fill worker state and result application.
 
 use crate::editor::EditorTab;
+use crate::features::Debouncer;
 use crate::tab::TabId;
 use crate::worker::{Generation, Job, Worker, WorkerResult};
 use gtk4 as gtk;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,19 +15,19 @@ pub enum GhostKey {
 }
 
 pub struct AutofillController {
-    generation: Arc<AtomicU64>,
+    debouncer: Debouncer,
 }
 
 impl AutofillController {
     pub fn new() -> Self {
         Self {
-            generation: Arc::new(AtomicU64::new(0)),
+            debouncer: Debouncer::new(),
         }
     }
 
     /// Invalidate the previous debounce/result before scheduling a new one.
     pub fn invalidate(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::SeqCst) + 1
+        self.debouncer.invalidate()
     }
 
     /// Schedule a debounce callback with generation-based invalidation.
@@ -36,20 +36,14 @@ impl AutofillController {
     where
         F: FnOnce() + 'static,
     {
-        let counter = self.generation.clone();
-        let generation = self.invalidate();
-        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
-            if counter.load(Ordering::SeqCst) == generation {
-                callback();
-            }
-        });
+        self.debouncer.schedule(callback);
     }
 
     /// Take a fresh immutable snapshot and submit one bounded suggestion job.
     pub fn submit(&self, editor: &EditorTab, tab_id: TabId, min_length: usize, worker: &Worker) {
-        let generation = self.invalidate();
+        let (counter, generation) = self.debouncer.next();
         worker.submit(Job::Autofill {
-            gen: Generation::new(self.generation.clone(), generation),
+            gen: Generation::new(counter, generation),
             tab_uid: tab_id,
             text: Arc::from(editor.text()),
             cursor: editor.cursor_offset(),
@@ -94,7 +88,7 @@ impl AutofillController {
         else {
             return false;
         };
-        if generation != self.generation.load(Ordering::SeqCst)
+        if !self.debouncer.is_current(generation)
             || focused_tab != tab_uid
             || editor.cursor_offset() != cursor
         {

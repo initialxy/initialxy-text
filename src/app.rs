@@ -21,6 +21,25 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 
+/// Why a find re-search is being requested. The reason selects the
+/// policy in `App::request_find_refresh`: only `DocumentChanged` is
+/// debounced (and invalidates first); every other reason submits
+/// immediately. New triggers should enter through that gate with a
+/// reason instead of calling `refresh_find_for_leaf` directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindRefreshReason {
+    /// Find entry text or an option toggle changed, or the bar opened.
+    QueryChanged,
+    /// The leaf's active tab changed (activation, split, move, close).
+    TabActivated,
+    /// A preview render replaced the searched buffer.
+    PreviewRendered,
+    /// A file load (or external-change reload) landed in the tab.
+    Loaded,
+    /// The active editor's text changed (typing, paste, undo/redo).
+    DocumentChanged,
+}
+
 // ---------- Tabs & panes ----------
 
 // ---------- Pending actions (dirty prompts, quit, close-all) ----------
@@ -435,7 +454,7 @@ paned:hover {{ background: @accent_color; }}
         self.refresh_leaf(leaf_id);
         self.focus_active_view(leaf_id);
         self.refresh_loading_preview(leaf_id);
-        self.refresh_find_if_visible(leaf_id);
+        self.request_find_refresh(leaf_id, FindRefreshReason::TabActivated);
     }
 
     fn refresh_all_leaves(&mut self) {
@@ -1086,7 +1105,7 @@ paned:hover {{ background: @accent_color; }}
             self.add_tab_to_leaf(target_id, tab);
             self.workspace.focused_leaf = Some(target_id);
             self.settle_leaf(target_id);
-            self.refresh_find_if_visible(actual_source);
+            self.request_find_refresh(actual_source, FindRefreshReason::TabActivated);
         } else {
             // A sole tab cannot be moved into a new split.
             if self
@@ -1108,7 +1127,7 @@ paned:hover {{ background: @accent_color; }}
             self.rebuild_root();
             self.refresh_leaf(source_id);
             self.settle_leaf(new_leaf);
-            self.refresh_find_if_visible(source_id);
+            self.request_find_refresh(source_id, FindRefreshReason::TabActivated);
         }
     }
 
@@ -1288,7 +1307,7 @@ paned:hover {{ background: @accent_color; }}
         leaf_ids.sort_unstable();
         leaf_ids.dedup();
         for leaf_id in leaf_ids {
-            self.refresh_find_if_visible(leaf_id);
+            self.request_find_refresh(leaf_id, FindRefreshReason::PreviewRendered);
         }
     }
 
@@ -1445,7 +1464,7 @@ paned:hover {{ background: @accent_color; }}
             controller.set_replace_visible(can_replace);
             controller.open(replace && can_replace);
         }
-        self.refresh_find_for_leaf(leaf_id);
+        self.request_find_refresh(leaf_id, FindRefreshReason::QueryChanged);
     }
 
     fn close_find_for_leaf(&mut self, leaf_id: LeafId) {
@@ -1466,14 +1485,44 @@ paned:hover {{ background: @accent_color; }}
         }
     }
 
-    fn refresh_find_if_visible(&mut self, leaf_id: LeafId) {
-        if self
-            .find
-            .get(&leaf_id)
-            .is_some_and(|controller| controller.is_open())
-        {
+    /// The single policy gate for find re-searches. Every trigger in
+    /// the app (query edits, tab/pane changes, preview renders, loads,
+    /// document edits) enters through here with a reason, and only
+    /// `DocumentChanged` is special: it invalidates the current matches
+    /// immediately and debounces the re-search, so bursts of edits
+    /// submit one worker job. All other reasons submit immediately.
+    /// Callers never decide debounce or visibility policy themselves;
+    /// `refresh_find_for_leaf` enforces the open-bar guard.
+    fn request_find_refresh(&mut self, leaf_id: LeafId, reason: FindRefreshReason) {
+        if reason != FindRefreshReason::DocumentChanged {
             self.refresh_find_for_leaf(leaf_id);
+            return;
         }
+        // Only an editor as the leaf's active tab can be re-searched
+        // this way: when a preview is active, the editor's preview
+        // re-render refreshes the search via `PreviewRendered` instead.
+        let weak = self.self_rc();
+        let Some(tab) = self.active_tab_in_leaf(leaf_id) else {
+            return;
+        };
+        let TabKind::Editor(editor) = &tab.kind else {
+            return;
+        };
+        let Some(controller) = self.find.get_mut(&leaf_id) else {
+            return;
+        };
+        if !controller.is_open() {
+            return;
+        }
+        // The edit that triggered this may still hold the editor
+        // borrowed; `schedule_find_for` retries on the idle turn in
+        // that case, and this guard keeps a direct call panic-free.
+        let Ok(document) = editor.try_borrow() else {
+            return;
+        };
+        controller.invalidate_matches(&document);
+        drop(document);
+        controller.schedule_refresh(move || deliver_find_refresh(&weak, leaf_id));
     }
 
     /// Dispatch a find scan to the worker thread over an owned snapshot.
@@ -1618,7 +1667,7 @@ paned:hover {{ background: @accent_color; }}
                             // visible search in this leaf.
                             self.submit_preview_for(editor_rc);
                             if let Some((leaf_id, _)) = self.workspace.tab_location(uid) {
-                                self.refresh_find_if_visible(leaf_id);
+                                self.request_find_refresh(leaf_id, FindRefreshReason::Loaded);
                             }
                         }
                     }
@@ -2159,41 +2208,30 @@ pub fn schedule_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorT
     glib::idle_add_local_once(move || schedule_preview_for(&app, editor));
 }
 
-/// Re-search after a document edit (typing, paste, undo/redo,
-/// programmatic edits) while the find bar is open for this editor's
-/// leaf. Stale matches are dropped immediately — so navigation and
-/// replace cannot act on pre-edit offsets — and the worker re-search
-/// is debounced so a burst of edits submits one job. Retries on the
+/// Route a document edit into the find refresh policy: only when this
+/// editor is its leaf's active tab, request a `DocumentChanged`
+/// re-search (invalidate now, debounce the worker job). Retries on the
 /// idle turn if a signal handler still holds the App borrow, mirroring
-/// `schedule_preview_for`; only the leaf whose active tab this editor
-/// is, and only while its find bar is open.
+/// `schedule_preview_for`.
 pub fn schedule_find_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
     let Some(rc) = app.upgrade() else {
         return;
     };
     if let Ok(mut app_b) = rc.try_borrow_mut() {
-        let Some((leaf_id, tab_uid)) = app_b.locate_editor(&editor) else {
-            return;
-        };
-        if app_b.workspace.active_tab(leaf_id) != Some(tab_uid) {
-            return;
-        }
-        let Some(controller) = app_b.find.get_mut(&leaf_id) else {
-            return;
-        };
-        if !controller.is_open() {
-            return;
-        }
-        let Ok(document) = editor.try_borrow() else {
+        // The editing code may still hold the editor borrowed (its
+        // `changed` signal fires mid-edit); retry on the idle turn
+        // rather than dropping the invalidation.
+        if editor.try_borrow().is_err() {
             drop(app_b);
             let app = app.clone();
             glib::idle_add_local_once(move || schedule_find_for(&app, editor.clone()));
             return;
-        };
-        controller.invalidate_matches(&document);
-        drop(document);
-        let callback_app = app.clone();
-        controller.schedule_refresh(move || deliver_find_refresh(&callback_app, leaf_id));
+        }
+        if let Some((leaf_id, tab_uid)) = app_b.locate_editor(&editor) {
+            if app_b.workspace.active_tab(leaf_id) == Some(tab_uid) {
+                app_b.request_find_refresh(leaf_id, FindRefreshReason::DocumentChanged);
+            }
+        }
         return;
     }
     let app = app.clone();

@@ -1,6 +1,7 @@
 //! Find/replace feature controller and its GTK bar.
 
 use crate::editor::{self, EditorTab};
+use crate::features::Debouncer;
 use crate::find::{self, Search};
 use crate::preview_view::PreviewTab;
 use crate::tab::TabId;
@@ -153,11 +154,11 @@ pub struct FindController {
     pending_advance: bool,
     pub generation: Arc<AtomicU64>,
     pub replace_generation: Arc<AtomicU64>,
-    /// Debounce counter for document-edit re-searches: a newer edit
-    /// invalidates the pending timer, so only the last edit in a burst
-    /// submits a worker job. Separate from `generation`, which tracks
-    /// submitted Find jobs.
-    debounce_gen: Arc<AtomicU64>,
+    /// Debounce for document-edit re-searches: a newer edit invalidates
+    /// the pending timer, so only the last edit in a burst submits a
+    /// worker job. Separate from `generation`, which tracks submitted
+    /// Find jobs.
+    debounce: Debouncer,
 }
 
 impl FindController {
@@ -254,7 +255,7 @@ impl FindController {
             pending_advance: false,
             generation: Arc::new(AtomicU64::new(0)),
             replace_generation: Arc::new(AtomicU64::new(0)),
-            debounce_gen: Arc::new(AtomicU64::new(0)),
+            debounce: Debouncer::new(),
         }
     }
 
@@ -287,11 +288,11 @@ impl FindController {
             replace_generation.fetch_add(1, Ordering::SeqCst);
             refresh();
         });
+        // Typing a replacement only invalidates pending ReplaceAll
+        // work; it does not change the query, so it must not re-search.
         let replace_generation = self.replace_generation.clone();
-        let refresh = callbacks.refresh.clone();
         self.replace_entry.connect_changed(move |_| {
             replace_generation.fetch_add(1, Ordering::SeqCst);
-            refresh();
         });
 
         for button in [
@@ -403,7 +404,7 @@ impl FindController {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.replace_generation.fetch_add(1, Ordering::SeqCst);
         // Cancel a pending debounced re-search from a document edit.
-        self.debounce_gen.fetch_add(1, Ordering::SeqCst);
+        self.debounce.invalidate();
         self.matches.clear();
         self.current = 0;
         self.pending_advance = false;
@@ -447,13 +448,7 @@ impl FindController {
     where
         F: FnOnce() + 'static,
     {
-        let counter = self.debounce_gen.clone();
-        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
-        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
-            if counter.load(Ordering::SeqCst) == generation {
-                callback();
-            }
-        });
+        self.debounce.schedule(callback);
     }
 
     /// Drop matches computed against a document revision that no longer
