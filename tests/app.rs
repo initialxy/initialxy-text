@@ -218,6 +218,21 @@ fn pump() {
     }
 }
 
+/// Pump the main context until the leaf's find matches equal
+/// `expected` (debounce + worker round trip) or the deadline passes.
+fn pump_until_matches(app: &Rc<RefCell<App>>, leaf: LeafId, expected: &[(usize, usize)]) -> bool {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        context.iteration(false);
+        if app.borrow().find[&leaf].matches.as_slice() == expected {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    app.borrow().find[&leaf].matches.as_slice() == expected
+}
+
 fn ruler_text_x(app: &App) -> (i32, i32) {
     let editor = app.focused_editor().unwrap();
     let editor = editor.borrow();
@@ -453,6 +468,55 @@ fn replace_one_advances_on_the_refresh_result_not_the_stale_list() {
     assert!(tag_names_at(&editor.borrow(), 13).contains(&"find-current".to_string()));
     // Scrolling to the current match must not steal the caret.
     assert_eq!(editor.borrow().cursor_offset(), cursor_before);
+}
+
+#[gtk::test]
+fn editing_invalidates_and_researches_open_find() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo bar foo");
+    let leaf = focused_leaf(&app.borrow());
+    app.borrow_mut().open_find(false);
+    {
+        // The test App is not UI-wired, so the entry-changed callback
+        // is absent; re-opening find refreshes from the entry text.
+        let mut app = app.borrow_mut();
+        focused_find_mut(&mut app).entry.set_text("foo");
+    }
+    app.borrow_mut().open_find(false);
+    assert!(
+        pump_until_matches(&app, leaf, &[(0, 3), (8, 11)]),
+        "initial search did not land"
+    );
+    assert!(tag_names_at(&editor.borrow(), 1).contains(&"find-current".to_string()));
+
+    // Typing inserts text: stale matches must drop immediately (the
+    // changed handler invalidates synchronously or on the idle retry),
+    // then the debounced worker re-search finds the new match set.
+    {
+        let mut iter = editor.borrow().buffer.start_iter();
+        editor.borrow_mut().buffer.insert(&mut iter, "foo ");
+    }
+    pump();
+    assert!(
+        app.borrow().find[&leaf].matches.is_empty(),
+        "stale matches survived an edit"
+    );
+    assert!(!tag_names_at(&editor.borrow(), 1).contains(&"find-current".to_string()));
+    assert!(
+        pump_until_matches(&app, leaf, &[(0, 3), (4, 7), (12, 15)]),
+        "debounced re-search after edit did not land"
+    );
+
+    // Undo fires `changed` too, so it re-searches back to the old set.
+    editor.borrow().buffer.undo();
+    pump();
+    assert!(app.borrow().find[&leaf].matches.is_empty());
+    assert!(
+        pump_until_matches(&app, leaf, &[(0, 3), (8, 11)]),
+        "re-search after undo did not land"
+    );
 }
 
 #[gtk::test]

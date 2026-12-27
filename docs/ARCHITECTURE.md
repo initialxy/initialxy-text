@@ -263,7 +263,14 @@ one re-captures in the whole document so `^`/`$`/`\b` see the same
 context the match was found with; Replace All submits a bounded
 whole-document job and applies a current result as one
 replacement/undo operation in the originating leaf. Replacement templates
-expand escapes and `$` references only in regex mode.
+expand escapes and `$` references only in regex mode. Document edits
+(typing, paste, undo/redo, programmatic edits) invalidate the current
+matches immediately via `schedule_find_for` in the editor `changed`
+handler — only for the leaf whose active tab the edited editor is, and
+only while its find bar is open — and re-run the search through a
+300 ms generation-checked debounce (`FindController::schedule_refresh`),
+so bursts of edits submit one worker job and stale offsets are never
+navigated or replaced.
 
 ### Markdown preview
 
@@ -390,7 +397,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **224 tests**, including narrow/wide
+coverage. The current release suite has **225 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,

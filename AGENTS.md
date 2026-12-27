@@ -32,14 +32,14 @@ preview color resolution, language-registry metadata, and VS Code-aligned
 regex find/replace semantics (line anchors, multiline `\n` matching,
 regex-only replacement escapes). Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 224 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 225 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 224 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 225 tests; GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 

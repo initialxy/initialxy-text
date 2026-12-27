@@ -533,10 +533,12 @@ paned:hover {{ background: @accent_color; }}
         let app = self.self_rc();
         let ed = editor.clone();
         let ed_for_debounce = editor.clone();
+        let ed_for_find = editor.clone();
         editor.borrow().buffer.connect_changed(move |_| {
             // Schedule before the reentrancy guard: ghost insertion and
             // dismissal deliberately happen while the editor is borrowed.
             schedule_preview_for(&app, ed_for_debounce.clone());
+            schedule_find_for(&app, ed_for_find.clone());
             let Some(app) = app.upgrade() else { return };
             // Re-entrancy guard: programmatic edits (load_file, ghost
             // insert, find highlight) fire `changed` while the caller may
@@ -1478,6 +1480,15 @@ paned:hover {{ background: @accent_color; }}
     /// Each leaf has its own generation, so adjacent pane searches do not
     /// invalidate one another. Empty patterns clear immediately.
     fn refresh_find_for_leaf(&mut self, leaf_id: LeafId) {
+        // A debounced re-search can fire after the bar was closed;
+        // never resurrect highlights for a closed bar.
+        if !self
+            .find
+            .get(&leaf_id)
+            .is_some_and(|controller| controller.is_open())
+        {
+            return;
+        }
         let Some(tab) = self.active_tab_in_leaf(leaf_id) else {
             return;
         };
@@ -2146,6 +2157,47 @@ pub fn schedule_preview_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorT
     }
     let app = app.clone();
     glib::idle_add_local_once(move || schedule_preview_for(&app, editor));
+}
+
+/// Re-search after a document edit (typing, paste, undo/redo,
+/// programmatic edits) while the find bar is open for this editor's
+/// leaf. Stale matches are dropped immediately — so navigation and
+/// replace cannot act on pre-edit offsets — and the worker re-search
+/// is debounced so a burst of edits submits one job. Retries on the
+/// idle turn if a signal handler still holds the App borrow, mirroring
+/// `schedule_preview_for`; only the leaf whose active tab this editor
+/// is, and only while its find bar is open.
+pub fn schedule_find_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
+    let Some(rc) = app.upgrade() else {
+        return;
+    };
+    if let Ok(mut app_b) = rc.try_borrow_mut() {
+        let Some((leaf_id, tab_uid)) = app_b.locate_editor(&editor) else {
+            return;
+        };
+        if app_b.workspace.active_tab(leaf_id) != Some(tab_uid) {
+            return;
+        }
+        let Some(controller) = app_b.find.get_mut(&leaf_id) else {
+            return;
+        };
+        if !controller.is_open() {
+            return;
+        }
+        let Ok(document) = editor.try_borrow() else {
+            drop(app_b);
+            let app = app.clone();
+            glib::idle_add_local_once(move || schedule_find_for(&app, editor.clone()));
+            return;
+        };
+        controller.invalidate_matches(&document);
+        drop(document);
+        let callback_app = app.clone();
+        controller.schedule_refresh(move || deliver_find_refresh(&callback_app, leaf_id));
+        return;
+    }
+    let app = app.clone();
+    glib::idle_add_local_once(move || schedule_find_for(&app, editor));
 }
 
 fn preview_source_for_editor(app: &App, editor: &EditorTab) -> Option<PathBuf> {

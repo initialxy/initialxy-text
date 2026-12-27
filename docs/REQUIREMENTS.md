@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, file
 open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 224 tests passing; pre-commit
+and initial previews use a loading state. 225 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -453,7 +453,11 @@ advanced. `$1` expansion is our own code either way.
   is searched separately, so `.`, `\s`, `[^...]`, and `\W` never
   match the line break and `\s` alone does not cross lines (e.g.
   `^abcde\nfg` matches the two-line pair, `fg$` matches `fg` but
-  not `fgh`). Search runs on the worker thread. Matches
+  not `fgh`). Search runs on the worker thread. Editing the document
+  (typing, paste, undo/redo, programmatic edits) invalidates the
+  current matches immediately and re-runs the search on the worker
+  after a 300 ms debounce, so navigation and replace never act on
+  pre-edit offsets. Matches
   highlighted, current match scrolled into view, count shown
   (`3/42`). `Enter`/`Shift+Enter` in the find entry walk matches;
   `Tab` moves to the replace entry, where plain `Enter` replaces

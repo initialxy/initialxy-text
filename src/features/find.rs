@@ -153,6 +153,11 @@ pub struct FindController {
     pending_advance: bool,
     pub generation: Arc<AtomicU64>,
     pub replace_generation: Arc<AtomicU64>,
+    /// Debounce counter for document-edit re-searches: a newer edit
+    /// invalidates the pending timer, so only the last edit in a burst
+    /// submits a worker job. Separate from `generation`, which tracks
+    /// submitted Find jobs.
+    debounce_gen: Arc<AtomicU64>,
 }
 
 impl FindController {
@@ -249,6 +254,7 @@ impl FindController {
             pending_advance: false,
             generation: Arc::new(AtomicU64::new(0)),
             replace_generation: Arc::new(AtomicU64::new(0)),
+            debounce_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -396,6 +402,8 @@ impl FindController {
         self.container.set_visible(false);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.replace_generation.fetch_add(1, Ordering::SeqCst);
+        // Cancel a pending debounced re-search from a document edit.
+        self.debounce_gen.fetch_add(1, Ordering::SeqCst);
         self.matches.clear();
         self.current = 0;
         self.pending_advance = false;
@@ -429,6 +437,39 @@ impl FindController {
         self.use_regex = self.regex_btn.is_active();
         self.case = self.case_btn.is_active();
         self.word = self.word_btn.is_active();
+    }
+
+    /// Schedule a debounced re-search after a document edit. A newer
+    /// edit invalidates the pending timer, so only the last edit in a
+    /// burst reaches the worker. The callback runs on the main context
+    /// and submits a fresh snapshot via the normal refresh path.
+    pub fn schedule_refresh<F>(&self, callback: F)
+    where
+        F: FnOnce() + 'static,
+    {
+        let counter = self.debounce_gen.clone();
+        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
+            if counter.load(Ordering::SeqCst) == generation {
+                callback();
+            }
+        });
+    }
+
+    /// Drop matches computed against a document revision that no longer
+    /// exists (an edit, undo, or redo). Pending Find jobs are invalidated
+    /// and highlights removed immediately, so next/previous/replace
+    /// cannot act on pre-edit offsets while the debounced re-search is
+    /// pending. `pending_advance` is deliberately preserved: a
+    /// `replace_one` refresh invalidated this way still wants the next
+    /// applied result to advance within its new match list.
+    pub fn invalidate_matches<D: FindDocument>(&mut self, document: &D) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.matches.clear();
+        self.current = 0;
+        self.count_label.set_text("No results");
+        self.error_label.set_visible(false);
+        self.clear_highlights(document);
     }
 
     pub fn refresh<D: FindDocument>(&mut self, document: &D, tab_id: TabId, worker: &Worker) {
