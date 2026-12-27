@@ -1048,10 +1048,41 @@ fn save_tab_roundtrip() {
     let editor = app.borrow().focused_editor().unwrap();
     editor.borrow_mut().set_text("changed content\n");
     editor.borrow_mut().mark_dirty(true);
-    assert!(app.borrow().save_tab(&editor));
+    assert!(app.borrow_mut().save_tab(&editor));
     assert!(!editor.borrow().dirty);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed content\n");
     let _ = std::fs::remove_file(path);
+}
+
+#[gtk::test]
+fn save_config_tab_reloads_config_without_panicking() {
+    // Regression: saving the config file used to re-borrow RefCell<App>
+    // from inside save_tab while the caller's borrow was still alive
+    // ("RefCell already borrowed" panic on the Ctrl+S config path).
+    let dir = std::env::temp_dir().join(format!("initialxy-test-{}-xdg", std::process::id()));
+    let cfg_dir = dir.join("initialxy-text");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let cfg = cfg_dir.join("initialxy-text.toml");
+    std::fs::write(&cfg, "[editor]\nruler = 120\n").unwrap();
+    let prev = std::env::var("XDG_CONFIG_HOME").ok();
+    std::env::set_var("XDG_CONFIG_HOME", &dir);
+    let app = test_app();
+    app.borrow_mut().open_path(cfg.clone());
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("[editor]\nruler = 100\n");
+    editor.borrow_mut().mark_dirty(true);
+    // The borrow_mut guard stays alive across the call, exactly like
+    // the request_save/save_all callers.
+    assert!(app.borrow_mut().save_tab(&editor));
+    assert_eq!(
+        std::fs::read_to_string(&cfg).unwrap(),
+        "[editor]\nruler = 100\n"
+    );
+    match prev {
+        Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+        None => std::env::remove_var("XDG_CONFIG_HOME"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[gtk::test]

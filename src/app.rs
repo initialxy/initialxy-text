@@ -631,6 +631,14 @@ paned:hover {{ background: @accent_color; }}
         });
     }
 
+    /// Snapshot of every editor tab, for callers that need `&mut self`
+    /// (and thus cannot mutate `self` inside an `each_editor` closure).
+    fn collect_editor_tabs(&self) -> Vec<Rc<RefCell<EditorTab>>> {
+        let mut out = Vec::new();
+        self.each_editor(|e| out.push(e));
+        out
+    }
+
     fn find_tab_by_uid(&self, uid: TabId) -> Option<TabEntry> {
         self.workspace
             .tab_location(uid)
@@ -750,7 +758,11 @@ paned:hover {{ background: @accent_color; }}
         Ok(())
     }
 
-    pub fn save_tab(&self, editor: &Rc<RefCell<EditorTab>>) -> bool {
+    /// Takes `&mut self` because callers (`request_save`, `save_all`)
+    /// hold the outer `RefCell<App>` borrow across the call: re-borrowing
+    /// it here (the old config-reload path) panicked with
+    /// "RefCell already borrowed".
+    pub fn save_tab(&mut self, editor: &Rc<RefCell<EditorTab>>) -> bool {
         let mut ed = editor.borrow_mut();
         let Some(path) = ed.path.clone() else {
             return false;
@@ -772,10 +784,7 @@ paned:hover {{ background: @accent_color; }}
         };
         drop(ed);
         if ok && is_config {
-            let app = self.self_rc();
-            if let Some(app) = app.upgrade() {
-                app.borrow_mut().reload_config();
-            }
+            self.reload_config();
         }
         ok
     }
@@ -1926,11 +1935,16 @@ paned:hover {{ background: @accent_color; }}
     }
 
     pub(crate) fn save_all(&mut self) {
-        self.each_editor(|e| {
-            if e.borrow().dirty && e.borrow().path.is_some() {
-                self.save_tab(&e);
-            }
-        });
+        // Collect first: `save_tab` needs `&mut self`, which cannot be
+        // captured by the `each_editor` closure while it borrows `self`.
+        let dirty: Vec<Rc<RefCell<EditorTab>>> = self
+            .collect_editor_tabs()
+            .into_iter()
+            .filter(|e| e.borrow().dirty && e.borrow().path.is_some())
+            .collect();
+        for e in &dirty {
+            self.save_tab(e);
+        }
         self.refresh_all_leaves();
     }
 
