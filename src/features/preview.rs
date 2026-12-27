@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 pub struct PreviewController {
     /// Main-thread request state, keyed by source. Each counter is
@@ -70,6 +69,13 @@ impl PreviewController {
         let counter = self.generation_counter(source_path);
         let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
         (counter, generation)
+    }
+
+    /// Drop a source's generation counter once no preview tab for it
+    /// remains. A pending worker job for the source is then rejected
+    /// by the generation check in `apply`, as designed.
+    pub fn forget_source(&self, source_path: &Path) {
+        self.sources.borrow_mut().remove(source_path);
     }
 
     pub fn invalidate(&self, source_path: &Path) -> u64 {
@@ -131,7 +137,7 @@ impl PreviewController {
         F: FnOnce() + 'static,
     {
         let (counter, generation) = self.next_generation(&source_path);
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
             if counter.load(Ordering::SeqCst) == generation {
                 callback();
             }

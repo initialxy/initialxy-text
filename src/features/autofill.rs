@@ -6,7 +6,6 @@ use crate::worker::{Generation, Job, Worker, WorkerResult};
 use gtk4 as gtk;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GhostKey {
@@ -39,7 +38,7 @@ impl AutofillController {
     {
         let counter = self.generation.clone();
         let generation = self.invalidate();
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        glib::timeout_add_local_once(crate::features::DEBOUNCE, move || {
             if counter.load(Ordering::SeqCst) == generation {
                 callback();
             }

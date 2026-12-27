@@ -1,0 +1,351 @@
+//! Keyboard dispatch: hotkeys, the Ctrl+K chord, ghost handling,
+//! and palette navigation. Extracted from `App` so the precedence
+//! (chord > ghost > palette > modifiers) is visible in one place.
+//!
+//! Letter/digit matching uses the raw keyval, not the produced
+//! character: Latin letters and digits have keysyms equal to their
+//! ASCII codes, so `Key::n` is Ctrl+N on every keyboard layout,
+//! whereas `to_unicode()` would report the layout's character
+//! (e.g. Cyrillic) and silently disable the hotkey.
+
+use crate::app::App;
+use crate::commands::Action;
+use crate::features::autofill::GhostKey;
+use crate::palette::PaletteMode;
+use crate::workspace::Dir;
+use glib::prelude::*;
+use glib::translate::IntoGlib;
+use gtk4 as gtk;
+use std::time::Duration;
+
+/// Chord expiry: a lone Ctrl+K waits this long for its second key.
+pub const CHORD_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// The ASCII letter for a Latin-letter keyval (case-insensitive),
+/// or `None` for any other key. Matching on the keyval (not the
+/// produced character) keeps hotkeys layout-independent.
+pub fn letter(keyval: gtk::gdk::Key) -> Option<char> {
+    let code = keyval.into_glib();
+    if (0x41..=0x5a).contains(&code) || (0x61..=0x7a).contains(&code) {
+        Some((code & 0x1f | 0x60) as u8 as char)
+    } else {
+        None
+    }
+}
+
+/// The digit for a top-row digit keyval, or `None`.
+pub fn digit(keyval: gtk::gdk::Key) -> Option<usize> {
+    let code = keyval.into_glib();
+    if (0x30..=0x39).contains(&code) {
+        Some((code - 0x30) as usize)
+    } else {
+        None
+    }
+}
+
+fn clear_pending_k(app: &mut App) {
+    app.pending_k = false;
+    app.pending_k_gen += 1; // invalidate any pending expiry timer
+}
+
+pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+    let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+    let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+    let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
+    let unicode = keyval.to_unicode();
+
+    // Ctrl+K chord.
+    if app.pending_k {
+        clear_pending_k(app);
+        if ctrl && letter(keyval) == Some('s') {
+            app.save_all();
+            return true;
+        }
+        if ctrl && letter(keyval) == Some('w') {
+            app.run_action(Action::CloseAllPane);
+            return true;
+        }
+        if ctrl && keyval == gtk::gdk::Key::Left {
+            app.focus_pane(Dir::Left);
+            return true;
+        }
+        if ctrl && keyval == gtk::gdk::Key::Right {
+            app.focus_pane(Dir::Right);
+            return true;
+        }
+        if ctrl && keyval == gtk::gdk::Key::Up {
+            app.focus_pane(Dir::Up);
+            return true;
+        }
+        if ctrl && keyval == gtk::gdk::Key::Down {
+            app.focus_pane(Dir::Down);
+            return true;
+        }
+        // Bare `V` (no Ctrl required) matches VS Code's Ctrl+K V.
+        if letter(keyval) == Some('v') {
+            app.open_preview(true);
+            return true;
+        }
+        return false; // chord expired / unrecognized: fall through
+    }
+    // Ctrl+Shift+K is Delete Line, not the start of a chord.
+    if ctrl && !shift && letter(keyval) == Some('k') {
+        app.pending_k = true;
+        app.pending_k_gen += 1;
+        let gen = app.pending_k_gen;
+        let app_weak = app.self_rc();
+        glib::timeout_add_local_once(CHORD_TIMEOUT, move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            // try_borrow: a timer must never panic if a signal
+            // handler still holds a borrow; a missed expiry is
+            // harmless because the next key clears the chord.
+            let Ok(app_b) = app.try_borrow() else { return };
+            if app_b.pending_k_gen != gen {
+                return;
+            }
+            drop(app_b);
+            let Ok(mut app_b) = app.try_borrow_mut() else {
+                return;
+            };
+            app_b.pending_k = false;
+        });
+        return true;
+    }
+
+    // Ghost suggestion: Tab accepts, Esc dismisses, anything else dismisses + normal.
+    if let Some(ed) = app.focused_editor() {
+        let had_ghost = ed.borrow().ghost.is_some();
+        let key = {
+            let mut editor = ed.borrow_mut();
+            app.autofill.handle_key(keyval, ctrl, alt, &mut editor)
+        };
+        // Accepting removes only the tag, so no buffer `changed`
+        // signal is emitted. Refresh the linked preview explicitly.
+        if had_ghost && keyval == gtk::gdk::Key::Tab && matches!(key, GhostKey::Handled) {
+            crate::app::schedule_preview_for(&app.self_rc(), ed.clone());
+        }
+        match key {
+            GhostKey::Handled => return true,
+            GhostKey::FallThrough | GhostKey::NotHandled => {}
+        }
+    }
+
+    // Palette navigation and activation stay in the host dispatcher so
+    // they cannot leak into the editor after the palette closes.
+    if app.palette.is_visible() {
+        if ctrl && shift && letter(keyval) == Some('p') {
+            app.close_palette();
+            return true;
+        }
+        match keyval {
+            gtk::gdk::Key::Down => {
+                app.palette_move(1);
+                return true;
+            }
+            gtk::gdk::Key::Up => {
+                app.palette_move(-1);
+                return true;
+            }
+            gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
+                app.activate_palette_item();
+                return true;
+            }
+            gtk::gdk::Key::Escape => {
+                app.close_palette();
+                return true;
+            }
+            _ => return false,
+        }
+    }
+
+    if !ctrl && keyval == gtk::gdk::Key::F11 {
+        app.toggle_fullscreen();
+        return true;
+    }
+
+    if ctrl && shift && letter(keyval) == Some('p') {
+        app.toggle_palette();
+        return true;
+    }
+    if ctrl && !shift && !alt && letter(keyval) == Some('p') {
+        app.open_palette(PaletteMode::QuickOpen);
+        return true;
+    }
+
+    if ctrl && !alt {
+        match letter(keyval) {
+            Some('n') => {
+                app.new_tab();
+                return true;
+            }
+            Some('o') => {
+                app.open_dialog();
+                return true;
+            }
+            Some('s') => {
+                if shift {
+                    if let Some(e) = app.focused_editor() {
+                        app.save_as_dialog(e, crate::app::PendingKind::AfterSaveAs);
+                    }
+                } else if let Some(e) = app.focused_editor() {
+                    app.request_save(e, crate::app::PendingKind::AfterSaveAs);
+                }
+                return true;
+            }
+            Some('w') => {
+                app.run_action(Action::CloseTab);
+                return true;
+            }
+            Some('q') => {
+                app.begin_quit();
+                return true;
+            }
+            Some('f') => {
+                app.open_find(false);
+                return true;
+            }
+            Some('h') => {
+                app.open_find(true);
+                return true;
+            }
+            Some('g') => {
+                app.open_palette(PaletteMode::GoToLine);
+                return true;
+            }
+            Some('z') => {
+                app.run_action(if shift { Action::Redo } else { Action::Undo });
+                return true;
+            }
+            Some('y') => {
+                app.run_action(Action::Redo);
+                return true;
+            }
+            Some('d') => {
+                app.select_next_occurrence();
+                return true;
+            }
+            Some('j') => {
+                app.join_lines();
+                return true;
+            }
+            _ => {}
+        }
+        if keyval == gtk::gdk::Key::slash {
+            app.toggle_comment();
+            return true;
+        }
+        if keyval == gtk::gdk::Key::equal || keyval == gtk::gdk::Key::plus {
+            app.set_zoom(app.zoom + 1.0);
+            return true;
+        }
+        if keyval == gtk::gdk::Key::minus {
+            app.set_zoom(app.zoom - 1.0);
+            return true;
+        }
+        if digit(keyval) == Some(0) {
+            app.reset_zoom();
+            return true;
+        }
+        if let Some(n) = digit(keyval).filter(|n| (1..=9).contains(n)) {
+            if let Some(leaf_id) = app.workspace.focused_leaf {
+                app.activate_tab(leaf_id, n - 1);
+            }
+            return true;
+        }
+        if keyval == gtk::gdk::Key::Tab {
+            app.next_tab(if shift { -1 } else { 1 });
+            return true;
+        }
+        if keyval == gtk::gdk::Key::Page_Down {
+            app.next_tab(1);
+            return true;
+        }
+        if keyval == gtk::gdk::Key::Page_Up {
+            app.next_tab(-1);
+            return true;
+        }
+        if shift && keyval == gtk::gdk::Key::Left {
+            app.move_tab(Dir::Left);
+            return true;
+        }
+        if shift && keyval == gtk::gdk::Key::Right {
+            app.move_tab(Dir::Right);
+            return true;
+        }
+        if shift && keyval == gtk::gdk::Key::Up {
+            app.move_tab(Dir::Up);
+            return true;
+        }
+        if shift && keyval == gtk::gdk::Key::Down {
+            app.move_tab(Dir::Down);
+            return true;
+        }
+        if shift && letter(keyval) == Some('k') {
+            app.delete_line();
+            return true;
+        }
+        if shift && letter(keyval) == Some('v') {
+            app.open_preview(false);
+            return true;
+        }
+    }
+    if alt && !ctrl {
+        if shift && letter(keyval) == Some('f') {
+            app.format_json();
+            return true;
+        }
+        if letter(keyval) == Some('z') {
+            app.toggle_wrap();
+            return true;
+        }
+        if keyval == gtk::gdk::Key::Up {
+            app.move_line(-1);
+            return true;
+        }
+        if keyval == gtk::gdk::Key::Down {
+            app.move_line(1);
+            return true;
+        }
+        if letter(keyval) == Some('r') {
+            if let Some(controller) = app
+                .workspace
+                .focused_leaf
+                .and_then(|leaf_id| app.find.get(&leaf_id))
+            {
+                controller.toggle_regex();
+            }
+            return true;
+        }
+        if letter(keyval) == Some('c') {
+            if let Some(controller) = app
+                .workspace
+                .focused_leaf
+                .and_then(|leaf_id| app.find.get(&leaf_id))
+            {
+                controller.toggle_case();
+            }
+            return true;
+        }
+        if letter(keyval) == Some('w') {
+            if let Some(controller) = app
+                .workspace
+                .focused_leaf
+                .and_then(|leaf_id| app.find.get(&leaf_id))
+            {
+                controller.toggle_word();
+            }
+            return true;
+        }
+    }
+    // Printable insertion -> schedule auto-fill debounce.
+    if !ctrl && !alt && unicode.is_some_and(|c| !c.is_control()) {
+        if let Some(focused) = <gtk::Window as gtk::prelude::RootExt>::focus(&app.window) {
+            if focused.is::<sourceview5::View>() {
+                app.schedule_autofill();
+            }
+        }
+    }
+    false
+}

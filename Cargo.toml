@@ -10,7 +10,7 @@ pango = "0.22"
 cairo-rs = "0.22"
 glib = "0.22"
 regex = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 toml = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
 dirs = "6"
@@ -19,4 +19,7 @@ futures-util = "0.3"
 
 [profile.release]
 opt-level = 3
+# Deliberately off: measured thin LTO (6.39 -> 5.28 MB with
+# codegen-units = 1) costs 38 s incremental rebuilds vs 2 s, and
+# thin LTO alone (6.21 MB) still costs 33 s. Not worth it.
 lto = false

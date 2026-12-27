@@ -775,6 +775,24 @@ fn decoration_geometry_tracks_scroll() {
         );
 }
 
+#[test]
+fn image_cache_is_capped() {
+    let mut cache = initialxy_text::preview_view::ImageCache::new();
+    for i in 0..(initialxy_text::preview_view::IMAGE_CACHE_CAP + 5) {
+        initialxy_text::preview_view::insert_image_cache(
+            &mut cache,
+            PathBuf::from(format!("/tmp/img-{i}.png")),
+            None,
+            None,
+        );
+    }
+    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
+    // Re-inserting an existing entry does not evict others.
+    let existing = cache.keys().next().unwrap().clone();
+    initialxy_text::preview_view::insert_image_cache(&mut cache, existing, None, None);
+    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
+}
+
 #[gtk::test]
 fn decoration_column_respects_parent_allocation() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -793,6 +811,11 @@ fn decoration_column_respects_parent_allocation() {
 
     // Simulate the stale child allocation that can occur while a
     // split is being reparented. The parent remains the authority.
+    // Allocate the parent explicitly too: relying on the harness
+    // window's allocation made this test fail whenever the
+    // environment allocated wider than 600 px.
+    tab.scrolled
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 300, 240), -1);
     tab.view
         .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 600, 240), -1);
     let backing_width = tab.backing.width();

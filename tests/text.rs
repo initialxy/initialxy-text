@@ -20,6 +20,19 @@ fn line_helpers_preserve_existing_semantics() {
 }
 
 #[test]
+fn json_format_preserves_key_order() {
+    // Without serde_json's preserve_order feature, Value::Object is a
+    // BTreeMap and pretty-printing sorts keys alphabetically.
+    assert_eq!(
+        format_json(r#"{"zebra": 1, "apple": 2, "mango": {"b": 1, "a": 2}}"#, false)
+            .as_deref(),
+        Some(
+            "{\n  \"zebra\": 1,\n  \"apple\": 2,\n  \"mango\": {\n    \"b\": 1,\n    \"a\": 2\n  }\n}"
+        )
+    );
+}
+
+#[test]
 fn json_format_is_pure_and_validates() {
     assert_eq!(
         format_json("{\"a\":1}", false).as_deref(),

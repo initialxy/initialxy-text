@@ -173,6 +173,67 @@ fn preview_jobs_coalesce_only_within_the_same_source() {
 }
 
 #[test]
+fn load_non_utf8_falls_back_to_lossy() {
+    let root = std::env::temp_dir().join(format!("initialxy-load-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("latin1.txt");
+    std::fs::write(&path, b"caf\xe9\n").unwrap();
+    let result = run_job(Job::Load {
+        uid: TabId(1),
+        path,
+    });
+    let WorkerResult::Load { outcome, .. } = result else {
+        panic!("expected Load result");
+    };
+    let outcome = outcome.expect("non-UTF-8 load should fall back to lossy");
+    assert!(outcome.lossy);
+    assert_eq!(outcome.text, "caf\u{fffd}\n");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn external_check_reports_only_changed_mtimes() {
+    let root = std::env::temp_dir().join(format!("initialxy-ext-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("watched.txt");
+    std::fs::write(&path, "one").unwrap();
+    let current = initialxy_text::files::modified_time(&path).unwrap();
+    let stale = current - std::time::Duration::from_secs(60);
+    let counter = Arc::new(AtomicU64::new(1));
+    let result = run_job(Job::ExternalCheck {
+        gen: Generation::new(counter.clone(), 1),
+        entries: vec![(path.clone(), stale)], // path reused below
+    });
+    let WorkerResult::ExternalCheck { entries } = result else {
+        panic!("expected ExternalCheck result");
+    };
+    assert_eq!(entries, vec![(path.clone(), current)]);
+    let result = run_job(Job::ExternalCheck {
+        gen: Generation::new(counter, 1),
+        entries: vec![(path.clone(), current)],
+    });
+    let WorkerResult::ExternalCheck { entries } = result else {
+        panic!("expected ExternalCheck result");
+    };
+    assert!(entries.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn load_missing_file_is_an_error() {
+    let result = run_job(Job::Load {
+        uid: TabId(1),
+        path: std::path::PathBuf::from("/definitely/not/a/real/file.txt"),
+    });
+    let WorkerResult::Load { outcome, .. } = result else {
+        panic!("expected Load result");
+    };
+    assert!(outcome.is_err());
+}
+
+#[test]
 fn discrete_jobs_are_not_coalesced() {
     let queue = JobQueue::new();
     queue.submit(Job::Load {

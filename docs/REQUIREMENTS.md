@@ -7,9 +7,9 @@ Status: **implemented and working** — tabs/splits, independent per-pane
 find & replace, read-only preview find, auto-fill, Markdown preview with
 native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
-(find, replace-all, auto-fill, initial/live preview parsing, and file
-open). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 165 tests passing; pre-commit
+(find, replace-all, auto-fill, initial/live preview parsing, file
+open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
+and initial previews use a loading state. 175 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -76,7 +76,8 @@ pure logic, GTK views, and concrete feature controllers):
 lib.rs         library crate: all modules + language-spec installation
 main.rs        explicit GTK composition root only
 config.rs      TOML load, editor settings only
-commands.rs    typed actions, metadata, hotkey/palette dispatch
+commands.rs    typed actions and metadata
+keys.rs        keyval-based hotkey/chord dispatch (layout-independent)
 workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
 pane_view.rs   GtkPaned/GtkStack/tab bars and safe reparenting
 palette.rs     reusable list palette and item providers
@@ -217,7 +218,8 @@ applies immediately to all open editors.
   native dialog. `Ctrl+Q` / closing the window prompts for each
   dirty tab in turn; Cancel aborts the quit.
 - No drag-and-drop tab reordering in v1 (hotkeys only).
-- **External changes**: if a file changes on disk while open, prompt
+- **External changes**: mtimes are statted on the worker (2 s poll);
+  if a file changes on disk while open, prompt
   and confirm — "Reload" (discards unsaved changes if the buffer is
   dirty, stated in the prompt) or "Keep Editing" (keep the buffer).
   Applies to editor tabs; preview tabs re-render from the source
@@ -407,7 +409,10 @@ advanced. `$1` expansion is our own code either way.
   (whole match), named groups `$name` / `${name}`, `$$` = literal
   `$`. Unknown group numbers expand to empty string (VS Code
   behavior).
-- Replace one replaces the current match and advances; Replace all
+- Find scans use document text, excluding an unaccepted ghost
+  suggestion; replace dismisses a visible ghost first. Replace one
+  replaces the current match and advances (on the refreshed match
+  list); Replace all
   replaces every match in one undo step. Replace all also rejects stale
   worker results if the document or replacement options change while
   the job is pending. Both work in regex and plain modes. Find/replace

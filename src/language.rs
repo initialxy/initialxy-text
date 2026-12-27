@@ -3,17 +3,13 @@ use std::path::Path;
 /// Comment marker used by the editor's line-toggle command.
 pub fn comment_prefix(language_id: &str) -> &'static str {
     match language_id {
-        "python3" | "sh" | "ruby" => "# ",
+        "python3" | "sh" | "ruby" | "yaml" | "toml" | "lua" => "# ",
         "sql" => "-- ",
         "html" | "xml" => "<!-- ",
         _ => "// ",
     }
 }
 
-/// One highlightable language: display name, GtkSourceView language
-/// id, and the file extensions that select it. This table is the
-/// single source of truth for both `language_for_path` and the
-/// set-language picker (`language_names`).
 /// One highlightable language: display name, GtkSourceView language
 /// id, and the file extensions that select it. This table is the
 /// single source of truth for both `language_for_path` and the

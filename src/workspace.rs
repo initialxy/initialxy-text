@@ -329,14 +329,17 @@ impl Workspace {
         })
     }
 
-    pub fn rects(&self) -> Vec<(LeafId, Rect)> {
+    /// 50/50 topology rects for adjacency reasoning only. These do
+    /// NOT reflect the actual (weighted) pane layout; `neighbor_leaf`
+    /// is correct on them because adjacency is weight-invariant.
+    pub fn topology_rects(&self) -> Vec<(LeafId, Rect)> {
         let mut rects = Vec::new();
         self.tree.rects(0.0, 0.0, 1.0, 1.0, &mut rects);
         rects
     }
 
     pub fn neighbor_leaf(&self, from: LeafId, dir: Dir) -> Option<LeafId> {
-        let rects = self.rects();
+        let rects = self.topology_rects();
         let (_, (x, y, w, h)) = rects.iter().find(|(id, _)| *id == from)?;
         let (x, y, w, h) = (*x, *y, *w, *h);
         let mut best: Option<(f64, LeafId)> = None;

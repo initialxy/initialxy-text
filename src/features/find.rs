@@ -55,7 +55,9 @@ impl FindDocument for EditorTab {
     }
 
     fn find_text(&self) -> String {
-        self.text()
+        // Ghost suffixes are suggestions, not document text: a find
+        // scan must not match text the preview does not show.
+        self.document_text()
     }
 }
 
@@ -113,6 +115,10 @@ pub struct FindController {
     pub word: bool,
     pub matches: Vec<(usize, usize)>,
     pub current: usize,
+    /// Set by `replace_one`: the next applied refresh result should
+    /// advance `current` within the *new* match list instead of
+    /// navigating against the pre-replacement offsets.
+    pending_advance: bool,
     pub generation: Arc<AtomicU64>,
     pub replace_generation: Arc<AtomicU64>,
 }
@@ -203,6 +209,7 @@ impl FindController {
             word: false,
             matches: Vec::new(),
             current: 0,
+            pending_advance: false,
             generation: Arc::new(AtomicU64::new(0)),
             replace_generation: Arc::new(AtomicU64::new(0)),
         }
@@ -335,6 +342,7 @@ impl FindController {
         self.replace_generation.fetch_add(1, Ordering::SeqCst);
         self.matches.clear();
         self.current = 0;
+        self.pending_advance = false;
         self.count_label.set_text("No results");
         self.error_label.set_visible(false);
     }
@@ -417,8 +425,13 @@ impl FindController {
         }
         match outcome {
             Ok(matches) => {
+                let advance = std::mem::take(&mut self.pending_advance);
                 self.matches = matches;
-                if self.current >= self.matches.len() {
+                if advance && !self.matches.is_empty() {
+                    // Replace-one: move to the next match in the new
+                    // (post-replacement) list, not the stale one.
+                    self.current = (self.current + 1) % self.matches.len();
+                } else if self.current >= self.matches.len() {
                     self.current = 0;
                 }
                 self.error_label.set_visible(false);
@@ -427,6 +440,7 @@ impl FindController {
                 self.scroll_to_current(document);
             }
             Err(error) => {
+                self.pending_advance = false;
                 self.error_label
                     .set_text(&format!("Invalid regex: {error}"));
                 self.error_label.set_visible(true);
@@ -469,7 +483,8 @@ impl FindController {
         };
         let surface = document.find_surface();
         let mut iter = surface.buffer.iter_at_offset(*start as i32);
-        surface.buffer.select_range(&iter, &iter);
+        // Scroll only: find navigation highlights via tags and must
+        // not steal the user's selection/caret.
         surface
             .view
             .scroll_to_iter(&mut iter, 0.25, false, 0.0, 0.0);
@@ -522,11 +537,15 @@ impl FindController {
     }
 
     pub fn replace_one(&mut self, editor: &mut EditorTab, tab_id: TabId, worker: &Worker) {
+        // A visible ghost would shift buffer offsets relative to the
+        // document offsets in `matches`; dismiss it first so the
+        // snapshot and the edit operate on the same text.
+        editor.dismiss_ghost();
         let Some((start_char, end_char)) = self.matches.get(self.current).copied() else {
             return;
         };
         let template = self.replace_entry.text().to_string();
-        let text = editor.text();
+        let text = editor.document_text();
         let (start_byte, end_byte) = editor::byte_range_from_chars(&text, start_char, end_char);
         let replacement = if self.use_regex {
             match find::build_regex(self.entry.text().as_ref(), true, self.case, self.word) {
@@ -549,11 +568,14 @@ impl FindController {
             editor.buffer.end_user_action();
             editor.mark_dirty(true);
         }
+        // Advance only when the refresh result lands: `matches` is
+        // still the pre-replacement list here.
         self.refresh(editor, tab_id, worker);
-        self.next(editor);
+        self.pending_advance = true;
     }
 
-    pub fn replace_all(&mut self, editor: &EditorTab, tab_id: TabId, worker: &Worker) {
+    pub fn replace_all(&mut self, editor: &mut EditorTab, tab_id: TabId, worker: &Worker) {
+        editor.dismiss_ghost();
         self.sync_options();
         let pattern = self.entry.text().to_string();
         if pattern.is_empty() {
@@ -569,7 +591,7 @@ impl FindController {
             document_generation,
             leaf_id: self.leaf_id,
             tab_uid: tab_id,
-            text: Arc::from(editor.text()),
+            text: Arc::from(editor.document_text()),
             search: Search {
                 pattern,
                 use_regex: self.use_regex,

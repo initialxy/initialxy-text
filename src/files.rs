@@ -6,9 +6,37 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+/// Refuse files larger than this: `Load` is a short, bounded job,
+/// and a multi-hundred-MB file would block find/preview behind it.
+pub const MAX_LOAD_BYTES: u64 = 32 * 1024 * 1024;
+
+fn check_load_size(path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOAD_BYTES) {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "file is larger than the {} MiB load limit",
+                MAX_LOAD_BYTES / (1024 * 1024)
+            ),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Load a text file without touching editor or GTK state.
 pub fn load(path: &Path) -> std::io::Result<String> {
+    check_load_size(path)?;
     std::fs::read_to_string(path)
+}
+
+/// Load a text file, replacing invalid UTF-8 bytes with U+FFFD.
+/// Only used as a fallback after `load` fails with `InvalidData`:
+/// the caller must tell the user the bytes were altered.
+pub fn load_lossy(path: &Path) -> std::io::Result<String> {
+    check_load_size(path)?;
+    let bytes = std::fs::read(path)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Read a file's modification time for external-change checks.
@@ -18,14 +46,31 @@ pub fn modified_time(path: &Path) -> std::io::Result<SystemTime> {
 
 /// Atomically replace a text file using a sibling temporary file.
 /// The caller remains responsible for editor dirty/mtime bookkeeping.
+/// The temp name is unique per call (pid + counter) so concurrent
+/// saves never clobber each other or a pre-existing `*.tmp` file;
+/// an existing destination's file mode is preserved across the
+/// rename (rename alone would reset it to the umask default).
 pub fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let stem = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "untitled".into());
     let tmp = path.with_file_name(format!(
-        "{}.tmp",
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "untitled".into())
+        "{stem}.tmp.{}.{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    let result = (|| {
+        std::fs::write(&tmp, text)?;
+        #[cfg(unix)]
+        if let Ok(metadata) = std::fs::metadata(path) {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(metadata.mode()))?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }

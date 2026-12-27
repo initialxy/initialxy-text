@@ -16,6 +16,7 @@ pub mod features;
 pub mod files;
 pub mod find;
 pub mod find_tags;
+pub mod keys;
 pub mod lang_keywords;
 pub mod lang_specs;
 pub mod language;
@@ -41,10 +42,12 @@ pub fn install_language_specs() {
 
 fn install_language_specs_once() {
     let Some(cache) = dirs::cache_dir() else {
+        eprintln!("initialxy-text: no cache dir; syntax highlighting unavailable");
         return;
     };
     let dir = cache.join("initialxy-text").join("language-specs");
-    if std::fs::create_dir_all(&dir).is_err() {
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("initialxy-text: cannot create language-spec cache: {e}");
         return;
     }
     for (name, contents) in lang_specs::SPECS {
@@ -53,7 +56,9 @@ fn install_language_specs_once() {
             .map(|c| c != *contents)
             .unwrap_or(true);
         if needs_write {
-            let _ = std::fs::write(&path, contents);
+            if let Err(e) = std::fs::write(&path, contents) {
+                eprintln!("initialxy-text: cannot write language spec {name}: {e}");
+            }
         }
     }
     // Upgrades may have extracted specs from an older, larger bundle.
@@ -71,6 +76,8 @@ fn install_language_specs_once() {
     }
     let dir_str = dir.to_string_lossy().into_owned();
     let mgr = sourceview5::LanguageManager::default();
+    // set_search_path replaces the whole search path: the bundled
+    // specs are the only source (Arch ships none of its own).
     mgr.set_search_path(&[&dir_str]);
     // No eager load: LanguageManager loads a spec on first lookup,
     // so startup parses only the languages actually used.

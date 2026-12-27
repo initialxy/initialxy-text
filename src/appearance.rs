@@ -7,7 +7,9 @@
 use glib::prelude::*;
 use gtk4 as gtk;
 
-/// Return `Adwaita-dark` for the system dark preference and `Adwaita`
+/// Requires GTK >= 4.20 for the `gtk-interface-color-scheme` setting
+/// (the `v4_20` feature is enabled in Cargo.toml; the target Arch
+/// ships GTK 4.24). Return `Adwaita-dark` for the system dark preference and `Adwaita`
 /// otherwise. Both editor and preview rendering use this same owner.
 pub(crate) fn system_scheme() -> Option<sourceview5::StyleScheme> {
     let dark = gtk::Settings::default().is_some_and(|settings| {

@@ -91,6 +91,7 @@ testable without making `App` the owner of every widget operation.
 | --- | --- |
 | `src/appearance.rs` | Single owner for system dark-preference selection of the built-in Adwaita/Adwaita-dark GtkSourceView scheme. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
+| `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
 | `src/tab.rs` | `TabId`, `TabEntry`, and editor/preview payload variants. |
 | `src/pane_view.rs` | GTK pane/stack/tab-bar view and structural reparenting safeguards. |
@@ -98,7 +99,7 @@ testable without making `App` the owner of every widget operation.
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
 | `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
-| `src/features/mod.rs` | Concrete feature module exports; no plug-in abstraction or registry. |
+| `src/features/mod.rs` | Concrete feature module exports and the shared `DEBOUNCE` constant; no plug-in abstraction or registry. |
 | `src/editor.rs` | Editor buffer/view, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options, regex construction, and `$n`/named-group replacement expansion. |
@@ -107,7 +108,7 @@ testable without making `App` the owner of every widget operation.
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
 | `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the built-in scheme without defining an app theme. |
-| `src/files.rs` | Text loading, modification-time checks, one-level directory listing, and atomic saves. |
+| `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings only, including the optional base `font_size`; no theme state. |
@@ -135,9 +136,11 @@ No browser engine or second parser is involved.
 ## Input and command flow
 
 The window installs a capture-phase `EventControllerKey`; unhandled keys
-continue to GTK widgets. High-level commands go through `App::handle_key`
-and the typed `Action`/`COMMANDS` definitions rather than parallel string
-command languages.
+continue to GTK widgets. Dispatch lives in `keys.rs` (`App::handle_key`
+delegates), matching letters/digits on the raw keyval so hotkeys are
+layout-independent; high-level commands go through the typed
+`Action`/`COMMANDS` definitions rather than parallel string command
+languages.
 
 The palette owns rows, filtering, selection, and Quick Open's current
 one-directory location. It emits a `PaletteTarget`:
@@ -154,8 +157,8 @@ the whole application.
 Find/replace callbacks use `FindCallbacks` and carry their originating
 `LeafId`; preview/autofill controllers expose narrow operations to the host.
 When a callback cannot borrow `App` because a GTK signal is already
-re-entering, `deliver_find_refresh` and `deliver_worker_result` defer delivery
-with `glib::idle_add_local_once`.
+re-entering, `defer_if_borrowed` retries delivery on the next GLib
+idle turn instead of dropping the work.
 
 ## Workspace and view flow
 
@@ -195,7 +198,8 @@ the worker.
 | `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
 | `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview for the same source; result is applied only to matching source previews with the current generation. |
-| `Load` | Path and `TabId` | `files::load` returns text or an I/O error | Discrete job with no generation; result is routed to the requested tab. |
+| `Load` | Path and `TabId` | `files::load` returns text or an I/O error, falling back to lossy decoding for non-UTF-8 files | Discrete job with no generation; result is routed to the requested tab. |
+| `ExternalCheck` | Snapshot of `(path, last mtime)` pairs, generation | Stats each path; returns only paths whose mtime changed | Latest-wins by kind; result prompts Reload/Keep Editing for changed paths. |
 
 `WorkerTarget` makes the destination explicit for every result: leaf and tab
 IDs for Find and ReplaceAll, tab ID for Autofill and Load, and source path for
@@ -207,7 +211,8 @@ Find replaces only a pending Find for the same leaf; Finds in adjacent panes
 survive together. Autofill is scoped by tab, while Preview coalesces only
 with another Preview for the same source path; previews for different
 sources survive together. A running job cannot be cancelled. ReplaceAll and
-Load are never coalesced. Staleness is therefore enforced with generations and
+Load are never coalesced; ExternalCheck coalesces only with another
+ExternalCheck (the latest snapshot wins). Staleness is therefore enforced with generations and
 revisions in addition to queue bookkeeping.
 
 ### Generations and revisions
@@ -235,17 +240,18 @@ The worker sends `WorkerResult` values through the application-owned channel.
 The main-context receiver calls `deliver_worker_result`, which routes by
 `WorkerTarget` and applies the result through the relevant controller. The
 host uses `Weak<RefCell<App>>` and `try_borrow_mut` where re-entry is
-possible; a busy borrow is retried on the next GLib idle turn instead of
-panicking or dropping the result silently.
+possible; a busy borrow is retried via `defer_if_borrowed` on the next
+GLib idle turn instead of panicking or dropping the result silently.
 
 ## Feature lifecycles
 
 ### Find and replace
 
 Each leaf's find entry/option changes refresh that leaf's active editor or
-preview through the worker. Matches are stored as character offsets, and
-next/previous navigation uses the document's tags and cursor rather than byte
-offsets. Preview searches are read-only. Replace one operates on the current
+preview through the worker, scanning document text (an unaccepted ghost
+suggestion is excluded). Matches are stored as character offsets, and
+next/previous navigation highlights via tags and scrolls without moving the
+caret. Preview searches are read-only. Replace one operates on the current
 match in an editor; Replace All submits a bounded whole-document job and
 applies a current result as one replacement/undo operation in the originating
 leaf.
@@ -308,8 +314,9 @@ pending queues.
 Quick Open lists exactly one directory with `files::list_dir_entries`;
 directories are shown first, hidden entries are skipped, and directory
 navigation stays inside the palette. It does not recursively scan a
-workspace. External-change checks use modification metadata on the main
-thread and present native Reload/Keep Editing dialogs where required.
+workspace. External-change checks stat mtimes on the worker via
+`Job::ExternalCheck` and present native Reload/Keep Editing dialogs
+where required.
 
 ## Main-thread invariants
 
@@ -355,7 +362,7 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **165 tests**, including narrow/wide
+coverage. The current release suite has **175 tests**, including narrow/wide
 preview allocation, reparented link/table/selection integration, typography
 registry and multi-tab table zoom coverage, strict JSON, case-sensitive Ruby,
 C# verbatim strings, light/dark rendering, shared preview color resolution,

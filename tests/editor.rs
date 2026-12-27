@@ -122,10 +122,10 @@ fn sort_lines_ascending_and_descending() {
 fn format_json_pretty_prints() {
     let mut tab = tab_with("{\"b\":1,\"a\":[1,2]}");
     assert!(tab.format_json());
-    // Keys are sorted (serde_json::Value uses a BTreeMap).
+    // Key order is preserved (serde_json preserve_order feature).
     assert_eq!(
         tab.text(),
-        "{\n  \"a\": [\n    1,\n    2\n  ],\n  \"b\": 1\n}"
+        "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ]\n}"
     );
     assert!(tab.dirty);
 }

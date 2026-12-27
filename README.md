@@ -24,7 +24,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 165):
+Tests (headless, 175):
 
 ```sh
 xvfb-run -a cargo test --release

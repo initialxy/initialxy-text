@@ -22,6 +22,9 @@ pub enum PaletteMode {
 
 pub type ActivationCallback = Rc<dyn Fn(PaletteTarget)>;
 
+/// Maximum Quick Open results kept in the palette.
+pub const QUICK_OPEN_CAP: usize = 100;
+
 pub struct Palette {
     blocker: gtk::Box,
     container: gtk::Box,
@@ -197,7 +200,7 @@ impl Palette {
                         target,
                     });
                 }
-                self.items.truncate(100);
+                self.items.truncate(QUICK_OPEN_CAP);
             }
             PaletteMode::GoToLine => {
                 self.items.push(PaletteItem {

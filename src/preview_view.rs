@@ -14,6 +14,32 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
 pub type ImageCache = HashMap<PathBuf, (Option<SystemTime>, Option<gtk::gdk::Texture>)>;
+
+/// Bound on decoded images kept per preview tab; beyond this the
+/// cache evicts an arbitrary entry instead of growing forever.
+pub const IMAGE_CACHE_CAP: usize = 32;
+
+/// Maximum prose content width in the preview.
+pub const PREVIEW_MAX_WIDTH_PX: i32 = 640;
+
+/// Cap on decoded image display width.
+pub const IMAGE_MAX_WIDTH_PX: i32 = 560;
+
+/// Insert one decoded image into the cache, evicting an arbitrary
+/// entry first when the cache is at capacity.
+pub fn insert_image_cache(
+    cache: &mut ImageCache,
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    texture: Option<gtk::gdk::Texture>,
+) {
+    if !cache.contains_key(&path) && cache.len() >= IMAGE_CACHE_CAP {
+        if let Some(evict) = cache.keys().next().cloned() {
+            cache.remove(&evict);
+        }
+    }
+    cache.insert(path, (mtime, texture));
+}
 pub type LinkRange = (i32, i32, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +192,7 @@ impl PreviewTab {
             .hexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .max_content_width(640)
+            .max_content_width(PREVIEW_MAX_WIDTH_PX)
             .build();
         // Let the viewport shrink to its outer allocation even when an
         // anchored table or a long child requests a wider minimum. The
@@ -1312,9 +1338,12 @@ fn insert_image_or_placeholder(
         Some(texture) => Some(texture),
         None => {
             let decoded = gtk::gdk::Texture::from_filename(&path).ok();
-            tab.image_cache
-                .borrow_mut()
-                .insert(path.clone(), (mtime, decoded.clone()));
+            insert_image_cache(
+                &mut tab.image_cache.borrow_mut(),
+                path.clone(),
+                mtime,
+                decoded.clone(),
+            );
             decoded
         }
     };
@@ -1324,7 +1353,7 @@ fn insert_image_or_placeholder(
             let anchor = buf.create_child_anchor(&mut iter);
             let image = gtk::Image::from_paintable(Some(&texture));
             // Size to the texture's natural width, capped at 560 px.
-            image.set_pixel_size(texture.width().min(560));
+            image.set_pixel_size(texture.width().min(IMAGE_MAX_WIDTH_PX));
             tab.view.add_child_at_anchor(&image, &anchor);
             buf.insert(&mut buf.end_iter(), "\n");
         }

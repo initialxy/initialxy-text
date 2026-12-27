@@ -16,6 +16,9 @@ pub struct Ghost {
     pub end: usize,
 }
 
+/// Line-spacing padding as a fraction of the font size.
+pub const LINE_PADDING_FACTOR: f64 = 0.275;
+
 pub struct EditorTab {
     pub buffer: sourceview5::Buffer,
     pub view: sourceview5::View,
@@ -208,7 +211,7 @@ impl EditorTab {
     pub fn apply_font(&self, size: f64) {
         // Font size comes from the app-wide CSS provider (.editor-view);
         // line height 1.55 is split evenly above/below each line.
-        let pad = (size * 0.275).round() as i32;
+        let pad = (size * LINE_PADDING_FACTOR).round() as i32;
         self.view.set_pixels_above_lines(pad);
         self.view.set_pixels_below_lines(pad);
     }

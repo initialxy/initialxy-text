@@ -18,8 +18,9 @@ The editor and internal modularization are implemented: tabs/splits,
 find & replace, auto-fill, Markdown preview, palette, JSON formatting,
 join/sort lines, set-language, line wrap, system GTK theme, pre-commit
 hook, GitHub Actions CI, and worker-thread offloading. Find, replace-all,
-auto-fill, initial/live preview parsing, and file open use the single
-worker thread; saves remain atomic temp-file + rename and synchronous.
+auto-fill, initial/live preview parsing, file open, and external-change
+stats use the single worker thread; saves remain atomic temp-file +
+rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
@@ -29,14 +30,14 @@ PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
 preview color resolution, and language-registry metadata. Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 165 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 175 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 165 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 175 tests; GTK tests use #[gtk::test]
 ```
 
 Interactive verification on the Wayland/Sway session (no `xdotool` —
@@ -73,7 +74,9 @@ files, quit, and high-level actions through `App` behind
   Adwaita/Adwaita-dark GtkSourceView scheme.
 - `preview_style.rs`: shared preview surface/syntax color and semantic-style
   resolver for CSS, text tags, and backing painting; it is not an app theme.
-- `commands.rs`: typed actions, metadata, hotkey/palette dispatch.
+- `commands.rs`: typed actions and metadata.
+- `keys.rs`: keyval-based hotkey/chord dispatch (layout-independent; matches
+  the raw keyval, not the produced character).
 - `workspace.rs`: pure pane/tree/tab identity; `tab.rs`: GTK-backed entries.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
 - `palette.rs`: reusable list-palette component and item providers.
@@ -107,7 +110,8 @@ files, quit, and high-level actions through `App` behind
 One worker thread fed by a `Mutex<VecDeque<Job>>` + `Condvar`
 queue (not `mpsc`): Find and Autofill are latest-wins within their
 destination; Preview jobs coalesce only for the same source path, so
-independent Markdown sources retain pending work. Discrete actions
+independent Markdown sources retain pending work; ExternalCheck is
+latest-wins by kind (one global poll snapshot). Discrete actions
 (ReplaceAll, Load) are never coalesced. ReplaceAll jobs also carry a
 document-revision generation: buffer edits invalidate pending work, and stale
 results are rejected on apply. Jobs take immutable `Arc<str>` snapshots plus
@@ -167,7 +171,8 @@ cached by path + mtime.
   `Adwaita-dark` scheme by dark preference (`appearance::system_scheme`).
   App chrome CSS is layout/typography only (GTK theme variables if a color
   is unavoidable); no generated schemes, no TOML themes.
-- **Dialogs are native** (`gtk::AlertDialog` via `show_choice`).
+- **Dialogs are native** (`gtk::AlertDialog` via `show_choice` /
+  `show_error`).
   Do not hand-roll dialog windows. Button labels carry Alt
   mnemonics (`_Cancel`, `Do_n't Save`, `_Save`).
 - **Short jobs only.** No recursive directory walks, no indexing,

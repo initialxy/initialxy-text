@@ -35,6 +35,7 @@ pub enum JobKind {
     Autofill,
     Preview,
     Load,
+    ExternalCheck,
 }
 
 /// A job's generation stamp: the value submitted plus the shared
@@ -86,6 +87,12 @@ pub enum Job {
         uid: TabId,
         path: std::path::PathBuf,
     },
+    /// Stat a snapshot of `(path, last known mtime)` pairs; the
+    /// result reports only paths whose mtime changed.
+    ExternalCheck {
+        gen: Generation,
+        entries: Vec<(std::path::PathBuf, std::time::SystemTime)>,
+    },
 }
 
 impl Job {
@@ -96,6 +103,7 @@ impl Job {
             Job::Autofill { .. } => JobKind::Autofill,
             Job::Preview { .. } => JobKind::Preview,
             Job::Load { .. } => JobKind::Load,
+            Job::ExternalCheck { .. } => JobKind::ExternalCheck,
         }
     }
 
@@ -107,6 +115,8 @@ impl Job {
             (Job::Find { leaf_id: a, .. }, Job::Find { leaf_id: b, .. }) => a == b,
             (Job::Autofill { tab_uid: a, .. }, Job::Autofill { tab_uid: b, .. }) => a == b,
             (Job::Preview { source_path: a, .. }, Job::Preview { source_path: b, .. }) => a == b,
+            // One global poll: only the latest snapshot matters.
+            (Job::ExternalCheck { .. }, Job::ExternalCheck { .. }) => true,
             _ => false,
         }
     }
@@ -115,9 +125,10 @@ impl Job {
     /// Discrete jobs (Load) have no generation and are always current.
     pub fn is_current(&self) -> bool {
         match self {
-            Job::Find { gen, .. } | Job::Autofill { gen, .. } | Job::Preview { gen, .. } => {
-                gen.is_current()
-            }
+            Job::Find { gen, .. }
+            | Job::Autofill { gen, .. }
+            | Job::Preview { gen, .. }
+            | Job::ExternalCheck { gen, .. } => gen.is_current(),
             Job::ReplaceAll {
                 gen,
                 document_generation,
@@ -128,6 +139,14 @@ impl Job {
     }
 }
 
+/// A loaded file. `lossy` is true when invalid UTF-8 bytes were
+/// replaced with U+FFFD instead of failing the load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadOutcome {
+    pub text: String,
+    pub lossy: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerTarget {
     Find(LeafId, TabId),
@@ -135,6 +154,7 @@ pub enum WorkerTarget {
     Autofill(TabId),
     Preview(std::path::PathBuf),
     Load(TabId),
+    ExternalCheck,
 }
 
 pub enum WorkerResult {
@@ -167,7 +187,12 @@ pub enum WorkerResult {
     },
     Load {
         uid: TabId,
-        outcome: Result<String, String>,
+        outcome: Result<LoadOutcome, String>,
+    },
+    ExternalCheck {
+        /// Paths whose mtime differs from the submitted snapshot,
+        /// paired with the newly observed mtime.
+        entries: Vec<(std::path::PathBuf, std::time::SystemTime)>,
     },
 }
 
@@ -185,6 +210,7 @@ impl WorkerResult {
             WorkerResult::Autofill { tab_uid, .. } => WorkerTarget::Autofill(*tab_uid),
             WorkerResult::Preview { source_path, .. } => WorkerTarget::Preview(source_path.clone()),
             WorkerResult::Load { uid, .. } => WorkerTarget::Load(*uid),
+            WorkerResult::ExternalCheck { .. } => WorkerTarget::ExternalCheck,
         }
     }
 }
@@ -347,9 +373,30 @@ pub fn run_job(job: Job) -> WorkerResult {
                 batch,
             }
         }
+        Job::ExternalCheck { entries, .. } => {
+            let changed = entries
+                .into_iter()
+                .filter_map(|(path, last)| {
+                    let current = crate::files::modified_time(&path).ok()?;
+                    (current != last).then_some((path, current))
+                })
+                .collect();
+            WorkerResult::ExternalCheck { entries: changed }
+        }
         Job::Load { uid, path } => WorkerResult::Load {
             uid,
-            outcome: crate::files::load(&path).map_err(|e| e.to_string()),
+            outcome: match crate::files::load(&path) {
+                Ok(text) => Ok(LoadOutcome { text, lossy: false }),
+                // Non-UTF-8 files still open (lossily); the app warns
+                // the user and leaves the tab dirty so a save cannot
+                // silently destroy the original bytes.
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    crate::files::load_lossy(&path)
+                        .map(|text| LoadOutcome { text, lossy: true })
+                        .map_err(|e| e.to_string())
+                }
+                Err(e) => Err(e.to_string()),
+            },
         },
     }
 }

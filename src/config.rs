@@ -27,8 +27,11 @@ pub struct Config {
 }
 
 pub fn config_path() -> PathBuf {
+    // A literal "~" would never be expanded; fall back to the home
+    // directory explicitly, then to a relative .config.
     dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("~/.config"))
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"))
         .join("initialxy-text")
         .join("initialxy-text.toml")
 }

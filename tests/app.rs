@@ -393,6 +393,44 @@ fn find_controllers_are_independent_per_pane() {
 }
 
 #[gtk::test]
+fn replace_one_advances_on_the_refresh_result_not_the_stale_list() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo bar foo foo");
+    let (leaf, tab_uid) = {
+        let app = app.borrow();
+        (focused_leaf(&app), app.focused_tab().unwrap().uid)
+    };
+    {
+        let mut app = app.borrow_mut();
+        let controller = app.find.get_mut(&leaf).unwrap();
+        controller.entry.set_text("foo");
+        controller.replace_entry.set_text("baz");
+        controller.matches = vec![(0, 3), (8, 11), (12, 15)];
+        controller.current = 0;
+    }
+    app.borrow_mut().replace_one_for_leaf(leaf);
+    assert_eq!(editor.borrow().text(), "baz bar foo foo");
+    // No stale `next()` against the pre-replacement list.
+    assert_eq!(app.borrow().find[&leaf].current, 0);
+    let generation = app.borrow().find[&leaf].generation.load(Ordering::SeqCst);
+    let cursor_before = editor.borrow().cursor_offset();
+    app.borrow_mut()
+        .apply_worker_result(initialxy_text::worker::WorkerResult::Find {
+            generation,
+            leaf_id: leaf,
+            tab_uid,
+            outcome: Ok(vec![(8, 11), (12, 15)]),
+        });
+    // Advance consumed within the new list: second remaining match.
+    assert_eq!(app.borrow().find[&leaf].current, 1);
+    assert!(tag_names_at(&editor.borrow(), 13).contains(&"find-current".to_string()));
+    // Scrolling to the current match must not steal the caret.
+    assert_eq!(editor.borrow().cursor_offset(), cursor_before);
+}
+
+#[gtk::test]
 fn replace_all_result_is_routed_to_its_originating_pane() {
     let app = test_app();
     app.borrow_mut().new_tab();
