@@ -1712,7 +1712,7 @@ paned:hover {{ background: @accent_color; }}
         let app = self.self_rc();
         let ctrl = gtk::EventControllerKey::new();
         ctrl.set_propagation_phase(gtk::PropagationPhase::Capture);
-        ctrl.connect_key_pressed(move |_, keyval, _c, _s| {
+        ctrl.connect_key_pressed(move |_, keyval, _c, state| {
             let Some(app) = app.upgrade() else {
                 return glib::Propagation::Stop;
             };
@@ -1733,6 +1733,17 @@ paned:hover {{ background: @accent_color; }}
                 gtk::gdk::Key::Tab => {
                     if app.palette.is_quick_open() {
                         app.palette.complete_tab();
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                }
+                gtk::gdk::Key::BackSpace => {
+                    // Bash-style word rubout, Quick Open only; other
+                    // modes keep the entry's single-character delete.
+                    let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
+                    let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                    if alt && !ctrl && app.palette.delete_word_backward() {
                         glib::Propagation::Stop
                     } else {
                         glib::Propagation::Proceed

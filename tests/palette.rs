@@ -1,7 +1,9 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
 use initialxy_text::commands::{PaletteItem, PaletteTarget};
-use initialxy_text::palette::{quick_open_listing, split_cd, Palette, PaletteMode};
+use initialxy_text::palette::{
+    quick_open_listing, split_cd, word_backward_range, Palette, PaletteMode,
+};
 use std::path::PathBuf;
 
 fn quick_open_fixture() -> (Palette, PathBuf) {
@@ -247,6 +249,100 @@ fn quick_open_lists_and_navigates_dotfiles() {
     assert_eq!(palette.entry.text().as_str(), ".config/");
     let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"initialxy-text.toml"), "items: {labels:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn apply_word_backward(text: &str, cursor: usize) -> Option<String> {
+    let (start, end) = word_backward_range(text, cursor)?;
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<char> = chars[..start].to_vec();
+    out.extend_from_slice(&chars[end..]);
+    Some(out.into_iter().collect())
+}
+
+#[test]
+fn word_backward_range_deletes_one_path_segment() {
+    assert_eq!(apply_word_backward("src/main.rs", 11), Some("src/".into()));
+    assert_eq!(apply_word_backward("src/sub/", 8), Some("src/".into()));
+    assert_eq!(apply_word_backward("src/", 4), Some(String::new()));
+    assert_eq!(apply_word_backward("/usr/local/", 11), Some("/usr/".into()));
+    assert_eq!(apply_word_backward("../README.md", 12), Some("../".into()));
+    // Mid-word cursor: only the run behind the cursor is removed.
+    assert_eq!(
+        apply_word_backward("src/main.rs", 7),
+        Some("src/n.rs".into())
+    );
+    // Cursor at a segment boundary deletes the preceding segment.
+    assert_eq!(
+        apply_word_backward("src/main.rs", 4),
+        Some("main.rs".into())
+    );
+    assert_eq!(apply_word_backward("", 0), None);
+    assert_eq!(apply_word_backward("src", 0), None);
+}
+
+#[test]
+fn word_backward_range_discards_whitespace_with_the_word() {
+    assert_eq!(apply_word_backward("cd src", 6), Some("cd ".into()));
+    assert_eq!(apply_word_backward("cd ", 3), Some(String::new()));
+    assert_eq!(apply_word_backward("foo bar   ", 10), Some("foo ".into()));
+    // Non-ASCII segments are counted in characters, not bytes.
+    assert_eq!(
+        apply_word_backward("src/ma\u{00f1}ana.rs", 13),
+        Some("src/".into())
+    );
+}
+
+#[gtk::test]
+fn quick_open_alt_backspace_deletes_word_backward_and_refreshes() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/main.rs");
+    gtk::prelude::EditableExt::set_position(&palette.entry, 11);
+    palette.refresh();
+    assert!(palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "src/");
+    assert_eq!(gtk::prelude::EditableExt::position(&palette.entry), 4);
+    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
+    assert!(labels.contains(&"main.rs"), "items: {labels:?}");
+
+    // Repeated presses walk up one directory at a time.
+    palette.entry.set_text("src/sub/");
+    gtk::prelude::EditableExt::set_position(&palette.entry, 8);
+    palette.refresh();
+    assert!(palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "src/");
+    assert!(palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "");
+    assert!(!palette.delete_word_backward(), "empty entry is a no-op");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_alt_backspace_uses_cursor_and_selection() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.entry.set_text("src/main.rs");
+    palette.refresh();
+    gtk::prelude::EditableExt::set_position(&palette.entry, 7);
+    assert!(palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "src/n.rs");
+    assert_eq!(gtk::prelude::EditableExt::position(&palette.entry), 4);
+
+    palette.entry.set_text("src/main.rs");
+    palette.refresh();
+    gtk::prelude::EditableExt::select_region(&palette.entry, 4, 8);
+    assert!(palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "src/.rs");
+    assert_eq!(gtk::prelude::EditableExt::position(&palette.entry), 4);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn alt_backspace_is_quick_open_only() {
+    let (mut palette, root) = quick_open_fixture();
+    palette.open(PaletteMode::Commands);
+    palette.entry.set_text("file");
+    assert!(!palette.delete_word_backward());
+    assert_eq!(palette.entry.text().as_str(), "file");
     let _ = std::fs::remove_dir_all(&root);
 }
 

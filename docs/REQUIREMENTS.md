@@ -383,6 +383,7 @@ palette (opens, or closes if already open).
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | palette → "Preferences: Open Config File" (no hotkey) |
 | Quick open file | `Ctrl+P` |
+| Delete word backward (Quick Open) | `Alt+BackSpace` (bash-style `unix-word-rubout`: one path segment, `/` as word boundary) |
 | Fullscreen | `F11` |
 
 Quick open (`Ctrl+P`) lists **one directory only** — like `ls -a`, never a
@@ -399,6 +400,11 @@ nonempty prefix and no explicit selection, Tab retains bash-like prefix
 completion. Directory rows never implicitly `cd` —
 only an explicit `cd <dir>` command changes the base directory, and `..` is
 inserted as a path expression rather than navigating implicitly.
+`Alt+BackSpace` deletes the word behind the cursor bash-style
+(`unix-word-rubout`): one path segment, with `/` as a word boundary
+and trailing whitespace discarded with the word, so repeated presses
+walk up directories (`src/sub/` -> `src/` -> empty); a non-empty
+selection is deleted as a whole instead.
 
 Find bar toggles (also clickable small switches, keyboard-first):
 regex `Alt+R` (default **on**), case-sensitive `Alt+C`, whole word `Alt+W`.

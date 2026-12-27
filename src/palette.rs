@@ -415,6 +415,38 @@ impl Palette {
         }
     }
 
+    /// Delete the word behind the cursor in Quick Open, bash
+    /// `unix-word-rubout`-style (bound to Alt+BackSpace): one path
+    /// segment, with `/` as a word boundary, so repeated presses walk
+    /// up directories (`src/sub/` -> `src/` -> ``). A non-empty
+    /// selection is deleted as a whole instead. Refreshes the listing
+    /// and parks the cursor at the deletion point. Returns whether
+    /// anything was deleted; a no-op outside Quick Open.
+    pub fn delete_word_backward(&mut self) -> bool {
+        if !self.is_quick_open() {
+            return false;
+        }
+        if let Some((start, end)) = self.entry.selection_bounds() {
+            if start != end {
+                self.entry.delete_text(start, end);
+                self.entry.set_position(start);
+                self.entry.select_region(start, start);
+                self.refresh();
+                return true;
+            }
+        }
+        let text = self.query();
+        let cursor = self.entry.position().max(0) as usize;
+        let Some((start, end)) = word_backward_range(&text, cursor) else {
+            return false;
+        };
+        self.entry.delete_text(start as i32, end as i32);
+        self.entry.set_position(start as i32);
+        self.entry.select_region(start as i32, start as i32);
+        self.refresh();
+        true
+    }
+
     /// Tab completion for Quick Open. An explicitly arrow-selected row,
     /// or the implicit row when the final path segment has no prefix,
     /// is inserted into the path. Otherwise retain bash-like prefix
@@ -590,6 +622,31 @@ pub fn split_cd(query: &str) -> (bool, &str) {
     } else {
         (false, query)
     }
+}
+
+/// Char-index range `(start, cursor)` to delete for a bash-style
+/// word rubout behind `cursor` (a character index, as `GtkEntry`
+/// reports it), or `None` when the cursor is at the start. Whitespace
+/// immediately behind the cursor is deleted together with the word,
+/// and a trailing `/` belongs to the segment it terminates, so one
+/// press removes a whole path segment and repeated presses walk up
+/// directories. The text before `start` is never touched.
+pub fn word_backward_range(text: &str, cursor: usize) -> Option<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = cursor.min(chars.len());
+    if start == 0 {
+        return None;
+    }
+    while start > 0 && chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    while start > 0 && chars[start - 1] == '/' {
+        start -= 1;
+    }
+    while start > 0 && !chars[start - 1].is_whitespace() && chars[start - 1] != '/' {
+        start -= 1;
+    }
+    Some((start, cursor))
 }
 
 /// Split a path expression into the directory to list and the filter
