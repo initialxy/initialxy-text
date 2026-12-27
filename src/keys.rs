@@ -300,8 +300,11 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             }
             return true;
         }
-        if keyval == gtk::gdk::Key::Tab {
-            app.next_tab(if shift { -1 } else { 1 });
+        // Shift+Tab arrives as ISO_Left_Tab, not Tab, so the keyval
+        // alone must also select the previous direction.
+        if matches!(keyval, gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab) {
+            let previous = shift || keyval == gtk::gdk::Key::ISO_Left_Tab;
+            app.next_tab(if previous { -1 } else { 1 });
             return true;
         }
         if keyval == gtk::gdk::Key::Page_Down {

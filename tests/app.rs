@@ -880,6 +880,39 @@ fn handle_key_ctrl_n_and_tab_cycle() {
 }
 
 #[gtk::test]
+fn handle_key_ctrl_shift_tab_goes_to_previous_tab() {
+    let app = test_app();
+    let control = gtk::gdk::ModifierType::CONTROL_MASK;
+    let control_shift = control | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, control));
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, control));
+    // Two tabs, second active. Real Shift+Tab reports ISO_Left_Tab
+    // (with or without the shift modifier in the state).
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::ISO_Left_Tab, control));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        0
+    );
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::ISO_Left_Tab, control_shift));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        1
+    );
+    // Synthetic Tab with Shift also goes backwards.
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Tab, control_shift));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        0
+    );
+}
+
+#[gtk::test]
 fn palette_return_is_consumed_by_dispatcher() {
     let app = test_app();
     app.borrow_mut().new_tab();
