@@ -717,6 +717,26 @@ fn zoom_reset_uses_the_configured_default() {
 }
 
 #[gtk::test]
+fn ctrl_kp_0_resets_zoom_like_ctrl_0() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    {
+        let mut app = app.borrow_mut();
+        app.config.editor.font_size = Some(18.0);
+        app.set_zoom(18.0);
+        app.set_zoom(23.0);
+    }
+    let control = gtk::gdk::ModifierType::CONTROL_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::KP_0, control));
+    assert_eq!(app.borrow().zoom, 18.0);
+    // Top-row 0 still resets, and KP_1..KP_9 stay unbound.
+    app.borrow_mut().set_zoom(23.0);
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::_0, control));
+    assert_eq!(app.borrow().zoom, 18.0);
+    assert!(!app.borrow_mut().handle_key(gtk::gdk::Key::KP_1, control));
+}
+
+#[gtk::test]
 fn ruler_tracks_zoom_and_configured_font_size() {
     let app = test_app();
     app.borrow().window.set_default_size(1800, 640);

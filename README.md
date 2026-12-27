@@ -71,7 +71,7 @@ immediately.
 - `Ctrl+Alt+←/→/↑/↓` move the current tab into a split pane
 - `Ctrl+←/→` move by word · `Ctrl+Shift+←/→` select by word
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes
-- `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` zoom (editor and preview)
+- `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` (also `Ctrl+Num0`) zoom (editor and preview)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
 
 Markdown preview parsing, including the initial render, runs on the worker.

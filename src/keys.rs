@@ -288,7 +288,9 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             app.set_zoom(app.zoom - 1.0);
             return true;
         }
-        if digit(keyval) == Some(0) {
+        // Numpad 0 is an alias for top-row 0; KP_1..KP_9 keep their
+        // current (unbound) behavior instead of switching tabs.
+        if digit(keyval) == Some(0) || keyval == gtk::gdk::Key::KP_0 {
             app.reset_zoom();
             return true;
         }

@@ -398,7 +398,7 @@ palette (opens, or closes if already open).
 | Format JSON document | `Shift+Alt+F` |
 | Join lines | `Ctrl+J` |
 | Sort lines ascending / descending | palette only |
-| Zoom font in / out / reset | `Ctrl+=` (also `Ctrl++`) / `Ctrl+-` / `Ctrl+0` |
+| Zoom font in / out / reset | `Ctrl+=` (also `Ctrl++`) / `Ctrl+-` / `Ctrl+0` (also `Ctrl+Num0`) |
 | Command palette | `Ctrl+Shift+P` |
 | Open config file | palette → "Preferences: Open Config File" (no hotkey) |
 | Quick open file | `Ctrl+P` |
