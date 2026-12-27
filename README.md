@@ -53,7 +53,7 @@ result with `./dist/initialxy-text-*.AppImage`.
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
 settings — optional base `font_size` in pixels, ruler, auto-fill
-threshold, line wrap — plus an optional `theme` name selecting
+threshold, line wrap, and an optional `theme` name selecting
 drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). Omit `font_size` to follow the

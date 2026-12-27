@@ -5,7 +5,7 @@
   To use it:
     1. Copy this file to ~/.config/initialxy-text/themes/sample_theme-light.xml
        (and sample_theme-dark.xml for the dark variant).
-    2. Add `theme = "sample_theme"` to ~/.config/initialxy-text/initialxy-text.toml.
+    2. Add `theme = "sample_theme"` under `[editor]` in ~/.config/initialxy-text/initialxy-text.toml.
     3. Save the config file (or restart) to apply it.
 
   This is a partial override: parent-scheme="Adwaita" means every
@@ -14,7 +14,7 @@
   define every style you want (all other styles fall back to defaults).
 
   Rename the file and the id attribute together (e.g. my_theme-light.xml
-  with id="my_theme-light") and set `theme = "my_theme"`.
+  with id="my_theme-light") and set `theme = "my_theme"` under `[editor]`.
 -->
 <style-scheme id="sample_theme-light" _name="Sample Theme Light" parent-scheme="Adwaita" version="1.0">
   <author>initialxy-text</author>

@@ -1,0 +1,85 @@
+# initialxy-text sample configuration.
+#
+# Copy this file to:
+#
+#   ~/.config/initialxy-text/initialxy-text.toml
+#
+# and edit it. There is no settings UI: the file is hand-edited,
+# reloaded on startup, and reloaded again when it is saved from an
+# editor tab. A missing or invalid file falls back to the built-in
+# defaults instead of failing to start. Unknown keys and sections
+# are ignored, and any key you omit keeps its default.
+#
+# All settings live in the [editor] table below. This file only
+# controls the editor: the application chrome (tabs, buttons,
+# dialogs) always follows the system GTK theme.
+#
+# Fields shown with a leading "#" are optional and commented out so
+# that, as shipped, this file parses to exactly the built-in
+# defaults. Delete the "#" to enable one with the example value.
+
+[editor]
+
+# Base font size in pixels.
+#
+# When set, this is the default size for the editor and for the
+# Markdown Preview; heading sizes, line spacing, code, and table
+# padding all scale with it. Ctrl+= / Ctrl+- zoom from here and
+# Ctrl+0 resets to it (zoom is clamped to 8-32 px).
+#
+# Must be a positive number; a non-positive or non-numeric value is
+# ignored. When omitted (the default), the size follows the GTK
+# setting (`gtk-font-name`) instead of forcing a fixed size.
+# font_size = 13
+
+# Editor syntax-highlighting theme (drop-in GtkSourceView scheme).
+#
+# The name selects two files in ~/.config/initialxy-text/themes/:
+#
+#   <name>-light.xml   used in light mode
+#   <name>-dark.xml    used in dark mode
+#
+# The variant follows the system dark preference. Only the editor's
+# syntax colors change (Markdown Preview colors are derived from
+# the same scheme); GTK chrome still follows the system theme.
+# Give each file `parent-scheme="Adwaita"` / `"Adwaita-dark"` to
+# inherit everything not overridden, as the templates in
+# examples/sample_theme-light.xml and sample_theme-dark.xml do.
+# A missing file falls back to the built-in Adwaita / Adwaita-dark
+# scheme. The name must be a single safe path component made only
+# of letters, digits, `-`, and `_`; anything else is ignored.
+#
+# Default: omit, for the built-in Adwaita / Adwaita-dark schemes.
+# theme = "sample_theme"
+
+# Right-margin guide column.
+#
+# Draws a faint, full-height vertical guide at this column, in the
+# active scheme's right-margin color. It is visual only: it does
+# not wrap, flag, or enforce anything. Positive values are clamped
+# to 1-1000; 0 disables the guide.
+#
+# Default: 120.
+ruler = 120
+
+# Minimum prefix length for auto-fill suggestions.
+#
+# Auto-fill suggests the most frequent longer word in the current
+# buffer that starts with the text just typed, shown as ghost text
+# after a short pause. It only considers suggestions once the typed
+# prefix reaches this length: lower values suggest more eagerly,
+# higher values suggest less often. Negative values clamp to 0.
+#
+# Default: 3.
+completion_min_length = 3
+
+# Wrap long lines.
+#
+# `true` wraps long lines at word boundaries; `false` keeps them on
+# one line and scrolls horizontally instead. This sets the starting
+# value for all editors; it can also be toggled immediately with
+# Alt+Z (or the palette's "View: Toggle Line Wrap") without editing
+# this file.
+#
+# Default: true.
+wrap = true

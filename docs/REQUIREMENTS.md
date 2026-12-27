@@ -111,7 +111,7 @@ layout and typography; there is no app-level theme or light/dark toggle.
 
 - **No app-defined theme palette or generated schemes.** No `Theme` struct,
   TOML theme sections, or generated GtkSourceView style schemes. The one
-  exception is drop-in user schemes: `theme = "my_theme"` selects
+  exception is drop-in user schemes: `[editor] theme = "my_theme"` selects
   `~/.config/initialxy-text/themes/my_theme-light.xml` /
   `my_theme-dark.xml` (plain GtkSourceView style schemes; use
   `parent-scheme="Adwaita"` / `"Adwaita-dark"` for partial overrides),
@@ -176,18 +176,21 @@ Reloaded on startup (and automatically when the config file itself
 is saved from an editor tab). Missing/invalid file: fall back to
 defaults, warn, don't crash.
 
+A fully commented sample explaining every field lives in
+`examples/initialxy-text.toml`.
+
 **Open the config file**: command palette → "Preferences: Open
 Config File" opens it in a new editor tab (creating it from the
 bundled defaults if it doesn't exist yet). No dedicated hotkey —
 the palette is the entry point, as in VS Code.
 
-The config holds **editor settings**, in an `[editor]` table, plus an
-optional top-level `theme` name selecting drop-in editor style
+The config holds **editor settings** in an `[editor]` table,
+including an optional `theme` name selecting drop-in editor style
 schemes from `~/.config/initialxy-text/themes/` (§3):
 
 ```toml
-# theme = "my_theme"   # themes/my_theme-light.xml / my_theme-dark.xml
 [editor]
+# theme = "my_theme"   # themes/my_theme-light.xml / my_theme-dark.xml
 # font_size = 13     # optional base size in px; omit to follow GTK
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill

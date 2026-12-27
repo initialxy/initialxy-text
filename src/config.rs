@@ -1,10 +1,9 @@
 use std::path::PathBuf;
 
-/// Editor settings, plus an optional editor syntax-highlighting theme
-/// name. The app follows the system GTK theme (see
+/// Editor settings. The app follows the system GTK theme (see
 /// docs/REQUIREMENTS.md §3): no app-level themes, no generated style
-/// schemes. A theme name selects drop-in GtkSourceView style-scheme
-/// files in `themes_dir()`; see `appearance::scheme_for`.
+/// schemes. An optional `theme` name selects drop-in GtkSourceView
+/// style-scheme files in `themes_dir()`; see `appearance::scheme_for`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorSettings {
     pub ruler: u32,
@@ -12,6 +11,11 @@ pub struct EditorSettings {
     pub wrap: bool,
     /// Base font size in pixels. `None` follows GTK's `gtk-font-name`.
     pub font_size: Option<f64>,
+    /// Drop-in editor scheme name (`[editor] theme = "my_theme"`
+    /// selects `themes/my_theme-light.xml` /
+    /// `themes/my_theme-dark.xml`). `None` uses the built-in
+    /// Adwaita/Adwaita-dark schemes.
+    pub theme: Option<String>,
 }
 impl Default for EditorSettings {
     fn default() -> Self {
@@ -20,6 +24,7 @@ impl Default for EditorSettings {
             completion_min_length: 3,
             wrap: true,
             font_size: None,
+            theme: None,
         }
     }
 }
@@ -27,10 +32,6 @@ impl Default for EditorSettings {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Config {
     pub editor: EditorSettings,
-    /// Drop-in editor scheme name (`theme = "my_theme"` selects
-    /// `themes/my_theme-light.xml` / `themes/my_theme-dark.xml`).
-    /// `None` uses the built-in Adwaita/Adwaita-dark schemes.
-    pub theme: Option<String>,
 }
 
 /// A theme name is used verbatim in a file name, so it must be a
@@ -69,13 +70,6 @@ pub fn themes_dir() -> PathBuf {
 pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
     let val: toml::Value = toml::from_str(text)?;
     let mut cfg = Config::default();
-    if let Some(theme) = val
-        .get("theme")
-        .and_then(|x| x.as_str())
-        .filter(|name| is_valid_theme_name(name))
-    {
-        cfg.theme = Some(theme.to_string());
-    }
     if let Some(ed) = val.get("editor") {
         if let Some(r) = ed.get("ruler").and_then(|x| x.as_integer()) {
             // Saturate rather than truncate large TOML integers; the editor
@@ -94,6 +88,13 @@ pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
             .filter(|size| size.is_finite() && *size > 0.0)
         {
             cfg.editor.font_size = Some(size);
+        }
+        if let Some(theme) = ed
+            .get("theme")
+            .and_then(|x| x.as_str())
+            .filter(|name| is_valid_theme_name(name))
+        {
+            cfg.editor.theme = Some(theme.to_string());
         }
     }
     Ok(cfg)
@@ -124,15 +125,15 @@ pub fn default_config_text() -> String {
     format!(
         "# initialxy-text configuration — hand-edit, then save the file to apply.\n\
          # The editor follows the system GTK theme; only editor settings live here.\n\
+         [editor]\n\
+         # Optional base font size in pixels; omit to follow the GTK setting.\n\
+         # font_size = 13\n\
          # Optional editor syntax-highlighting theme: drop-in GtkSourceView\n\
          # style-scheme files in ~/.config/initialxy-text/themes/, named\n\
          # <theme>-light.xml and/or <theme>-dark.xml. Use\n\
          # parent-scheme=\"Adwaita\" / \"Adwaita-dark\" for partial overrides;\n\
          # a missing file falls back to the built-in scheme.\n\
-         # theme = \"my_theme\"\n\n\
-         [editor]\n\
-         # Optional base font size in pixels; omit to follow the GTK setting.\n\
-         # font_size = 13\n\
+         # theme = \"my_theme\"\n\
          ruler = {}\ncompletion_min_length = {}\nwrap = {}\n",
         cfg.editor.ruler, cfg.editor.completion_min_length, cfg.editor.wrap
     )

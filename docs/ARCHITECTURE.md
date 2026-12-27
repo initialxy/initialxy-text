@@ -29,7 +29,7 @@ commands are in [../AGENTS.md](../AGENTS.md).
 - **The system GTK theme remains authoritative.** Application CSS is for
   layout and typography; syntax highlighting uses the built-in
   GtkSourceView schemes, overridable only by drop-in user style schemes
-  (`theme = "..."` in the config, `themes/<name>-light.xml` /
+  (`[editor] theme = "..."` in the config, `themes/<name>-light.xml` /
   `<name>-dark.xml`, resolved by `appearance::scheme_for`). There is no
   generated theme or theme configuration system.
 
@@ -113,7 +113,7 @@ testable without making `App` the owner of every widget operation.
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
-| `src/config.rs` | TOML parsing/loading for editor settings (including the optional base `font_size`) and the optional `theme` name; `themes_dir()` locates drop-in schemes. |
+| `src/config.rs` | TOML parsing/loading for editor settings (including the optional base `font_size` and `theme` name); `themes_dir()` locates drop-in schemes. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
 `RenderBatch` retains the flat `RenderOp` stream and the operation range

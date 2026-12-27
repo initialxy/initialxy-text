@@ -2,7 +2,7 @@
 //!
 //! The application follows the system GTK color scheme and uses only the
 //! built-in GtkSourceView schemes, unless the config names a drop-in
-//! editor theme: `theme = "my_theme"` selects
+//! editor theme: `[editor] theme = "my_theme"` selects
 //! `~/.config/initialxy-text/themes/my_theme-dark.xml` /
 //! `my_theme-light.xml` from the `StyleSchemeManager` search path, with
 //! the built-in `Adwaita-dark` / `Adwaita` scheme as fallback. Theme
