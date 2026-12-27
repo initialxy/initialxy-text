@@ -30,14 +30,14 @@ PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
 preview color resolution, and language-registry metadata. Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 200 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 213 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 200 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 213 tests; GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 

@@ -21,6 +21,38 @@ pub enum FindAction {
     Close,
 }
 
+/// Uniform outer spacing of the find bar on all four sides. The bar
+/// overlays only the editor stack, so this is the same whether or not
+/// a tab bar is shown above it.
+pub const FIND_BAR_MARGIN: i32 = 12;
+
+/// Action for Enter/KP_Enter in a find-bar entry, or `None` to leave
+/// the key to default handling. Plain Enter finds next from the find
+/// entry and replaces the current match from the replace entry;
+/// Ctrl+Alt/Ctrl+Shift chords work from either entry.
+pub fn enter_action(is_find: bool, control: bool, alt: bool, shift: bool) -> Option<FindAction> {
+    if control && alt {
+        Some(FindAction::ReplaceOne)
+    } else if control && shift {
+        Some(FindAction::ReplaceAll)
+    } else if is_find && shift {
+        Some(FindAction::Prev)
+    } else if is_find {
+        Some(FindAction::Next)
+    } else if !control && !alt && !shift {
+        Some(FindAction::ReplaceOne)
+    } else {
+        None
+    }
+}
+
+/// Whether Tab in the find entry should jump straight to the replace
+/// entry instead of following the default focus chain: without
+/// Shift, and only when the replace row is shown.
+pub fn tab_to_replace(shift: bool, replace_visible: bool) -> bool {
+    !shift && replace_visible
+}
+
 pub struct FindCallbacks {
     pub refresh: Rc<dyn Fn()>,
     pub action: Rc<dyn Fn(FindAction)>,
@@ -128,9 +160,10 @@ impl FindController {
         let container = gtk::Box::new(gtk::Orientation::Vertical, 6);
         container.set_halign(gtk::Align::End);
         container.set_valign(gtk::Align::Start);
-        container.set_margin_start(12);
-        container.set_margin_end(12);
-        container.set_margin_top(12);
+        container.set_margin_start(FIND_BAR_MARGIN);
+        container.set_margin_end(FIND_BAR_MARGIN);
+        container.set_margin_top(FIND_BAR_MARGIN);
+        container.set_margin_bottom(FIND_BAR_MARGIN);
         container.add_css_class("findbar");
 
         let entry = gtk::Entry::builder().placeholder_text("Find").build();
@@ -138,6 +171,10 @@ impl FindController {
         let count_label = gtk::Label::new(Some(""));
         let error_label = gtk::Label::new(Some(""));
         error_label.add_css_class("error");
+        // Left-aligned with the entries above: same container padding
+        // on the left, no centering offset.
+        error_label.set_halign(gtk::Align::Start);
+        error_label.set_xalign(0.0);
         error_label.set_visible(false);
 
         let make_toggle = |label: &str, on: bool| {
@@ -219,6 +256,10 @@ impl FindController {
         &self.container
     }
 
+    pub fn error_label(&self) -> &gtk::Label {
+        &self.error_label
+    }
+
     /// Logical open state, independent of temporary ancestor visibility
     /// during GTK reparenting.
     pub fn is_open(&self) -> bool {
@@ -276,24 +317,39 @@ impl FindController {
                 if keyval != gtk::gdk::Key::Return && keyval != gtk::gdk::Key::KP_Enter {
                     return glib::Propagation::Proceed;
                 }
-                let control = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
-                let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
-                let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
-                let action = if control && alt {
-                    FindAction::ReplaceOne
-                } else if control && shift {
-                    FindAction::ReplaceAll
-                } else if is_find && shift {
-                    FindAction::Prev
-                } else if is_find {
-                    FindAction::Next
-                } else {
+                let Some(action) = enter_action(
+                    is_find,
+                    state.contains(gtk::gdk::ModifierType::CONTROL_MASK),
+                    state.contains(gtk::gdk::ModifierType::ALT_MASK),
+                    state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
+                ) else {
                     return glib::Propagation::Proceed;
                 };
                 action_callback(action);
                 glib::Propagation::Stop
             });
             entry.add_controller(controller);
+
+            if is_find {
+                let replace_entry = self.replace_entry.clone();
+                let replace_row = self.replace_row.clone();
+                let controller = gtk::EventControllerKey::new();
+                controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+                controller.connect_key_pressed(move |_, keyval, _code, state| {
+                    if keyval == gtk::gdk::Key::Tab
+                        && tab_to_replace(
+                            state.contains(gtk::gdk::ModifierType::SHIFT_MASK),
+                            replace_row.property::<bool>("visible"),
+                        )
+                    {
+                        replace_entry.grab_focus();
+                        glib::Propagation::Stop
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                });
+                entry.add_controller(controller);
+            }
 
             let action_callback = callbacks.action.clone();
             let controller = gtk::EventControllerKey::new();

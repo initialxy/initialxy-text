@@ -78,7 +78,7 @@ captures a `Weak<RefCell<App>>` rather than a strong reference.
 | --- | --- |
 | `workspace::Workspace` | Pure `Tree`/`LeafState` model: leaves, tab order, active tab, focus, and ID allocation. |
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
-| `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays, leaf widget retention, and safe tab reparenting. |
+| `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays over the stack only (below the tab bar, so the bar needs no tab-bar-height offset), leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
 | `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges and a host-installed classified-link handler, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |

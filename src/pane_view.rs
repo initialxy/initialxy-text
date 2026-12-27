@@ -22,10 +22,14 @@ pub type PanedResizeCallback = Rc<dyn Fn(Vec<LeafId>, Vec<LeafId>, f64)>;
 pub type PanedFractionCallback = Rc<dyn Fn(&[LeafId], &[LeafId]) -> f64>;
 
 pub struct LeafView {
-    /// The overlay keeps the tab stack as the main child and hosts one
-    /// find bar per leaf above it. This is what lets adjacent panes keep
-    /// independent, simultaneously visible searches.
-    pub container: gtk::Overlay,
+    /// Tab bar above the stack overlay; the leaf's root widget.
+    pub container: gtk::Box,
+    /// Overlay over the stack only (not the tab bar), hosting one
+    /// find bar per leaf. This is what lets adjacent panes keep
+    /// independent, simultaneously visible searches without the
+    /// find bar needing a tab-bar-height top offset: its margins
+    /// are uniform whether or not a tab bar is shown above it.
+    pub stack_overlay: gtk::Overlay,
     pub tabbar: gtk::Box,
     pub stack: gtk::Stack,
     pub tab_sig: Option<(usize, Vec<(String, bool)>)>,
@@ -33,16 +37,17 @@ pub struct LeafView {
 
 impl LeafView {
     pub fn new() -> Self {
-        let container = gtk::Overlay::new();
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let tabbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         tabbar.add_css_class("tabbar");
         let stack = gtk::Stack::new();
-        content.append(&tabbar);
-        content.append(&stack);
-        container.set_child(Some(&content));
+        let stack_overlay = gtk::Overlay::new();
+        stack_overlay.set_child(Some(&stack));
+        container.append(&tabbar);
+        container.append(&stack_overlay);
         Self {
             container,
+            stack_overlay,
             tabbar,
             stack,
             tab_sig: None,
@@ -50,7 +55,7 @@ impl LeafView {
     }
 
     pub fn add_find_bar(&self, find: &gtk::Widget) {
-        self.container.add_overlay(find);
+        self.stack_overlay.add_overlay(find);
     }
 }
 impl Default for LeafView {

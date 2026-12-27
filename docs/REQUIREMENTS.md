@@ -384,7 +384,8 @@ palette (opens, or closes if already open).
 | Cut / Copy / Paste / Select all | `Ctrl+X` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A` |
 | Find / Replace | `Ctrl+F` / `Ctrl+H` |
 | Find next / previous | `Enter` / `Shift+Enter` (in find bar) |
-| Replace one / Replace all | `Ctrl+Alt+Enter` / `Ctrl+Shift+Enter` (in replace bar) |
+| Find entry → replace entry | `Tab` (in find bar, when the replace row is shown) |
+| Replace one / Replace all | `Enter` (in replace entry) / `Ctrl+Alt+Enter` · `Ctrl+Shift+Enter` (either entry) |
 | Go to line | `Ctrl+G` |
 | Delete line | `Ctrl+Shift+K` |
 | Move line up / down | `Alt+↑` / `Alt+↓` |
@@ -444,7 +445,11 @@ advanced. `$1` expansion is our own code either way.
 - Search scans the whole buffer with the `regex` crate on the
   worker thread. Matches
   highlighted, current match scrolled into view, count shown
-  (`3/42`). `Enter`/`Shift+Enter` walk matches.
+  (`3/42`). `Enter`/`Shift+Enter` in the find entry walk matches;
+  `Tab` moves to the replace entry, where plain `Enter` replaces
+  the current match. The bar overlays only the editor stack (not
+  the tab bar), with a uniform 12 px margin on all sides; the
+  regex error line is left-aligned with the entries.
 - Replacement expansion, VS Code-style: `$1`–`$9`, `${1}`, `$0`
   (whole match), named groups `$name` / `${name}`, `$$` = literal
   `$`. Unknown group numbers expand to empty string (VS Code

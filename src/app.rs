@@ -425,15 +425,6 @@ paned:hover {{ background: @accent_color; }}
         let close = self.tab_close_callback();
         self.pane_view
             .refresh_leaf(&self.workspace, &self.tabs, leaf_id, activate, close);
-        let multi_tab = self
-            .workspace
-            .leaf(leaf_id)
-            .is_some_and(|leaf| leaf.tabs.len() > 1);
-        if let Some(controller) = self.find.get(&leaf_id) {
-            controller
-                .container()
-                .set_margin_top(if multi_tab { 48 } else { 12 });
-        }
     }
 
     /// The leaf-settle sequence every tab/pane change ends with:
