@@ -8,8 +8,8 @@ use initialxy_text::workspace::Workspace;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[test]
-fn generations_are_independent_per_source() {
+#[gtk::test]
+fn preview_controller_generations_and_routing() {
     let controller = PreviewController::new();
     let a = Path::new("/tmp/a.md");
     let b = Path::new("/tmp/b.md");
@@ -18,66 +18,7 @@ fn generations_are_independent_per_source() {
     controller.invalidate(a);
     assert!(controller.generation_value(a) > a_generation);
     assert_eq!(controller.generation_value(b), b_generation);
-}
 
-#[gtk::test]
-fn preview_css_providers_are_shared() {
-    let controller = PreviewController::new();
-    let first = controller.shared_css_provider();
-    let second = controller.shared_css_provider();
-    assert_eq!(first, second);
-    let first = controller.shared_table_css_provider();
-    let second = controller.shared_table_css_provider();
-    assert_eq!(first, second);
-}
-
-#[gtk::test]
-#[allow(deprecated)]
-fn shared_table_provider_updates_existing_tabs() {
-    let controller = PreviewController::new();
-    let mut workspace = Workspace::new();
-    let first = controller.create_tab(PathBuf::from("/tmp/a.md"), &mut workspace, 13.0);
-    let second = controller.create_tab(PathBuf::from("/tmp/b.md"), &mut workspace, 13.0);
-    let TabKind::Preview(first_preview) = &first.kind else {
-        panic!("expected first preview");
-    };
-    let TabKind::Preview(second_preview) = &second.kind else {
-        panic!("expected second preview");
-    };
-    let markdown = "| A | B |\n|---|---|\n| one | two |\n";
-    initialxy_text::preview_view::render(&first_preview.borrow(), markdown);
-    initialxy_text::preview_view::render(&second_preview.borrow(), markdown);
-    let first_label = {
-        let preview = first_preview.borrow();
-        let grids = preview.table_grids.borrow();
-        grids[0]
-            .first_child()
-            .unwrap()
-            .downcast::<gtk::Label>()
-            .unwrap()
-    };
-    let second_label = {
-        let preview = second_preview.borrow();
-        let grids = preview.table_grids.borrow();
-        grids[0]
-            .first_child()
-            .unwrap()
-            .downcast::<gtk::Label>()
-            .unwrap()
-    };
-    assert_eq!(first_label.style_context().padding().top() as i32, 6);
-    assert_eq!(second_label.style_context().padding().top() as i32, 6);
-
-    first_preview.borrow().set_body_size(18.0);
-    for _ in 0..20 {
-        glib::MainContext::default().iteration(false);
-    }
-    assert_eq!(first_label.style_context().padding().top() as i32, 8);
-    assert_eq!(second_label.style_context().padding().top() as i32, 8);
-}
-
-#[gtk::test]
-fn locate_and_apply_are_source_scoped() {
     let controller = PreviewController::new();
     let mut workspace = Workspace::new();
     let leaf = workspace.create_leaf();
@@ -151,4 +92,58 @@ fn locate_and_apply_are_source_scoped() {
         batch: initialxy_text::preview::RenderBatch::from_ops(Vec::new()),
     };
     assert!(!controller.apply(wrong_source, &tabs, &source));
+}
+
+#[gtk::test]
+#[allow(deprecated)]
+fn shared_table_provider_updates_existing_tabs() {
+    let controller = PreviewController::new();
+    // Both CSS providers are lazily shared, not per-tab.
+    assert_eq!(
+        controller.shared_css_provider(),
+        controller.shared_css_provider()
+    );
+    assert_eq!(
+        controller.shared_table_css_provider(),
+        controller.shared_table_css_provider()
+    );
+    let mut workspace = Workspace::new();
+    let first = controller.create_tab(PathBuf::from("/tmp/a.md"), &mut workspace, 13.0);
+    let second = controller.create_tab(PathBuf::from("/tmp/b.md"), &mut workspace, 13.0);
+    let TabKind::Preview(first_preview) = &first.kind else {
+        panic!("expected first preview");
+    };
+    let TabKind::Preview(second_preview) = &second.kind else {
+        panic!("expected second preview");
+    };
+    let markdown = "| A | B |\n|---|---|\n| one | two |\n";
+    initialxy_text::preview_view::render(&first_preview.borrow(), markdown);
+    initialxy_text::preview_view::render(&second_preview.borrow(), markdown);
+    let first_label = {
+        let preview = first_preview.borrow();
+        let grids = preview.table_grids.borrow();
+        grids[0]
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+    };
+    let second_label = {
+        let preview = second_preview.borrow();
+        let grids = preview.table_grids.borrow();
+        grids[0]
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Label>()
+            .unwrap()
+    };
+    assert_eq!(first_label.style_context().padding().top() as i32, 6);
+    assert_eq!(second_label.style_context().padding().top() as i32, 6);
+
+    first_preview.borrow().set_body_size(18.0);
+    for _ in 0..20 {
+        glib::MainContext::default().iteration(false);
+    }
+    assert_eq!(first_label.style_context().padding().top() as i32, 8);
+    assert_eq!(second_label.style_context().padding().top() as i32, 8);
 }

@@ -2,7 +2,7 @@ use initialxy_text::tab::TabId;
 use initialxy_text::workspace::{Dir, Workspace};
 
 #[test]
-fn new_pane_takes_mean_weight_preserving_existing_ratios() {
+fn workspace_splits_weights_and_collapse() {
     let mut ws = Workspace::new();
     let a = ws.create_leaf();
     ws.attach_root(a);
@@ -22,10 +22,7 @@ fn new_pane_takes_mean_weight_preserving_existing_ratios() {
     assert!((ws.leaf_weight(a) / total - 1.0 / 6.0).abs() < 1e-9);
     assert!((ws.leaf_weight(b) / total - 0.5).abs() < 1e-9);
     assert!((ws.leaf_weight(c) / total - 1.0 / 3.0).abs() < 1e-9);
-}
 
-#[test]
-fn split_and_collapse_preserve_leaf_order() {
     let mut workspace = Workspace::new();
     let first = workspace.create_leaf();
     workspace.attach_root(first);
@@ -37,10 +34,7 @@ fn split_and_collapse_preserve_leaf_order() {
     assert_eq!(workspace.remove_tab(TabId(1)), Some(first));
     assert!(workspace.remove_leaf_if_empty(first));
     assert_eq!(workspace.all_leaves(), vec![second]);
-}
 
-#[test]
-fn neighbor_uses_normalized_pane_rects() {
     let mut workspace = Workspace::new();
     let first = workspace.create_leaf();
     workspace.attach_root(first);

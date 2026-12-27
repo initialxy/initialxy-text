@@ -3,16 +3,15 @@ use initialxy_text::config::{
 };
 
 #[test]
-fn editor_defaults() {
+fn defaults_from_all_sources() {
     let cfg = Config::default();
     assert_eq!(cfg.editor.ruler, 120);
     assert_eq!(cfg.editor.completion_min_length, 3);
     assert!(cfg.editor.wrap, "line wrap defaults on");
     assert_eq!(cfg.editor.font_size, None, "GTK font size is the default");
     assert_eq!(cfg.editor.theme, None, "built-in scheme is the default");
-}
-#[test]
-fn default_config_text_round_trips() {
+    // The bundled default text round-trips to the same defaults, with
+    // the theme example commented out.
     let text = default_config_text();
     assert_eq!(parse_config(&text).unwrap(), Config::default());
     let val: toml::Value = toml::from_str(&text).unwrap();
@@ -20,9 +19,6 @@ fn default_config_text_round_trips() {
         val.get("editor").and_then(|ed| ed.get("theme")).is_none(),
         "theme example stays commented out in the bundled config"
     );
-}
-#[test]
-fn shipped_sample_config_parses_to_defaults() {
     // The commented sample in examples/ must stay a valid config
     // whose optional fields are all commented out, so it parses to
     // exactly the built-in defaults.
@@ -31,7 +27,7 @@ fn shipped_sample_config_parses_to_defaults() {
 }
 
 #[test]
-fn theme_name_parses_and_validates() {
+fn config_parsing() {
     let cfg = parse_config("[editor]\ntheme = \"my_theme\"\n").unwrap();
     assert_eq!(cfg.editor.theme.as_deref(), Some("my_theme"));
     assert_eq!(
@@ -71,10 +67,7 @@ fn theme_name_parses_and_validates() {
             .and_then(|n| n.to_str()),
         Some("initialxy-text")
     );
-}
 
-#[test]
-fn parse_partial_and_clamps() {
     let cfg = parse_config("[editor]\nruler = -5\nwrap = false\nfont_size = 16\n").unwrap();
     assert_eq!(cfg.editor.font_size, Some(16.0));
     assert_eq!(cfg.editor.ruler, 0, "negative ruler clamps to 0");

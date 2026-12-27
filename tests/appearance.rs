@@ -18,7 +18,7 @@ fn write_scheme(dir: &Path, id: &str, parent: &str, keyword: &str) {
 }
 
 #[gtk::test]
-fn drop_in_theme_overrides_and_inherits() {
+fn scheme_resolution() {
     let dir = std::env::temp_dir().join(format!("appearance-themes-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     write_scheme(&dir, "appearance-probe-dark", "Adwaita-dark", "#ff0000");
@@ -58,10 +58,23 @@ fn drop_in_theme_overrides_and_inherits() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
-}
 
-#[gtk::test]
-fn shipped_sample_themes_load_and_override() {
+    // Unknown themes (and no theme) fall back to the built-ins.
+    for (dark, theme, expected) in [
+        (true, Some("no-such-theme"), "Adwaita-dark"),
+        (false, Some("no-such-theme"), "Adwaita"),
+        (true, None, "Adwaita-dark"),
+        (false, None, "Adwaita"),
+    ] {
+        assert_eq!(
+            scheme_for(dark, theme)
+                .map(|s| s.id().to_string())
+                .as_deref(),
+            Some(expected),
+            "dark={dark} theme={theme:?}"
+        );
+    }
+
     // The templates in examples/ must load as-is: ids match file names,
     // overrides apply, and unlisted styles inherit from the parent.
     let dir = std::env::temp_dir().join(format!("appearance-examples-{}", std::process::id()));
@@ -102,32 +115,4 @@ fn shipped_sample_themes_load_and_override() {
         Some("#0a3069")
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[gtk::test]
-fn missing_theme_falls_back_to_builtin() {
-    assert_eq!(
-        scheme_for(true, Some("no-such-theme"))
-            .map(|s| s.id().to_string())
-            .as_deref(),
-        Some("Adwaita-dark")
-    );
-    assert_eq!(
-        scheme_for(false, Some("no-such-theme"))
-            .map(|s| s.id().to_string())
-            .as_deref(),
-        Some("Adwaita")
-    );
-    assert_eq!(
-        scheme_for(true, None)
-            .map(|s| s.id().to_string())
-            .as_deref(),
-        Some("Adwaita-dark")
-    );
-    assert_eq!(
-        scheme_for(false, None)
-            .map(|s| s.id().to_string())
-            .as_deref(),
-        Some("Adwaita")
-    );
 }

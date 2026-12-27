@@ -3,15 +3,12 @@ use initialxy_text::text::{
 };
 
 #[test]
-fn offsets_round_trip_non_ascii() {
+fn text_helpers() {
     let text = "aé🙂z";
     let (start, end) = byte_range_from_chars(text, 1, 3);
     assert_eq!(&text[start..end], "é🙂");
     assert_eq!(char_range_from_bytes(text, start, end), (1, 3));
-}
 
-#[test]
-fn line_helpers_preserve_existing_semantics() {
     let lines = vec!["  one".into(), " two ".into(), "   ".into()];
     assert_eq!(join_lines(&lines).as_deref(), Some("  one two"));
     let mut sorted = vec!["b".into(), "a".into()];
@@ -20,7 +17,7 @@ fn line_helpers_preserve_existing_semantics() {
 }
 
 #[test]
-fn json_format_preserves_key_order() {
+fn json_format_preserves_order_and_validates() {
     // Without serde_json's preserve_order feature, Value::Object is a
     // BTreeMap and pretty-printing sorts keys alphabetically.
     assert_eq!(
@@ -30,10 +27,6 @@ fn json_format_preserves_key_order() {
             "{\n  \"zebra\": 1,\n  \"apple\": 2,\n  \"mango\": {\n    \"b\": 1,\n    \"a\": 2\n  }\n}"
         )
     );
-}
-
-#[test]
-fn json_format_is_pure_and_validates() {
     assert_eq!(
         format_json("{\"a\":1}", false).as_deref(),
         Some("{\n  \"a\": 1\n}")

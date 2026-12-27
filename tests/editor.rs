@@ -21,7 +21,30 @@ fn pump() {
 }
 
 #[gtk::test]
-fn ruler_geometry_matches_text_and_scrolling() {
+fn ruler() {
+    let mut tab = tab_with("ruler");
+    assert!(tab.ruler.is_visible());
+    assert!(
+        !tab.view.shows_right_margin(),
+        "native painting is disabled"
+    );
+    assert_eq!(tab.view.right_margin_position(), 120);
+
+    let mut cfg = Config::default();
+    cfg.editor.ruler = 80;
+    tab.apply_settings(&cfg);
+    assert!(tab.ruler.is_visible());
+    assert_eq!(tab.view.right_margin_position(), 80);
+
+    cfg.editor.ruler = 1001;
+    tab.apply_settings(&cfg);
+    assert!(tab.ruler.is_visible());
+    assert_eq!(tab.view.right_margin_position(), 1000);
+
+    cfg.editor.ruler = 0;
+    tab.apply_settings(&cfg);
+    assert!(!tab.ruler.is_visible());
+
     let mut tab = tab_with("");
     // Disable wrapping: with WordChar wrapping, offset 120 lands on a
     // wrapped visual line whenever the viewport (or Xvfb screen) is
@@ -95,32 +118,6 @@ fn ruler_geometry_matches_text_and_scrolling() {
 }
 
 #[gtk::test]
-fn ruler_defaults_and_updates_with_settings() {
-    let mut tab = tab_with("ruler");
-    assert!(tab.ruler.is_visible());
-    assert!(
-        !tab.view.shows_right_margin(),
-        "native painting is disabled"
-    );
-    assert_eq!(tab.view.right_margin_position(), 120);
-
-    let mut cfg = Config::default();
-    cfg.editor.ruler = 80;
-    tab.apply_settings(&cfg);
-    assert!(tab.ruler.is_visible());
-    assert_eq!(tab.view.right_margin_position(), 80);
-
-    cfg.editor.ruler = 1001;
-    tab.apply_settings(&cfg);
-    assert!(tab.ruler.is_visible());
-    assert_eq!(tab.view.right_margin_position(), 1000);
-
-    cfg.editor.ruler = 0;
-    tab.apply_settings(&cfg);
-    assert!(!tab.ruler.is_visible());
-}
-
-#[gtk::test]
 fn select_word_extends_selection_in_both_directions() {
     let tab = tab_with("one two three");
     tab.place_cursor(3);
@@ -144,35 +141,38 @@ fn select_word_extends_selection_in_both_directions() {
 }
 
 #[gtk::test]
-fn suggest_picks_most_frequent() {
-    // "function" appears twice, "format" once; typing "fun" should
-    // complete to "function".
+fn suggestions_and_ghost_lifecycle() {
+    // Most frequent candidate wins.
     let mut tab = tab_with("function function format fun");
     tab.place_cursor(tab.text().len());
     assert!(tab.maybe_suggest(3), "expected a suggestion");
+    assert!(tab.text().ends_with("function"), "ghost: {}", tab.text());
+    assert!(tab.ghost.is_some());
+    // Equal-frequency candidates: earliest occurrence wins.
+    let mut tab = tab_with("apple apply ap");
+    tab.place_cursor(tab.text().len());
+    assert!(tab.maybe_suggest(2));
     assert!(
-        tab.text().ends_with("function"),
-        "ghost should complete to function: {}",
+        tab.text().ends_with("apple"),
+        "earliest wins: {}",
         tab.text()
     );
-    assert!(tab.ghost.is_some());
-}
-#[gtk::test]
-fn suggest_respects_min_length() {
+    // Prefix shorter than min_length, mid-word cursor, and no longer
+    // candidate all refuse.
     let mut tab = tab_with("hello he");
     tab.place_cursor(tab.text().len());
     assert!(!tab.maybe_suggest(3), "prefix 'he' shorter than min_length");
     assert!(tab.ghost.is_none());
-}
-#[gtk::test]
-fn no_suggest_mid_word() {
-    // Cursor inside a word: no suggestion.
     let mut tab = tab_with("function funx");
     tab.place_cursor(8); // inside "function"
     assert!(!tab.maybe_suggest(3));
-}
-#[gtk::test]
-fn document_text_omits_unaccepted_ghost() {
+    let mut tab = tab_with("unique xyz");
+    tab.place_cursor(tab.text().len());
+    assert!(!tab.maybe_suggest(3), "no longer word with prefix 'xyz'");
+    let mut tab = tab_with("word word");
+    tab.place_cursor(tab.text().len());
+    assert!(!tab.maybe_suggest(3), "prefix equal to a full word");
+    // The document text omits an unaccepted ghost, accepts keep it.
     let mut tab = tab_with("variable variable var");
     tab.place_cursor(tab.text().len());
     assert!(tab.maybe_suggest(3));
@@ -180,10 +180,8 @@ fn document_text_omits_unaccepted_ghost() {
     assert_eq!(tab.document_text(), "variable variable var");
     tab.accept_ghost();
     assert_eq!(tab.document_text(), "variable variable variable");
-}
-
-#[gtk::test]
-fn dismiss_restores_text_and_accept_keeps() {
+    // Dismiss restores the text; re-suggesting then accepting keeps
+    // the completion and marks the tab dirty.
     let mut tab = tab_with("variable variable var");
     tab.place_cursor(tab.text().len());
     assert!(tab.maybe_suggest(3));
@@ -191,7 +189,7 @@ fn dismiss_restores_text_and_accept_keeps() {
     assert_eq!(
         tab.text(),
         "variable variable var",
-        "dismiss must remove the ghost suffix"
+        "dismiss removes the ghost"
     );
     assert!(tab.ghost.is_none());
     assert!(tab.maybe_suggest(3));
@@ -200,43 +198,32 @@ fn dismiss_restores_text_and_accept_keeps() {
     assert!(tab.ghost.is_none());
     assert!(tab.dirty, "accepting marks dirty");
 }
+
 #[gtk::test]
-fn no_suggestion_when_nothing_longer_matches() {
-    let mut tab = tab_with("unique xyz");
-    tab.place_cursor(tab.text().len());
-    assert!(!tab.maybe_suggest(3), "no longer word with prefix 'xyz'");
-    // Prefix equal to a full word: nothing longer exists.
-    let mut tab = tab_with("word word");
-    tab.place_cursor(tab.text().len());
-    assert!(!tab.maybe_suggest(3));
-}
-#[gtk::test]
-fn join_lines_no_selection_joins_with_next() {
+fn join_lines() {
+    // No selection: join with the next line, keeping the indent.
     let mut tab = tab_with("    hello\nworld\nnext\n");
     tab.place_cursor(0);
     tab.join_lines();
     assert_eq!(tab.text(), "    hello world\nnext\n");
     assert!(tab.dirty);
-}
-#[gtk::test]
-fn join_lines_selection_trims_and_preserves_indent() {
+    // Selection across lines: trimmed, indent preserved.
     let mut tab = tab_with("  one  \n  two\n\tthree\nfour\n");
-    let s = tab.buffer.iter_at_offset(0);
-    let e = tab
+    let start = tab.buffer.iter_at_offset(0);
+    let end = tab
         .buffer
         .iter_at_offset("  one  \n  two\n\tthree\n".chars().count() as i32);
-    tab.buffer.select_range(&s, &e);
+    tab.buffer.select_range(&start, &end);
     tab.join_lines();
     assert_eq!(tab.text(), "  one two three\nfour\n");
-}
-#[gtk::test]
-fn join_lines_last_line_is_noop() {
+    // Last line: no-op, not dirty.
     let mut tab = tab_with("only");
     tab.place_cursor(0);
     tab.join_lines();
     assert_eq!(tab.text(), "only");
     assert!(!tab.dirty);
 }
+
 #[gtk::test]
 fn sort_lines_ascending_and_descending() {
     let mut tab = tab_with("banana\napple\ncherry\n");
@@ -252,25 +239,21 @@ fn sort_lines_ascending_and_descending() {
     assert_eq!(tab.text(), "cherry\nbanana\napple\n");
 }
 #[gtk::test]
-fn format_json_pretty_prints() {
+fn format_json() {
+    // Pretty-prints and preserves key order.
     let mut tab = tab_with("{\"b\":1,\"a\":[1,2]}");
     assert!(tab.format_json());
-    // Key order is preserved (serde_json preserve_order feature).
     assert_eq!(
         tab.text(),
         "{\n  \"b\": 1,\n  \"a\": [\n    1,\n    2\n  ]\n}"
     );
     assert!(tab.dirty);
-}
-#[gtk::test]
-fn format_json_invalid_leaves_buffer_untouched() {
+    // Invalid input leaves the buffer untouched.
     let mut tab = tab_with("{not json");
     assert!(!tab.format_json());
     assert_eq!(tab.text(), "{not json");
     assert!(!tab.dirty);
-}
-#[gtk::test]
-fn format_jsonl_formats_each_line() {
+    // .jsonl formats each line; one bad line rejects the whole file.
     let mut tab = tab_with("{\"a\":1}\n{\"b\":2}\n");
     tab.path = Some(PathBuf::from("data.jsonl"));
     assert!(tab.format_json());
@@ -280,68 +263,44 @@ fn format_jsonl_formats_each_line() {
     assert!(!bad.format_json());
     assert_eq!(bad.text(), "{\"a\":1}\nnope\n");
 }
-#[gtk::test]
-fn json_syntax_highlighting_loads() {
-    initialxy_text::install_language_specs();
-    let scheme = sourceview5::StyleSchemeManager::default().scheme("Adwaita-dark");
-    let mut tab = EditorTab::new(&Config::default(), scheme.as_ref());
-    tab.path = Some(PathBuf::from("highlight.json"));
-    tab.set_text(r#"{"key": "value", "enabled": true, "nothing": null, "count": 42}"#);
-
-    let language = tab.buffer.language().expect("JSON language must load");
-    assert_eq!(language.id(), "json");
-    let styles = language.style_ids();
-    for style in [
-        "json:keyname",
-        "json:string",
-        "json:boolean",
-        "json:null-value",
-        "json:decimal",
-    ] {
-        assert!(
-            styles.iter().any(|id| id.as_str() == style),
-            "missing JSON style {style}: {styles:?}"
-        );
-    }
-
-    // A failed language load still returns a Language object, but has
-    // no styles or context classes. Check the parser as well as the ID.
-    tab.buffer
-        .ensure_highlight(&tab.buffer.start_iter(), &tab.buffer.end_iter());
-    let text = tab.text();
-    for needle in ["\"key\"", "\"value\""] {
-        let iter = tab
-            .buffer
-            .iter_at_offset(text.find(needle).unwrap() as i32 + 1);
-        let classes = tab.buffer.context_classes_at_iter(&iter);
-        assert!(
-            classes.iter().any(|class| class.as_str() == "string"),
-            "JSON strings were not parsed for {needle}: {classes:?}"
-        );
-    }
-}
 
 #[gtk::test]
-fn javascript_and_php_syntax_highlighting_load() {
+fn syntax_highlighting_loads() {
     initialxy_text::install_language_specs();
     let scheme = sourceview5::StyleSchemeManager::default().scheme("Adwaita-dark");
-    for (path, id, text, required_styles) in [
+    // (path, id, source, required styles, tokens that must parse as strings)
+    for (path, id, source, required_styles, string_tokens) in [
+        (
+            "highlight.json",
+            "json",
+            r#"{"key": "value", "enabled": true, "nothing": null, "count": 42}"#,
+            &[
+                "json:keyname",
+                "json:string",
+                "json:boolean",
+                "json:null-value",
+                "json:decimal",
+            ][..],
+            &["\"key\"", "\"value\""][..],
+        ),
         (
             "highlight.js",
             "js",
             "const message = \"hello\";",
             &["js:keyword", "js:string", "js:boolean", "js:null-value"][..],
+            &["\"hello\""][..],
         ),
         (
             "highlight.php",
             "php",
             "<?php echo \"hello\";",
             &["php:keyword", "php:string", "php:boolean", "php:null-value"][..],
+            &["\"hello\""][..],
         ),
     ] {
         let mut tab = EditorTab::new(&Config::default(), scheme.as_ref());
         tab.path = Some(PathBuf::from(path));
-        tab.set_text(text);
+        tab.set_text(source);
         let language = tab
             .buffer
             .language()
@@ -356,14 +315,17 @@ fn javascript_and_php_syntax_highlighting_load() {
         }
         tab.buffer
             .ensure_highlight(&tab.buffer.start_iter(), &tab.buffer.end_iter());
-        let string_start = text.find("\"hello\"").unwrap() as i32 + 1;
-        let classes = tab
-            .buffer
-            .context_classes_at_iter(&tab.buffer.iter_at_offset(string_start));
-        assert!(
-            classes.iter().any(|class| class.as_str() == "string"),
-            "{id} strings were not parsed: {classes:?}"
-        );
+        let text = tab.text();
+        for needle in string_tokens {
+            let iter = tab
+                .buffer
+                .iter_at_offset(text.find(needle).unwrap() as i32 + 1);
+            let classes = tab.buffer.context_classes_at_iter(&iter);
+            assert!(
+                classes.iter().any(|class| class.as_str() == "string"),
+                "{id} strings were not parsed for {needle}: {classes:?}"
+            );
+        }
     }
 }
 
@@ -382,7 +344,7 @@ fn language_override_persists_across_edits() {
     assert_eq!(tab.language_override, None);
 }
 #[test]
-fn suggest_suffix_pure() {
+fn pure_editor_helpers() {
     // Worker path: pure fn over a snapshot, no GTK.
     let text = "function function format fun";
     assert_eq!(
@@ -409,9 +371,7 @@ fn suggest_suffix_pure() {
         text::suggest_suffix("héllo hé", 8, 2),
         Some("llo".to_string())
     );
-}
-#[test]
-fn char_byte_range_round_trip() {
+
     let text = "héllo héllo";
     assert_eq!(byte_range_from_chars(text, 0, 5), (0, 6));
     assert_eq!(byte_range_from_chars(text, 6, 11), (7, 13));
@@ -419,16 +379,15 @@ fn char_byte_range_round_trip() {
     assert_eq!(char_range_from_bytes(text, 7, 13), (6, 11));
     assert_eq!(byte_range_from_chars(text, 11, 11), (13, 13));
 }
+
 #[gtk::test]
-fn delete_line_removes_cursor_line() {
+fn line_editing() {
     let mut tab = tab_with("one\ntwo\nthree\n");
     tab.place_cursor(4); // start of "two"
     tab.delete_line();
     assert_eq!(tab.text(), "one\nthree\n");
     assert!(tab.dirty);
-}
-#[gtk::test]
-fn move_line_swaps_with_neighbour() {
+
     let mut tab = tab_with("one\ntwo\nthree\n");
     tab.place_cursor(4);
     tab.move_line(-1);
@@ -439,18 +398,14 @@ fn move_line_swaps_with_neighbour() {
     tab.place_cursor(0);
     tab.move_line(-1);
     assert_eq!(tab.text(), "one\ntwo\nthree\n", "top line: no-op");
-}
-#[gtk::test]
-fn toggle_comment_round_trips() {
+
     let mut tab = tab_with("let x = 1;\nlet y = 2;\n");
     tab.place_cursor(0);
     tab.toggle_comment();
     assert_eq!(tab.text(), "// let x = 1;\nlet y = 2;\n");
     tab.toggle_comment();
     assert_eq!(tab.text(), "let x = 1;\nlet y = 2;\n");
-}
-#[gtk::test]
-fn select_next_occurrence_advances_and_wraps() {
+
     let mut tab = tab_with("foo bar foo baz foo");
     tab.place_cursor(3); // end of first "foo"
     tab.select_next_occurrence();
@@ -470,20 +425,7 @@ fn select_next_occurrence_advances_and_wraps() {
     let (s, e) = tab.buffer.selection_bounds().unwrap();
     assert_eq!((s.offset(), e.offset()), (16, 19), "forward again");
 }
-#[gtk::test]
-fn tie_breaks_to_earliest_occurrence() {
-    let mut tab = tab_with("apple apply ap");
-    tab.place_cursor(tab.text().len());
-    assert!(tab.maybe_suggest(2));
-    assert!(
-        tab.text().ends_with("apple"),
-        "earliest of equal-frequency candidates wins: {}",
-        tab.text()
-    );
-}
 
-/// Compare representative lexical contexts where GtkSourceView exposes
-/// context classes. This is coverage, not a claim of full parity.
 #[gtk::test]
 fn representative_gtk_and_preview_language_cases() {
     initialxy_text::install_language_specs();

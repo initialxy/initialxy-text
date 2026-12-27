@@ -3,7 +3,7 @@ use initialxy_text::language::*;
 use std::path::Path;
 
 #[test]
-fn extension_table() {
+fn registry_lookups_and_names() {
     // (filename, expected id) — case-insensitive, aliases included.
     for (name, expected) in [
         ("a.py", Some("python3")),
@@ -43,26 +43,16 @@ fn extension_table() {
     ] {
         assert_eq!(language_for_path(Path::new(name)), expected, "{name}");
     }
-}
-#[test]
-fn language_names_derives_from_table() {
-    let names = language_names();
-    assert_eq!(names[0], ("Plain Text", ""));
-    assert_eq!(names.len(), languages().len() + 1);
-    assert!(names.contains(&("JSON", "json")));
-    assert!(names.contains(&("TypeScript", "js")));
-    // Every table entry is reachable by name and id.
-    for lang in languages() {
-        assert!(names.contains(&(lang.name, lang.id)));
+    // Special filenames and shebangs.
+    for (name, expected) in [
+        ("Makefile", Some("makefile")),
+        ("Dockerfile", Some("docker")),
+        ("CMakeLists.txt", Some("cmake")),
+        ("Rakefile", Some("ruby")),
+        ("a.py", Some("python3")),
+    ] {
+        assert_eq!(language_for_filename(name), expected, "{name}");
     }
-}
-#[test]
-fn filename_and_shebang() {
-    assert_eq!(language_for_filename("Makefile"), Some("makefile"));
-    assert_eq!(language_for_filename("Dockerfile"), Some("docker"));
-    assert_eq!(language_for_filename("CMakeLists.txt"), Some("cmake"));
-    assert_eq!(language_for_filename("Rakefile"), Some("ruby"));
-    assert_eq!(language_for_filename("a.py"), Some("python3"));
     for (shebang, expected) in [
         ("#!/usr/bin/env python3\n", Some("python3")),
         ("#!/bin/bash\n", Some("sh")),
@@ -79,7 +69,17 @@ fn filename_and_shebang() {
     ] {
         assert_eq!(language_for_shebang(shebang), expected, "{shebang}");
     }
+    // The name list derives from the same table, with Plain Text first.
+    let names = language_names();
+    assert_eq!(names[0], ("Plain Text", ""));
+    assert_eq!(names.len(), languages().len() + 1);
+    assert!(names.contains(&("JSON", "json")));
+    assert!(names.contains(&("TypeScript", "js")));
+    for lang in languages() {
+        assert!(names.contains(&(lang.name, lang.id)));
+    }
 }
+
 #[test]
 fn registry_aliases_resolve_consistently() {
     for lang in languages() {
@@ -133,7 +133,8 @@ fn every_visible_spec_has_an_editor_entry() {
 }
 
 #[test]
-fn markdown_aliases_cover_supported_languages() {
+fn markdown_registry() {
+    // Every language resolves by name, id, and extension; plus aliases.
     for lang in languages() {
         for alias in [lang.name, lang.id] {
             assert!(
@@ -161,10 +162,8 @@ fn markdown_aliases_cover_supported_languages() {
     ] {
         assert_eq!(markdown_language_id(alias), Some(expected));
     }
-}
-
-#[test]
-fn markdown_keywords_cover_representative_languages() {
+    // Curated keywords: present where expected, absent where they
+    // would leak from another language.
     fn has_keyword(lang: &str, keyword: &str) -> bool {
         markdown_keywords(lang)
             .iter()

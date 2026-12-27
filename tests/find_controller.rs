@@ -6,43 +6,27 @@ use initialxy_text::features::find::{
 use initialxy_text::workspace::LeafId;
 
 #[test]
-fn enter_in_find_entry_finds_next_and_shift_finds_prev() {
-    assert_eq!(
-        enter_action(true, false, false, false),
-        Some(FindAction::Next)
-    );
-    assert_eq!(
-        enter_action(true, false, false, true),
-        Some(FindAction::Prev)
-    );
-    // Ctrl+Enter on the find entry keeps the old Next behaviour.
-    assert_eq!(
-        enter_action(true, true, false, false),
-        Some(FindAction::Next)
-    );
-}
-
-#[test]
-fn enter_in_replace_entry_replaces_current_match() {
-    assert_eq!(
-        enter_action(false, false, false, false),
-        Some(FindAction::ReplaceOne)
-    );
-    // Shift+Enter (and other modified Enters) stay unhandled there.
-    assert_eq!(enter_action(false, false, false, true), None);
-    assert_eq!(enter_action(false, true, false, false), None);
-}
-
-#[test]
-fn enter_chords_work_from_either_entry() {
-    for is_find in [true, false] {
+fn enter_actions() {
+    // (is_find_entry, ctrl, alt, shift, expected)
+    for (is_find, ctrl, alt, shift, expected) in [
+        (true, false, false, false, Some(FindAction::Next)),
+        (true, false, false, true, Some(FindAction::Prev)),
+        // Ctrl+Enter on the find entry keeps the old Next behaviour.
+        (true, true, false, false, Some(FindAction::Next)),
+        (false, false, false, false, Some(FindAction::ReplaceOne)),
+        // Shift+Enter (and other modified Enters) stay unhandled there.
+        (false, false, false, true, None),
+        (false, true, false, false, None),
+        // Ctrl+Alt chords work from either entry.
+        (true, true, true, false, Some(FindAction::ReplaceOne)),
+        (false, true, true, false, Some(FindAction::ReplaceOne)),
+        (true, true, false, true, Some(FindAction::ReplaceAll)),
+        (false, true, false, true, Some(FindAction::ReplaceAll)),
+    ] {
         assert_eq!(
-            enter_action(is_find, true, true, false),
-            Some(FindAction::ReplaceOne)
-        );
-        assert_eq!(
-            enter_action(is_find, true, false, true),
-            Some(FindAction::ReplaceAll)
+            enter_action(is_find, ctrl, alt, shift),
+            expected,
+            "is_find={is_find} ctrl={ctrl} alt={alt} shift={shift}"
         );
     }
 }
@@ -55,18 +39,16 @@ fn tab_from_find_entry_jumps_to_replace_only_when_shown() {
 }
 
 #[gtk::test]
-fn find_bar_margins_are_uniform() {
+fn find_bar_layout() {
     let controller = FindController::new(LeafId(1));
     let container = controller.container();
-    assert_eq!(container.property::<i32>("margin-top"), FIND_BAR_MARGIN);
-    assert_eq!(container.property::<i32>("margin-bottom"), FIND_BAR_MARGIN);
-    assert_eq!(container.property::<i32>("margin-start"), FIND_BAR_MARGIN);
-    assert_eq!(container.property::<i32>("margin-end"), FIND_BAR_MARGIN);
-}
-
-#[gtk::test]
-fn error_label_is_left_aligned() {
-    let controller = FindController::new(LeafId(1));
+    for property in ["margin-top", "margin-bottom", "margin-start", "margin-end"] {
+        assert_eq!(
+            container.property::<i32>(property),
+            FIND_BAR_MARGIN,
+            "{property}"
+        );
+    }
     let error_label = controller.error_label();
     assert_eq!(error_label.halign(), gtk::Align::Start);
     assert_eq!(error_label.xalign(), 0.0);

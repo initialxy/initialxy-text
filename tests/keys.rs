@@ -2,25 +2,30 @@ use gtk4 as gtk;
 use initialxy_text::keys::{digit, letter};
 
 #[test]
-fn letter_matches_keyval_not_produced_character() {
-    // Layout independence: the keyval for the Latin 'n' key is the
-    // same on every layout, even when the produced character is not.
-    assert_eq!(letter(gtk::gdk::Key::n), Some('n'));
-    assert_eq!(letter(gtk::gdk::Key::N), Some('n'));
-    assert_eq!(letter(gtk::gdk::Key::k), Some('k'));
-    assert_eq!(letter(gtk::gdk::Key::K), Some('k'));
-    assert_eq!(letter(gtk::gdk::Key::z), Some('z'));
-    assert_eq!(letter(gtk::gdk::Key::Return), None);
-    assert_eq!(letter(gtk::gdk::Key::Tab), None);
-    assert_eq!(letter(gtk::gdk::Key::slash), None);
-    assert_eq!(letter(gtk::gdk::Key::_1), None);
-}
-
-#[test]
-fn digit_matches_top_row_keyvals() {
-    assert_eq!(digit(gtk::gdk::Key::_0), Some(0));
-    assert_eq!(digit(gtk::gdk::Key::_1), Some(1));
-    assert_eq!(digit(gtk::gdk::Key::_9), Some(9));
-    assert_eq!(digit(gtk::gdk::Key::n), None);
-    assert_eq!(digit(gtk::gdk::Key::minus), None);
+fn keyval_helpers_are_layout_independent() {
+    // Letter/digit matching uses the raw keyval, not the produced
+    // character: Latin letters and digits have keysyms equal to their
+    // ASCII codes on every layout.
+    for (keyval, expected) in [
+        (gtk::gdk::Key::n, Some('n')),
+        (gtk::gdk::Key::N, Some('n')),
+        (gtk::gdk::Key::k, Some('k')),
+        (gtk::gdk::Key::K, Some('k')),
+        (gtk::gdk::Key::z, Some('z')),
+        (gtk::gdk::Key::Return, None),
+        (gtk::gdk::Key::Tab, None),
+        (gtk::gdk::Key::slash, None),
+        (gtk::gdk::Key::_1, None),
+    ] {
+        assert_eq!(letter(keyval), expected, "{keyval:?}");
+    }
+    for (keyval, expected) in [
+        (gtk::gdk::Key::_0, Some(0)),
+        (gtk::gdk::Key::_1, Some(1)),
+        (gtk::gdk::Key::_9, Some(9)),
+        (gtk::gdk::Key::n, None),
+        (gtk::gdk::Key::minus, None),
+    ] {
+        assert_eq!(digit(keyval), expected, "{keyval:?}");
+    }
 }

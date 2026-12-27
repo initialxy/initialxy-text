@@ -24,7 +24,7 @@ fn resolve_quick_path_expands_home_dotdot_and_absolute() {
 }
 
 #[test]
-fn atomic_save_round_trips_without_temp_file() {
+fn atomic_save_round_trips_and_preserves_mode() {
     let root = std::env::temp_dir().join(format!("initialxy-save-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -33,22 +33,14 @@ fn atomic_save_round_trips_without_temp_file() {
     save_atomic(&path, "new\n").unwrap();
     assert_eq!(load(&path).unwrap(), "new\n");
     assert!(!path.with_file_name("document.txt.tmp").exists());
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[cfg(unix)]
-#[test]
-fn atomic_save_preserves_existing_mode() {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let root = std::env::temp_dir().join(format!("initialxy-mode-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let path = root.join("secret.txt");
-    std::fs::write(&path, "old").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    save_atomic(&path, "new\n").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600); // MetadataExt::mode
-                                                                         // Unique temp names leave no leftovers behind.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save_atomic(&path, "new\n").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+    }
+    // Unique temp names leave no leftovers behind.
     let leftovers: Vec<_> = std::fs::read_dir(&root)
         .unwrap()
         .filter_map(|e| e.ok())

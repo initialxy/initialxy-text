@@ -4,22 +4,67 @@ use initialxy_text::find::{
 use regex::Regex;
 
 #[test]
-fn numbered_and_whole() {
-    let re = Regex::new(r"(\w+)@(\w+)").unwrap();
-    let caps = re.captures("a@b").unwrap();
-    assert_eq!(expand_replacement("$2@$1", &caps), "b@a");
-    assert_eq!(expand_replacement("$0", &caps), "a@b");
-    assert_eq!(expand_replacement("$&", &caps), "a@b");
-    assert_eq!(expand_replacement("${1}!", &caps), "a!");
-    assert_eq!(expand_replacement("$$1", &caps), "$1");
-    assert_eq!(expand_replacement("$9", &caps), ""); // unknown -> empty
-}
-#[test]
-fn named() {
-    let re = Regex::new(r"(?P<user>\w+)@(?P<host>\w+)").unwrap();
-    let caps = re.captures("a@b").unwrap();
-    assert_eq!(expand_replacement("$host/$user", &caps), "b/a");
-    assert_eq!(expand_replacement("${host}", &caps), "b");
+fn expand_replacement_cases() {
+    // (pattern, input, template, expected)
+    for (pattern, input, template, expected) in [
+        // Numbered and whole-match references.
+        (r"(\w+)@(\w+)", "a@b", "$2@$1", "b@a"),
+        (r"(\w+)@(\w+)", "a@b", "$0", "a@b"),
+        (r"(\w+)@(\w+)", "a@b", "$&", "a@b"),
+        (r"(\w+)@(\w+)", "a@b", "${1}!", "a!"),
+        (r"(\w+)@(\w+)", "a@b", "$$1", "$1"),
+        (r"(\w+)@(\w+)", "a@b", "$9", ""), // unknown -> empty
+        // Named references.
+        (r"(?P<user>\w+)@(?P<host>\w+)", "a@b", "$host/$user", "b/a"),
+        (r"(?P<user>\w+)@(?P<host>\w+)", "a@b", "${host}", "b"),
+        // Literal dollars, unterminated braces, and fallbacks.
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "price: $", "price: $"),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "$ ", "$ "),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "${w", "${w"),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "$1x", "abcx"),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "${nope}", ""), // unknown name
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "$$$2", "$42"),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "", ""),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "plain", "plain"),
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "${2}", "42"),
+        // `$12` with only two groups falls back to group 1 + literal `2`.
+        (r"(?P<w>\w+)-(\d+)", "abc-42", "$12", "abc2"),
+        // Two-digit groups when enough groups exist.
+        (
+            r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)",
+            "abcdefghijkl",
+            "$12",
+            "l",
+        ),
+        (
+            r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)",
+            "abcdefghijkl",
+            "$10",
+            "j",
+        ),
+        // Escape sequences: \n / \t / \\ expand, everything else stays literal.
+        (r"(\w+)", "foo", r"a\nb\tc\\d", "a\nb\tc\\d"),
+        (r"(\w+)", "foo", r"\n$1", "\nfoo"),
+        (r"(\w+)", "foo", r"\r", r"\r"),
+        (r"(\w+)", "foo", r"\d", r"\d"),
+        (r"(\w+)", "foo", r"end\", r"end\"),
+        // Case operations, including stacked ops and dropped ops.
+        (r"(\w+)", "hello", r"\u$1", "Hello"),
+        (r"(\w+)", "hello", r"\U$1", "HELLO"),
+        (r"(\w+)", "hello", r"\l$1", "hello"),
+        (r"(\w+)", "hello", r"\L$1", "hello"),
+        (r"(\w+)", "hello", r"\u\u$1", "HEllo"),
+        (r"(\w+)", "hello", r"\u$0", "Hello"),
+        (r"(\w+)", "hello", r"\u", ""),
+        (r"(\w+)", "hello", r"pre \u post", "pre  post"),
+    ] {
+        let caps = Regex::new(pattern).unwrap().captures(input).unwrap();
+        assert_eq!(
+            expand_replacement(template, &caps),
+            expected,
+            "{pattern:?} on {input:?} with {template:?}"
+        );
+    }
 }
 #[test]
 fn build_regex_cases() {
@@ -78,49 +123,6 @@ fn is_multiline_detection() {
     assert!(!is_multiline(r"a\nb", false));
 }
 #[test]
-fn expand_edge_cases() {
-    let re = Regex::new(r"(?P<w>\w+)-(\d+)").unwrap();
-    let caps = re.captures("abc-42").unwrap();
-    // $ followed by nothing / space is literal.
-    assert_eq!(expand_replacement("price: $", &caps), "price: $");
-    assert_eq!(expand_replacement("$ ", &caps), "$ ");
-    // Unterminated ${ is literal.
-    assert_eq!(expand_replacement("${w", &caps), "${w");
-    // $1x: single digit then literal x.
-    assert_eq!(expand_replacement("$1x", &caps), "abcx");
-    // Unknown named group -> empty.
-    assert_eq!(expand_replacement("${nope}", &caps), "");
-    // $$ collapses, then $2 still expands.
-    assert_eq!(expand_replacement("$$$2", &caps), "$42");
-    // Empty template / no dollars.
-    assert_eq!(expand_replacement("", &caps), "");
-    assert_eq!(expand_replacement("plain", &caps), "plain");
-    // ${2} braced numeric.
-    assert_eq!(expand_replacement("${2}", &caps), "42");
-    // `$12` with only two groups falls back to group 1 + literal `2`.
-    assert_eq!(expand_replacement("$12", &caps), "abc2");
-}
-#[test]
-fn expand_two_digit_group() {
-    let re = Regex::new(r"(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)").unwrap();
-    let caps = re.captures("abcdefghijkl").unwrap();
-    assert_eq!(expand_replacement("$12", &caps), "l");
-    assert_eq!(expand_replacement("$10", &caps), "j");
-}
-#[test]
-fn expand_escapes() {
-    let re = Regex::new(r"(\w+)").unwrap();
-    let caps = re.captures("foo").unwrap();
-    // \n / \t insert a real newline / tab; \\ inserts one backslash.
-    assert_eq!(expand_replacement(r"a\nb\tc\\d", &caps), "a\nb\tc\\d");
-    assert_eq!(expand_replacement(r"\n$1", &caps), "\nfoo");
-    // Everything else stays literal: VS Code does not expand \r.
-    assert_eq!(expand_replacement(r"\r", &caps), r"\r");
-    assert_eq!(expand_replacement(r"\d", &caps), r"\d");
-    // A trailing backslash is literal.
-    assert_eq!(expand_replacement(r"end\", &caps), r"end\");
-}
-#[test]
 fn compile_and_expand_template_pick_the_mode() {
     // `compile` reports multiline-ness from the pattern itself, and
     // `expand_template` expands only in regex mode.
@@ -151,19 +153,4 @@ fn compile_and_expand_template_pick_the_mode() {
     let caps = Regex::new(r"(\w+)").unwrap().captures("foo").unwrap();
     assert_eq!(expand_template(r"$1\n", &caps, true), "foo\n");
     assert_eq!(expand_template(r"$1\n", &caps, false), r"$1\n");
-}
-#[test]
-fn expand_case_ops() {
-    let re = Regex::new(r"(\w+)").unwrap();
-    let caps = re.captures("hello").unwrap();
-    assert_eq!(expand_replacement(r"\u$1", &caps), "Hello");
-    assert_eq!(expand_replacement(r"\U$1", &caps), "HELLO");
-    assert_eq!(expand_replacement(r"\l$1", &caps), "hello");
-    assert_eq!(expand_replacement(r"\L$1", &caps), "hello");
-    // Stacked ops: first two chars upper-cased, the rest untouched.
-    assert_eq!(expand_replacement(r"\u\u$1", &caps), "HEllo");
-    // Ops apply to $0 too, and are dropped when no $ reference follows.
-    assert_eq!(expand_replacement(r"\u$0", &caps), "Hello");
-    assert_eq!(expand_replacement(r"\u", &caps), "");
-    assert_eq!(expand_replacement(r"pre \u post", &caps), "pre  post");
 }

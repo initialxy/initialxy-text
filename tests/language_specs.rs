@@ -2,8 +2,8 @@ use gtk4 as gtk;
 use initialxy_text::install_language_specs;
 use initialxy_text::lang_specs;
 
-#[test]
-fn generated_specs_are_unique_and_complete() {
+#[gtk::test]
+fn language_specs_are_complete_and_load() {
     // build.rs generates SPECS from data/language-specs/: no
     // duplicates, and every bundled file is present.
     let mut names: Vec<&str> = lang_specs::SPECS.iter().map(|(n, _)| *n).collect();
@@ -14,10 +14,7 @@ fn generated_specs_are_unique_and_complete() {
     assert!(lang_specs::SPECS
         .iter()
         .all(|(_, contents)| !contents.is_empty()));
-}
 
-#[gtk::test]
-fn language_specs_load() {
     install_language_specs();
     let cache = dirs::cache_dir()
         .unwrap()

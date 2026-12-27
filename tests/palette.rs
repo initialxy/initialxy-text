@@ -33,6 +33,13 @@ fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
     palette.complete_tab();
     assert_eq!(palette.entry.text().as_str(), "src/");
     assert!(palette.is_visible(), "palette must stay open on Tab");
+    // Completion leaves the cursor at the end, unselected.
+    palette.entry.grab_focus();
+    assert_eq!(
+        gtk::prelude::EditableExt::selection_bounds(&palette.entry),
+        None,
+        "no selection may remain after completion"
+    );
     // Next segment filters inside src/.
     palette.entry.set_text("src/ma");
     palette.refresh();
@@ -58,69 +65,24 @@ fn quick_open_prefix_matches_are_ranked_before_substring_matches() {
 }
 
 #[gtk::test]
-fn quick_open_explicit_selection_tab_uses_selected_nested_directory() {
+fn quick_open_explicit_selection_uses_the_selected_row() {
     let (mut palette, root) = quick_open_fixture();
+    // Directory: Tab uses the selected row, not a fresh prefix search.
     palette.entry.set_text("src/s");
     palette.refresh();
-    // The first row is the implicit prefix match; move to another row and
-    // ensure Tab uses that row rather than running another prefix search.
     palette.move_selection(1);
     let selected = palette.selected_item().unwrap();
     palette.complete_tab();
     let expected = format!("src/{}/", selected.label.trim_end_matches('/'));
     assert_eq!(palette.entry.text().as_str(), expected);
     assert_eq!(palette.quick_open_dir(), root);
-
     palette.entry.set_text("src/s");
     palette.refresh();
     palette.move_selection(1);
     assert_eq!(palette.enter_quick_open(), None);
     assert_eq!(palette.entry.text().as_str(), expected);
     assert_eq!(palette.quick_open_dir(), root);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[gtk::test]
-fn quick_open_empty_final_segment_tab_and_enter_use_highlighted_row() {
-    let (mut palette, root) = quick_open_fixture();
-    palette.entry.set_text("src/");
-    palette.refresh();
-    let first = palette.selected_item().unwrap();
-    assert_eq!(first.label, "sub/");
-    palette.complete_tab();
-    assert_eq!(palette.entry.text().as_str(), "src/sub/");
-    assert_eq!(palette.quick_open_dir(), root);
-
-    palette.entry.set_text("src/");
-    palette.refresh();
-    assert_eq!(palette.enter_quick_open(), None);
-    assert_eq!(palette.entry.text().as_str(), "src/sub/");
-    assert_eq!(palette.quick_open_dir(), root);
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[gtk::test]
-fn quick_open_empty_final_segment_file_enter_opens_and_tab_populates() {
-    let (mut palette, root) = quick_open_fixture();
-    palette.entry.set_text("src/szz/");
-    palette.refresh();
-    assert_eq!(palette.selected_item().unwrap().label, "test.md");
-    assert_eq!(
-        palette.enter_quick_open(),
-        Some(PaletteTarget::OpenPath(root.join("src/szz/test.md")))
-    );
-
-    palette.entry.set_text("src/szz/");
-    palette.refresh();
-    palette.complete_tab();
-    assert_eq!(palette.entry.text().as_str(), "src/szz/test.md");
-    assert!(palette.is_visible());
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[gtk::test]
-fn quick_open_explicit_file_selection_enter_opens_and_tab_populates() {
-    let (mut palette, root) = quick_open_fixture();
+    // File: Enter opens the selected file, Tab only populates it.
     palette.entry.set_text("src/ma");
     palette.refresh();
     palette.move_selection(1);
@@ -133,7 +95,6 @@ fn quick_open_explicit_file_selection_enter_opens_and_tab_populates() {
         palette.enter_quick_open(),
         Some(PaletteTarget::OpenPath(path.clone()))
     );
-
     palette.entry.set_text("src/ma");
     palette.refresh();
     palette.move_selection(1);
@@ -143,6 +104,38 @@ fn quick_open_explicit_file_selection_enter_opens_and_tab_populates() {
         palette.is_visible(),
         "Tab populates a file without opening it"
     );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[gtk::test]
+fn quick_open_empty_final_segment_uses_highlighted_row() {
+    let (mut palette, root) = quick_open_fixture();
+    // Directory: Tab and Enter both take the highlighted row.
+    palette.entry.set_text("src/");
+    palette.refresh();
+    let first = palette.selected_item().unwrap();
+    assert_eq!(first.label, "sub/");
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/sub/");
+    assert_eq!(palette.quick_open_dir(), root);
+    palette.entry.set_text("src/");
+    palette.refresh();
+    assert_eq!(palette.enter_quick_open(), None);
+    assert_eq!(palette.entry.text().as_str(), "src/sub/");
+    assert_eq!(palette.quick_open_dir(), root);
+    // File: Enter opens it, Tab only populates the path.
+    palette.entry.set_text("src/szz/");
+    palette.refresh();
+    assert_eq!(palette.selected_item().unwrap().label, "test.md");
+    assert_eq!(
+        palette.enter_quick_open(),
+        Some(PaletteTarget::OpenPath(root.join("src/szz/test.md")))
+    );
+    palette.entry.set_text("src/szz/");
+    palette.refresh();
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/szz/test.md");
+    assert!(palette.is_visible());
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -168,22 +161,6 @@ fn quick_open_mouse_directory_populates_instead_of_cd() {
 }
 
 #[gtk::test]
-fn quick_open_completion_leaves_cursor_at_end_unselected() {
-    let (mut palette, root) = quick_open_fixture();
-    palette.entry.set_text("sr");
-    palette.refresh();
-    palette.complete_tab();
-    assert_eq!(palette.entry.text().as_str(), "src/");
-    palette.entry.grab_focus();
-    assert_eq!(
-        gtk::prelude::EditableExt::selection_bounds(&palette.entry),
-        None,
-        "no selection may remain after completion"
-    );
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[gtk::test]
 fn quick_open_enter_on_directory_extends_path_and_on_file_opens() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("src");
@@ -202,27 +179,21 @@ fn quick_open_enter_on_directory_extends_path_and_on_file_opens() {
 }
 
 #[gtk::test]
-fn quick_open_cd_rebases_and_dotdot_navigates() {
+fn quick_open_cd_rebases_and_persists() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("cd src");
     assert_eq!(palette.enter_quick_open(), None);
     assert_eq!(palette.quick_open_dir(), root.join("src"));
     assert_eq!(palette.entry.text().as_str(), "");
+    // `..` resolves against the rebased directory.
     palette.entry.set_text("../README.md");
     assert_eq!(
         palette.enter_quick_open(),
         Some(PaletteTarget::OpenPath(root.join("README.md")))
     );
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[gtk::test]
-fn quick_open_cd_persists_across_reopenings() {
-    let (mut palette, root) = quick_open_fixture();
+    // Reopening Quick Open must not forget the `cd` directory.
     palette.entry.set_text("cd src");
     assert_eq!(palette.enter_quick_open(), None);
-    assert_eq!(palette.quick_open_dir(), root.join("src"));
-    // Reopening Quick Open must not forget the `cd` directory.
     palette.close();
     palette.open(PaletteMode::QuickOpen);
     palette.refresh();
@@ -261,40 +232,37 @@ fn apply_word_backward(text: &str, cursor: usize) -> Option<String> {
 }
 
 #[test]
-fn word_backward_range_deletes_one_path_segment() {
-    assert_eq!(apply_word_backward("src/main.rs", 11), Some("src/".into()));
-    assert_eq!(apply_word_backward("src/sub/", 8), Some("src/".into()));
-    assert_eq!(apply_word_backward("src/", 4), Some(String::new()));
-    assert_eq!(apply_word_backward("/usr/local/", 11), Some("/usr/".into()));
-    assert_eq!(apply_word_backward("../README.md", 12), Some("../".into()));
-    // Mid-word cursor: only the run behind the cursor is removed.
-    assert_eq!(
-        apply_word_backward("src/main.rs", 7),
-        Some("src/n.rs".into())
-    );
-    // Cursor at a segment boundary deletes the preceding segment.
-    assert_eq!(
-        apply_word_backward("src/main.rs", 4),
-        Some("main.rs".into())
-    );
-    assert_eq!(apply_word_backward("", 0), None);
-    assert_eq!(apply_word_backward("src", 0), None);
-}
-
-#[test]
-fn word_backward_range_discards_whitespace_with_the_word() {
-    assert_eq!(apply_word_backward("cd src", 6), Some("cd ".into()));
-    assert_eq!(apply_word_backward("cd ", 3), Some(String::new()));
-    assert_eq!(apply_word_backward("foo bar   ", 10), Some("foo ".into()));
-    // Non-ASCII segments are counted in characters, not bytes.
-    assert_eq!(
-        apply_word_backward("src/ma\u{00f1}ana.rs", 13),
-        Some("src/".into())
-    );
+fn word_backward_range_cases() {
+    // (text, cursor, expected after deleting one word backwards)
+    for (text, cursor, expected) in [
+        ("src/main.rs", 11, Some("src/".to_string())),
+        ("src/sub/", 8, Some("src/".to_string())),
+        ("src/", 4, Some(String::new())),
+        ("/usr/local/", 11, Some("/usr/".to_string())),
+        ("../README.md", 12, Some("../".to_string())),
+        // Mid-word cursor: only the run behind the cursor is removed.
+        ("src/main.rs", 7, Some("src/n.rs".to_string())),
+        // Cursor at a segment boundary deletes the preceding segment.
+        ("src/main.rs", 4, Some("main.rs".to_string())),
+        // Whitespace is discarded with the word.
+        ("cd src", 6, Some("cd ".to_string())),
+        ("cd ", 3, Some(String::new())),
+        ("foo bar   ", 10, Some("foo ".to_string())),
+        // Non-ASCII segments are counted in characters, not bytes.
+        ("src/ma\u{00f1}ana.rs", 13, Some("src/".to_string())),
+        ("", 0, None),
+        ("src", 0, None),
+    ] {
+        assert_eq!(
+            apply_word_backward(text, cursor),
+            expected,
+            "{text:?}@{cursor}"
+        );
+    }
 }
 
 #[gtk::test]
-fn quick_open_alt_backspace_deletes_word_backward_and_refreshes() {
+fn quick_open_alt_backspace() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("src/main.rs");
     gtk::prelude::EditableExt::set_position(&palette.entry, 11);
@@ -315,10 +283,7 @@ fn quick_open_alt_backspace_deletes_word_backward_and_refreshes() {
     assert_eq!(palette.entry.text().as_str(), "");
     assert!(!palette.delete_word_backward(), "empty entry is a no-op");
     let _ = std::fs::remove_dir_all(&root);
-}
 
-#[gtk::test]
-fn quick_open_alt_backspace_uses_cursor_and_selection() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("src/main.rs");
     palette.refresh();
@@ -347,7 +312,7 @@ fn alt_backspace_is_quick_open_only() {
 }
 
 #[test]
-fn quick_open_listing_splits_path_expression() {
+fn palette_pure_helpers() {
     let base = PathBuf::from("/home/user/proj");
     assert_eq!(
         quick_open_listing(&base, "src/ma"),
@@ -363,10 +328,7 @@ fn quick_open_listing_splits_path_expression() {
     );
     assert_eq!(split_cd("cd src"), (true, "src"));
     assert_eq!(split_cd("src"), (false, "src"));
-}
 
-#[test]
-fn palette_targets_remain_typed() {
     let path = PathBuf::from("/tmp/example.rs");
     let item = PaletteItem {
         label: "example.rs".into(),

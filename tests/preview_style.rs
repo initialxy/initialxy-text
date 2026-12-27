@@ -1,12 +1,6 @@
 use gtk4 as gtk;
 use initialxy_text::preview_style::{hex_color, PreviewPalette};
 
-#[gtk::test]
-fn hex_color_uses_rgb_bytes() {
-    let color = gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0);
-    assert_eq!(hex_color(&color), "#336699");
-}
-
 /// Read a scheme style's color through GtkSourceView's public API,
 /// independently of the palette's own resolution helpers.
 fn scheme_color(
@@ -25,6 +19,10 @@ fn scheme_color(
 
 #[gtk::test]
 fn palette_uses_scheme_surface_and_statement_colors() {
+    assert_eq!(
+        hex_color(&gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0)),
+        "#336699"
+    );
     for name in ["Adwaita", "Adwaita-dark"] {
         let scheme = sourceview5::StyleSchemeManager::default()
             .scheme(name)
@@ -88,10 +86,7 @@ fn rule_prefers_thematic_break_over_comment() {
             .as_ref()
             .map(hex_color)
     );
-}
-
-#[gtk::test]
-fn keyword_style_uses_the_existing_statement_fallback() {
+    // A missing keyword style falls back to def:statement.
     let scheme = sourceview5::StyleSchemeManager::default()
         .scheme("Adwaita-dark")
         .expect("Adwaita-dark");

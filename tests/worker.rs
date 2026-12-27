@@ -64,7 +64,7 @@ fn replace_all_job(replace_counter: &Arc<AtomicU64>, document_counter: &Arc<Atom
 }
 
 #[test]
-fn compute_find_returns_char_offsets() {
+fn compute_find_basic_cases() {
     // Non-ASCII: byte offsets would land past the second match.
     assert_eq!(
         compute_find("héllo héllo", &search("héllo", false)).unwrap(),
@@ -78,15 +78,12 @@ fn compute_find_returns_char_offsets() {
         compute_find("no match", &search("zzz", false)).unwrap(),
         Vec::<(usize, usize)>::new()
     );
-}
-
-#[test]
-fn compute_find_invalid_regex_is_error() {
     assert!(compute_find("text", &search("(", true)).is_err());
 }
 
 #[test]
-fn compute_replace_all_expands_groups() {
+fn compute_replace_all_cases() {
+    // Group expansion, and invalid regex is an error.
     assert_eq!(
         compute_replace_all("foo 1 bar 2", &search(r"\d", true), "$0!").unwrap(),
         "foo 1! bar 2!"
@@ -96,12 +93,63 @@ fn compute_replace_all_expands_groups() {
         "1a 2b"
     );
     assert!(compute_replace_all("x", &search("(", true), "").is_err());
+    // `^` / `$` insert at every line start/end, including the final
+    // empty line after a trailing newline.
+    assert_eq!(
+        compute_replace_all("a\nb\nc", &search("^", true), ">> ").unwrap(),
+        ">> a\n>> b\n>> c"
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\nc", &search("$", true), "!").unwrap(),
+        "a!\nb!\nc!"
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\n", &search("^", true), "> ").unwrap(),
+        "> a\n> b\n> "
+    );
+    assert_eq!(
+        compute_replace_all("a\nb\n", &search("$", true), "!").unwrap(),
+        "a!\nb!\n!"
+    );
+    assert_eq!(
+        compute_replace_all("a\nb", &search(r"^(.+)", true), "> $1").unwrap(),
+        "> a\n> b"
+    );
+    // A cross-line match is replaced as one match.
+    assert_eq!(
+        compute_replace_all(
+            "zzz\nabcde\nfg\nxabcde\nfgh",
+            &search(r"^abcde\nfg", true),
+            "X"
+        )
+        .unwrap(),
+        "zzz\nX\nxabcde\nfgh"
+    );
+    // Regex mode: `\n` / `\t` insert real breaks/tabs, `$n` expands.
+    assert_eq!(
+        compute_replace_all("a", &search("a", true), r"a\nb").unwrap(),
+        "a\nb"
+    );
+    assert_eq!(
+        compute_replace_all("foo bar", &search(r"(\w+) (\w+)", true), r"$2\t$1").unwrap(),
+        "bar\tfoo"
+    );
+    // Plain mode: the template is literal, `\n` stays two characters
+    // and `$1` is not a group reference.
+    assert_eq!(
+        compute_replace_all("a", &search("a", false), r"\n$1").unwrap(),
+        r"\n$1"
+    );
+    assert_eq!(
+        compute_replace_all("a a", &search("a", false), r"\t").unwrap(),
+        r"\t \t"
+    );
 }
 
 #[test]
-fn compute_find_line_anchors_and_newline() {
-    // VS Code screenshots: `^abcde\nfg` matches the line 2-3 pair only,
-    // and `fg$` matches line 3 only (not `fgh` on line 5).
+fn compute_find_multiline_cases() {
+    // VS Code: `^abcde\nfg` matches the line 2-3 pair only, and
+    // `fg$` matches line 3 only (not `fgh` on line 5).
     let text = "zzz\nabcde\nfg\nxabcde\nfgh";
     assert_eq!(
         compute_find(text, &search(r"^abcde\nfg", true)).unwrap(),
@@ -127,13 +175,8 @@ fn compute_find_line_anchors_and_newline() {
         compute_find(text, &search("abcde\nfg", false)).unwrap(),
         vec![(4, 12), (14, 22)]
     );
-}
-
-#[test]
-fn compute_find_non_multiline_never_crosses_lines() {
-    // Without a `\n` escape, VS Code searches line by line: `\s`
-    // alone does not match the line break, and `.` / `[^x]` do not
-    // either.
+    // Without a `\n` escape, search is line by line: `\s` alone does
+    // not match the line break, and `.` / `[^x]` do not either.
     assert_eq!(
         compute_find("a\nb", &search(r"a\sb", true)).unwrap(),
         Vec::<(usize, usize)>::new()
@@ -159,77 +202,14 @@ fn compute_find_non_multiline_never_crosses_lines() {
 }
 
 #[test]
-fn compute_replace_all_line_anchors() {
-    // Prefix / suffix tricks: `^` inserts at every line start, `$` at
-    // every line end, including the final empty line.
-    assert_eq!(
-        compute_replace_all("a\nb\nc", &search("^", true), ">> ").unwrap(),
-        ">> a\n>> b\n>> c"
-    );
-    assert_eq!(
-        compute_replace_all("a\nb\nc", &search("$", true), "!").unwrap(),
-        "a!\nb!\nc!"
-    );
-    assert_eq!(
-        compute_replace_all("a\nb\n", &search("^", true), "> ").unwrap(),
-        "> a\n> b\n> "
-    );
-    assert_eq!(
-        compute_replace_all("a\nb\n", &search("$", true), "!").unwrap(),
-        "a!\nb!\n!"
-    );
-    // Anchored capture over every line.
-    assert_eq!(
-        compute_replace_all("a\nb", &search(r"^(.+)", true), "> $1").unwrap(),
-        "> a\n> b"
-    );
-    // A cross-line match is replaced as one match.
-    assert_eq!(
-        compute_replace_all(
-            "zzz\nabcde\nfg\nxabcde\nfgh",
-            &search(r"^abcde\nfg", true),
-            "X"
-        )
-        .unwrap(),
-        "zzz\nX\nxabcde\nfgh"
-    );
-}
-
-#[test]
-fn compute_replace_all_replacement_escapes_are_regex_only() {
-    // Regex mode: `\n` / `\t` insert real breaks/tabs, `$n` expands.
-    assert_eq!(
-        compute_replace_all("a", &search("a", true), r"a\nb").unwrap(),
-        "a\nb"
-    );
-    assert_eq!(
-        compute_replace_all("foo bar", &search(r"(\w+) (\w+)", true), r"$2\t$1").unwrap(),
-        "bar\tfoo"
-    );
-    // Plain mode: the template is literal, `\n` stays two characters
-    // and `$1` is not a group reference.
-    assert_eq!(
-        compute_replace_all("a", &search("a", false), r"\n$1").unwrap(),
-        r"\n$1"
-    );
-    assert_eq!(
-        compute_replace_all("a a", &search("a", false), r"\t").unwrap(),
-        r"\t \t"
-    );
-}
-
-#[test]
-fn replace_all_document_generation_invalidates_pending_job() {
+fn replace_all_generation_tracks_document() {
     let replace = counter();
     let document = counter();
     let job = replace_all_job(&replace, &document);
     assert!(job.is_current());
     document.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    assert!(!job.is_current());
-}
-
-#[test]
-fn replace_all_result_preserves_document_revision() {
+    assert!(!job.is_current(), "document edit invalidates pending job");
+    // A current job's result preserves the document revision.
     let replace = counter();
     let document = counter();
     let result = run_job(replace_all_job(&replace, &document));
@@ -247,19 +227,15 @@ fn replace_all_result_preserves_document_revision() {
 }
 
 #[test]
-fn submit_coalesces_same_kind() {
+fn queue_coalescing_and_currency() {
+    // Latest-wins within the same destination.
     let queue = JobQueue::new();
     let c = counter();
     queue.submit(find_job(&c, 1));
     queue.submit(find_job(&c, 2));
-    // Only the latest find job survives in the queue.
     assert_eq!(queue.pending_kinds(), vec![JobKind::Find]);
-}
-
-#[test]
-fn find_jobs_in_different_panes_are_not_coalesced() {
+    // Different panes are not coalesced.
     let queue = JobQueue::new();
-    let c = counter();
     let mut first = find_job(&c, 1);
     let mut second = find_job(&c, 1);
     if let Job::Find { leaf_id, .. } = &mut first {
@@ -271,10 +247,7 @@ fn find_jobs_in_different_panes_are_not_coalesced() {
     queue.submit(first);
     queue.submit(second);
     assert_eq!(queue.pending_kinds(), vec![JobKind::Find, JobKind::Find]);
-}
-
-#[test]
-fn preview_jobs_coalesce_only_within_the_same_source() {
+    // Preview jobs coalesce only within the same source.
     let queue = JobQueue::new();
     let a = counter();
     let b = counter();
@@ -290,6 +263,21 @@ fn preview_jobs_coalesce_only_within_the_same_source() {
     assert_eq!(sources.len(), 2);
     assert!(sources.contains(&std::path::PathBuf::from("/tmp/a.md")));
     assert!(sources.contains(&std::path::PathBuf::from("/tmp/b.md")));
+    // Discrete Load jobs are never coalesced.
+    let queue = JobQueue::new();
+    queue.submit(Job::Load {
+        uid: TabId(1),
+        path: std::path::PathBuf::from("/tmp/a"),
+    });
+    queue.submit(Job::Load {
+        uid: TabId(2),
+        path: std::path::PathBuf::from("/tmp/b"),
+    });
+    assert_eq!(queue.pending_kinds(), vec![JobKind::Load, JobKind::Load]);
+    // Stale generations are not current.
+    let c = Arc::new(AtomicU64::new(2));
+    assert!(!find_job(&c, 1).is_current());
+    assert!(find_job(&c, 2).is_current());
 }
 
 #[test]
@@ -351,25 +339,4 @@ fn load_missing_file_is_an_error() {
         panic!("expected Load result");
     };
     assert!(outcome.is_err());
-}
-
-#[test]
-fn discrete_jobs_are_not_coalesced() {
-    let queue = JobQueue::new();
-    queue.submit(Job::Load {
-        uid: TabId(1),
-        path: std::path::PathBuf::from("/tmp/a"),
-    });
-    queue.submit(Job::Load {
-        uid: TabId(2),
-        path: std::path::PathBuf::from("/tmp/b"),
-    });
-    assert_eq!(queue.pending_kinds(), vec![JobKind::Load, JobKind::Load]);
-}
-
-#[test]
-fn stale_job_is_not_current() {
-    let c = Arc::new(AtomicU64::new(2));
-    assert!(!find_job(&c, 1).is_current());
-    assert!(find_job(&c, 2).is_current());
 }

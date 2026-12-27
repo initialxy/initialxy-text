@@ -15,7 +15,7 @@ fn table_padding_top(label: &gtk::Label) -> i32 {
     label.style_context().padding().top() as i32
 }
 #[gtk::test]
-fn body_tag_uses_editor_zoom_size() {
+fn preview_typography() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let table = tab.buffer.tag_table();
     let body = table.lookup("body").expect("body tag");
@@ -51,9 +51,7 @@ fn body_tag_uses_editor_zoom_size() {
         codeblock.property::<i32>("pixels-below-lines"),
         code_padding.1
     );
-}
-#[gtk::test]
-fn typography_registry_applies_sizes_and_line_spacing() {
+
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     for body_size in [13.0, 18.0] {
         tab.set_body_size(body_size);
@@ -154,7 +152,7 @@ fn rule_spacing_is_layout_owned_and_zoom_aware() {
 }
 
 #[gtk::test]
-fn prose_and_code_lines_share_preview_line_height() {
+fn preview_line_height() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_default_size(800, 600);
@@ -179,9 +177,7 @@ fn prose_and_code_lines_share_preview_line_height() {
         (prose - code).abs() <= 1,
         "prose line height {prose} should match code line height {code}"
     );
-}
-#[gtk::test]
-fn wrapped_prose_uses_preview_line_height() {
+
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_default_size(300, 600);
@@ -216,21 +212,21 @@ fn wrapped_prose_uses_preview_line_height() {
         "wrapped line delta {wrapped} should be near the {expected}px preview line height"
     );
 }
+
 #[test]
-fn rule_spacing_scales_with_base_size() {
+fn padding_scales_with_base_size() {
     assert_eq!(rule_padding(13.0), (8, 8));
     assert_eq!(rule_padding(20.0), (12, 12));
     assert!(rule_padding(20.0).0 > rule_padding(13.0).0);
-}
-#[test]
-fn table_padding_scales_with_base_size() {
+
     assert_eq!(table_padding(13.0), (6, 8));
     assert!(table_padding(20.0).0 > table_padding(13.0).0);
     assert!(table_padding(20.0).1 > table_padding(13.0).1);
     assert!(table_padding_css(20.0).contains("9px 12px"));
 }
+
 #[gtk::test]
-fn render_basic() {
+fn rendered_content() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
     let start = tab.buffer.start_iter();
@@ -257,7 +253,44 @@ fn render_basic() {
         text.contains("image:"),
         "remote image placeholder missing: {text}"
     );
+
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    render(
+        &tab,
+        "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",
+    );
+    let t = rendered_text(&tab);
+    assert!(
+        t.contains("first") && t.contains("second"),
+        "ordered list missing: {t}"
+    );
+    let grids = tab.table_grids.borrow().clone();
+    assert_eq!(grids.len(), 1);
+    let cell_text = grid_labels(&grids[0])
+        .iter()
+        .map(|label| label.text().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        cell_text.contains("alpha") && cell_text.contains("9"),
+        "table cells missing: {cell_text}"
+    );
+
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    render(&tab, "");
+    assert_eq!(rendered_text(&tab), "", "empty input should render empty");
+    render(&tab, "![alt](missing-image-xyz.png)\n");
+    let t = rendered_text(&tab);
+    assert!(
+        t.contains("image:"),
+        "missing local image should fall back to placeholder: {t}"
+    );
+    let offset = t.find("image:").unwrap() as i32 + 1;
+    let tags = tag_names_at(&tab, offset);
+    assert!(tags.contains(&"body".to_string()));
+    assert!(tags.contains(&"muted".to_string()));
 }
+
 fn grid_labels(grid: &gtk::Grid) -> Vec<gtk::Label> {
     let mut labels = Vec::new();
     let mut child = grid.first_child();
@@ -308,7 +341,7 @@ fn tag_names_at(tab: &PreviewTab, offset: i32) -> Vec<String> {
         .collect()
 }
 #[gtk::test]
-fn heading_levels_get_tags() {
+fn rendered_block_and_inline_tags() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     render(&tab, "# H1\n\n## H2\n\n### H3\n");
     assert!(
@@ -328,9 +361,7 @@ fn heading_levels_get_tags() {
         tag_names_at(&tab, h3_off).contains(&"h3".to_string()),
         "h3 tag missing"
     );
-}
-#[gtk::test]
-fn code_blocks_and_inline() {
+
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
     // The block is tracked as one contiguous range for the
@@ -351,9 +382,40 @@ fn code_blocks_and_inline() {
         "inline code tag missing: {:?}",
         tag_names_at(&tab, ioff)
     );
+
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    render(
+        &tab,
+        "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
+    );
+    let t = rendered_text(&tab);
+    assert!(t.contains("quoted words"), "quote missing: {t}");
+    assert!(t.contains("Example"), "link text missing: {t}");
+    assert!(t.contains("italic"), "emphasis missing: {t}");
+    let off = t.find("quoted").unwrap() as i32;
+    assert!(
+        tag_names_at(&tab, off).contains(&"quote".to_string()),
+        "quote tag missing: {:?}",
+        tag_names_at(&tab, off)
+    );
+    let loff = t.find("Example").unwrap() as i32;
+    assert!(
+        tag_names_at(&tab, loff).contains(&"link".to_string()),
+        "link tag missing: {:?}",
+        tag_names_at(&tab, loff)
+    );
+    let ranges = tab.link_ranges.borrow();
+    assert_eq!(ranges.len(), 1);
+    assert_eq!(ranges[0].2, "https://example.com");
+    assert_eq!(
+        link_at_offset(&ranges, loff),
+        Some("https://example.com".to_string())
+    );
+    assert_eq!(link_at_offset(&ranges, ranges[0].0 - 1), None);
 }
+
 #[gtk::test]
-fn empty_code_block_gets_panel_geometry() {
+fn code_panel_geometry() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_default_size(480, 240);
@@ -378,10 +440,7 @@ fn empty_code_block_gets_panel_geometry() {
     )
     .expect("empty code panel geometry");
     assert!(panel.height > 0.0);
-}
 
-#[gtk::test]
-fn wrapped_code_panel_covers_display_lines() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_default_size(320, 240);
@@ -429,10 +488,7 @@ fn wrapped_code_panel_covers_display_lines() {
         "wrapped panel height={} expected={expected_height}",
         panel.height
     );
-}
 
-#[gtk::test]
-fn narrow_preview_wraps_long_code() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     tab.container
         .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
@@ -470,7 +526,7 @@ fn narrow_preview_wraps_long_code() {
 }
 
 #[gtk::test]
-fn narrow_preview_table_stays_within_allocation() {
+fn table_layout() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     tab.container
         .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
@@ -507,82 +563,7 @@ fn narrow_preview_table_stays_within_allocation() {
     assert!(grid_labels(grid)
         .iter()
         .all(|label| label.width_chars() == 1));
-}
 
-#[gtk::test]
-fn quote_link_and_emphasis() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    render(
-        &tab,
-        "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
-    );
-    let t = rendered_text(&tab);
-    assert!(t.contains("quoted words"), "quote missing: {t}");
-    assert!(t.contains("Example"), "link text missing: {t}");
-    assert!(t.contains("italic"), "emphasis missing: {t}");
-    let off = t.find("quoted").unwrap() as i32;
-    assert!(
-        tag_names_at(&tab, off).contains(&"quote".to_string()),
-        "quote tag missing: {:?}",
-        tag_names_at(&tab, off)
-    );
-    let loff = t.find("Example").unwrap() as i32;
-    assert!(
-        tag_names_at(&tab, loff).contains(&"link".to_string()),
-        "link tag missing: {:?}",
-        tag_names_at(&tab, loff)
-    );
-    let ranges = tab.link_ranges.borrow();
-    assert_eq!(ranges.len(), 1);
-    assert_eq!(ranges[0].2, "https://example.com");
-    assert_eq!(
-        link_at_offset(&ranges, loff),
-        Some("https://example.com".to_string())
-    );
-    assert_eq!(link_at_offset(&ranges, ranges[0].0 - 1), None);
-}
-#[gtk::test]
-fn empty_and_missing_image() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    render(&tab, "");
-    assert_eq!(rendered_text(&tab), "", "empty input should render empty");
-    render(&tab, "![alt](missing-image-xyz.png)\n");
-    let t = rendered_text(&tab);
-    assert!(
-        t.contains("image:"),
-        "missing local image should fall back to placeholder: {t}"
-    );
-    let offset = t.find("image:").unwrap() as i32 + 1;
-    let tags = tag_names_at(&tab, offset);
-    assert!(tags.contains(&"body".to_string()));
-    assert!(tags.contains(&"muted".to_string()));
-}
-#[gtk::test]
-fn ordered_list_and_table_cells() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    render(
-        &tab,
-        "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",
-    );
-    let t = rendered_text(&tab);
-    assert!(
-        t.contains("first") && t.contains("second"),
-        "ordered list missing: {t}"
-    );
-    let grids = tab.table_grids.borrow().clone();
-    assert_eq!(grids.len(), 1);
-    let cell_text = grid_labels(&grids[0])
-        .iter()
-        .map(|label| label.text().to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(
-        cell_text.contains("alpha") && cell_text.contains("9"),
-        "table cells missing: {cell_text}"
-    );
-}
-#[gtk::test]
-fn table_grid_layout_zoom_and_refresh() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_child(Some(&tab.container));
@@ -642,6 +623,7 @@ fn table_grid_layout_zoom_and_refresh() {
     assert!(tab.table_grids.borrow().is_empty());
     assert!(grid.parent().is_none(), "old grid should be detached");
 }
+
 #[gtk::test]
 fn long_preview_scrolls_with_backing_in_place() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -681,7 +663,7 @@ fn long_preview_scrolls_with_backing_in_place() {
 }
 
 #[gtk::test]
-fn link_click_hit_testing_uses_preview_coordinates() {
+fn link_click_hit_testing() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     render(&tab, "[Example](https://example.com)\n");
     let window = gtk::Window::new();
@@ -713,10 +695,51 @@ fn link_click_hit_testing_uses_preview_coordinates() {
         link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
         Some("https://example.com".to_string())
     );
+
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let markdown = format!(
+        "{}\n[Example](https://example.com)\n",
+        (0..80)
+            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
+            .collect::<String>()
+    );
+    render(&tab, &markdown);
+    let window = gtk::Window::new();
+    window.set_default_size(480, 240);
+    window.set_child(Some(&tab.container));
+    window.present();
+    let context = glib::MainContext::default();
+    let drain = || {
+        for _ in 0..40 {
+            context.iteration(false);
+        }
+    };
+    drain();
+    let link_offset = tab.link_ranges.borrow()[0].0 + 2;
+    let iter = tab.buffer.iter_at_offset(link_offset);
+    let location = tab.view.iter_location(&iter);
+    let adjustment = tab.scrolled.vadjustment();
+    let lower = adjustment.lower();
+    let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
+    adjustment.set_value((location.y() as f64).clamp(lower, upper));
+    drain();
+    assert!(adjustment.value() > 0.0);
+    let point = preview_point_for_offset(&tab, link_offset);
+    let offset = preview_offset_at_location(
+        &tab.view,
+        &tab.container,
+        point.x() as f64,
+        point.y() as f64,
+    );
+    assert_eq!(offset, Some(link_offset));
+    assert_eq!(
+        link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
+        Some("https://example.com".to_string())
+    );
 }
 
 #[gtk::test]
-fn decoration_geometry_tracks_scroll() {
+fn decoration_layout() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let markdown = format!(
         "```rust\nlet x = 1;\nlet y = 2;\n```\n\n---\n\n{}",
@@ -798,28 +821,7 @@ fn decoration_geometry_tracks_scroll() {
             ((before_rule + before_value) - (after_rule + after_value)).abs() <= 2.0,
             "rule drifted: before={before_rule}, after={after_rule}, scroll={before_value}->{after_value}"
         );
-}
 
-#[test]
-fn image_cache_is_capped() {
-    let mut cache = initialxy_text::preview_view::ImageCache::new();
-    for i in 0..(initialxy_text::preview_view::IMAGE_CACHE_CAP + 5) {
-        initialxy_text::preview_view::insert_image_cache(
-            &mut cache,
-            PathBuf::from(format!("/tmp/img-{i}.png")),
-            None,
-            None,
-        );
-    }
-    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
-    // Re-inserting an existing entry does not evict others.
-    let existing = cache.keys().next().unwrap().clone();
-    initialxy_text::preview_view::insert_image_cache(&mut cache, existing, None, None);
-    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
-}
-
-#[gtk::test]
-fn decoration_column_respects_parent_allocation() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let window = gtk::Window::new();
     window.set_default_size(320, 240);
@@ -859,6 +861,24 @@ fn decoration_column_respects_parent_allocation() {
         tab.view.width(),
         tab.scrolled.width()
     );
+}
+
+#[test]
+fn image_cache_is_capped() {
+    let mut cache = initialxy_text::preview_view::ImageCache::new();
+    for i in 0..(initialxy_text::preview_view::IMAGE_CACHE_CAP + 5) {
+        initialxy_text::preview_view::insert_image_cache(
+            &mut cache,
+            PathBuf::from(format!("/tmp/img-{i}.png")),
+            None,
+            None,
+        );
+    }
+    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
+    // Re-inserting an existing entry does not evict others.
+    let existing = cache.keys().next().unwrap().clone();
+    initialxy_text::preview_view::insert_image_cache(&mut cache, existing, None, None);
+    assert_eq!(cache.len(), initialxy_text::preview_view::IMAGE_CACHE_CAP);
 }
 
 #[gtk::test]
@@ -923,51 +943,7 @@ fn reparent_preserves_preview_links_tables_and_selection() {
 }
 
 #[gtk::test]
-fn link_click_hit_testing_after_scrolling() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-    let markdown = format!(
-        "{}\n[Example](https://example.com)\n",
-        (0..80)
-            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-            .collect::<String>()
-    );
-    render(&tab, &markdown);
-    let window = gtk::Window::new();
-    window.set_default_size(480, 240);
-    window.set_child(Some(&tab.container));
-    window.present();
-    let context = glib::MainContext::default();
-    let drain = || {
-        for _ in 0..40 {
-            context.iteration(false);
-        }
-    };
-    drain();
-    let link_offset = tab.link_ranges.borrow()[0].0 + 2;
-    let iter = tab.buffer.iter_at_offset(link_offset);
-    let location = tab.view.iter_location(&iter);
-    let adjustment = tab.scrolled.vadjustment();
-    let lower = adjustment.lower();
-    let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
-    adjustment.set_value((location.y() as f64).clamp(lower, upper));
-    drain();
-    assert!(adjustment.value() > 0.0);
-    let point = preview_point_for_offset(&tab, link_offset);
-    let offset = preview_offset_at_location(
-        &tab.view,
-        &tab.container,
-        point.x() as f64,
-        point.y() as f64,
-    );
-    assert_eq!(offset, Some(link_offset));
-    assert_eq!(
-        link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
-        Some("https://example.com".to_string())
-    );
-}
-
-#[gtk::test]
-fn refresh_preserves_anchor_after_insertion_above_viewport() {
+fn refresh_preserves_scroll() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let paragraphs = |start: i32, end: i32| {
         (start..end)
@@ -1038,10 +1014,7 @@ fn refresh_preserves_anchor_after_insertion_above_viewport() {
         (after_zoom_delta - before_zoom_delta).abs() <= 4,
         "zoom moved preview anchor: before={before_zoom_delta}, after={after_zoom_delta}"
     );
-}
 
-#[gtk::test]
-fn refresh_preserves_scroll_position() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
     let markdown = (0..120)
         .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
@@ -1132,73 +1105,71 @@ fn refresh_preserves_scroll_position() {
 }
 
 #[test]
-fn classify_preview_link_web_urls_are_external() {
+fn classify_preview_link() {
     use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
     let source = PathBuf::from("/repo/docs/guide.md");
-    for dest in [
-        "https://google.com",
-        "http://example.com/a?b=1#frag",
-        "mailto:someone@example.com",
-        "//cdn.example.com/lib.js",
+    for (dest, expected) in [
+        // Web / protocol destinations stay external.
+        (
+            "https://google.com",
+            PreviewLinkTarget::External("https://google.com".into()),
+        ),
+        (
+            "http://example.com/a?b=1#frag",
+            PreviewLinkTarget::External("http://example.com/a?b=1#frag".into()),
+        ),
+        (
+            "mailto:someone@example.com",
+            PreviewLinkTarget::External("mailto:someone@example.com".into()),
+        ),
+        (
+            "//cdn.example.com/lib.js",
+            PreviewLinkTarget::External("//cdn.example.com/lib.js".into()),
+        ),
+        // Relative paths resolve against the source directory, with
+        // fragments, queries, dot segments, and percent-escapes handled.
+        (
+            "../AGENTS.md",
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md")),
+        ),
+        (
+            "./sibling.md",
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sibling.md")),
+        ),
+        (
+            "sub/page.md#section",
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sub/page.md")),
+        ),
+        (
+            "/abs/path.md?x=1#y",
+            PreviewLinkTarget::Internal(PathBuf::from("/abs/path.md")),
+        ),
+        (
+            "a/b/../../c.md",
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/c.md")),
+        ),
+        (
+            "my%20file.md",
+            PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/my file.md")),
+        ),
+        (
+            "file:///abs/x.md",
+            PreviewLinkTarget::Internal(PathBuf::from("/abs/x.md")),
+        ),
+        // Bare fragments and empty destinations are same-document anchors.
+        ("#heading", PreviewLinkTarget::Anchor),
+        ("", PreviewLinkTarget::Anchor),
     ] {
         assert_eq!(
             classify_preview_link(dest, &source),
-            PreviewLinkTarget::External(dest.to_string()),
+            expected,
             "dest {dest}"
         );
     }
 }
 
-#[test]
-fn classify_preview_link_internal_paths_resolve_against_source_dir() {
-    use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
-    let source = PathBuf::from("/repo/docs/guide.md");
-    assert_eq!(
-        classify_preview_link("../AGENTS.md", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md"))
-    );
-    assert_eq!(
-        classify_preview_link("./sibling.md", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sibling.md"))
-    );
-    assert_eq!(
-        classify_preview_link("sub/page.md#section", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/sub/page.md"))
-    );
-    assert_eq!(
-        classify_preview_link("/abs/path.md?x=1#y", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/abs/path.md"))
-    );
-    assert_eq!(
-        classify_preview_link("a/b/../../c.md", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/c.md"))
-    );
-    assert_eq!(
-        classify_preview_link("my%20file.md", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/repo/docs/my file.md"))
-    );
-    assert_eq!(
-        classify_preview_link("file:///abs/x.md", &source),
-        PreviewLinkTarget::Internal(PathBuf::from("/abs/x.md"))
-    );
-}
-
-#[test]
-fn classify_preview_link_same_document_is_anchor() {
-    use initialxy_text::preview_view::{classify_preview_link, PreviewLinkTarget};
-    let source = PathBuf::from("/repo/docs/guide.md");
-    assert_eq!(
-        classify_preview_link("#heading", &source),
-        PreviewLinkTarget::Anchor
-    );
-    assert_eq!(
-        classify_preview_link("", &source),
-        PreviewLinkTarget::Anchor
-    );
-}
-
 #[gtk::test]
-fn activate_link_dispatches_classified_target_to_handler() {
+fn link_interactions() {
     use initialxy_text::preview_view::PreviewLinkTarget;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1219,10 +1190,7 @@ fn activate_link_dispatches_classified_target_to_handler() {
             PreviewLinkTarget::Anchor,
         ]
     );
-}
 
-#[gtk::test]
-fn link_hover_switches_cursor_to_hand_over_link_text() {
     use initialxy_text::preview_view::update_link_hover_cursor;
     use std::cell::Cell;
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);

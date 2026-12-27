@@ -30,7 +30,7 @@ fn find_code(document: &Document) -> (&Block, &CodeBlock) {
         .expect("code block")
 }
 #[test]
-fn parse_heading_and_emphasis_tags() {
+fn heading_and_inline_tags() {
     let ops = parse("# Title\n\nHello **bold** and *italic*.\n");
     assert!(
         texts(&ops).contains(&("Title", &["body".to_string(), "h1".to_string()])),
@@ -38,9 +38,19 @@ fn parse_heading_and_emphasis_tags() {
     );
     assert!(texts(&ops).contains(&("bold", &["body".to_string(), "bold".to_string()])));
     assert!(texts(&ops).contains(&("italic", &["body".to_string(), "italic".to_string()])));
+    // Inline code inside a heading keeps the heading tag.
+    let ops = parse("# Use `let` now\n");
+    assert!(
+        texts(&ops).contains(&(
+            "let",
+            &["body".to_string(), "h1".to_string(), "code".to_string()]
+        )),
+        "inline code must keep heading tags: {ops:?}"
+    );
 }
+
 #[test]
-fn requirements_tech_stack_table_is_structured() {
+fn parse_blocks_and_inlines() {
     let ops = parse(include_str!("../docs/REQUIREMENTS.md"));
     let rows = ops
         .iter()
@@ -64,9 +74,7 @@ fn requirements_tech_stack_table_is_structured() {
     assert!(rows
         .iter()
         .any(|row| row.first().map(String::as_str) == Some("Language")));
-}
-#[test]
-fn links_keep_their_destination_and_inline_tags() {
+
     let ops = parse("[Example **bold**](https://example.com/a?b=1)\n");
     assert!(ops.iter().any(|op| matches!(
         op,
@@ -80,10 +88,7 @@ fn links_keep_their_destination_and_inline_tags() {
         RenderOp::Link { text, tags, .. }
             if text == "bold" && tags.contains(&"bold".to_string())
     )));
-}
 
-#[test]
-fn rule_is_on_its_own_line() {
     let ops = parse("Before.\n\n---\n\nAfter.\n");
     let rule_pos = ops
         .iter()
@@ -94,20 +99,20 @@ fn rule_is_on_its_own_line() {
     assert!(matches!(&ops[rule_pos + 1], RenderOp::Text { text, .. } if text == "\n"));
     let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
     assert_eq!(joined, "Before.\n\n\n\nAfter.\n\n");
-}
-#[test]
-fn inline_code_in_heading_keeps_heading_tag() {
-    let ops = parse("# Use `let` now\n");
+
+    let ops = parse("- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](pic.png)\n");
+    let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
+    assert!(joined.contains("one") && joined.contains("two"), "{joined}");
     assert!(
-        texts(&ops).contains(&(
-            "let",
-            &["body".to_string(), "h1".to_string(), "code".to_string()]
-        )),
-        "inline code must keep heading tags: {ops:?}"
+        ops.contains(&RenderOp::Table {
+            rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()],],
+        }),
+        "ops: {ops:?}"
     );
-}
-#[test]
-fn code_block_is_highlighted_by_language() {
+    assert!(ops
+        .iter()
+        .any(|op| matches!(op, RenderOp::Image { url } if url == "pic.png")));
+
     let ops = parse("```rust\n// hi\nlet s = \"x\"; let n = 42;\n```\n");
     assert!(
         texts(&ops).contains(&(
@@ -140,8 +145,9 @@ fn code_block_is_highlighted_by_language() {
         );
     }
 }
+
 #[test]
-fn c_sql_and_python_comments_follow_language_rules() {
+fn lexical_rules_are_language_aware() {
     for language in ["c", "cpp"] {
         let ops = parse(&format!(
             "```{language}\n#include <stdio.h>\n// comment\nint value = 42;\n```\n"
@@ -159,10 +165,7 @@ fn c_sql_and_python_comments_follow_language_rules() {
     let ops = parse("```python\n\"\"\"doc\"\"\"\n# comment\n```\n");
     assert!(tagged_text(&ops, "hl-string").contains(&"\"\"\"doc\"\"\"".to_string()));
     assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
-}
 
-#[test]
-fn additional_language_lexical_rules() {
     let go = parse("```go\n// comment\nvar s = `raw // text`\nvar n = 0x2a\n```\n");
     assert!(tagged_text(&go, "hl-comment").contains(&"// comment".to_string()));
     assert!(tagged_text(&go, "hl-string").contains(&"`raw // text`".to_string()));
@@ -191,10 +194,7 @@ fn additional_language_lexical_rules() {
     assert!(!tagged_text(&haskell, "hl-string")
         .iter()
         .any(|text| text.contains("foo'")));
-}
 
-#[test]
-fn curated_json_rules_are_strict() {
     let ops = parse(
         "```json\n// not a comment\n# not a comment\n'not a string' \"ok\" NULL null 0x2a\n```\n",
     );
@@ -208,20 +208,14 @@ fn curated_json_rules_are_strict() {
     assert!(!tagged_text(&ops, "hl-number")
         .iter()
         .any(|text| text.contains("0x2a")));
-}
 
-#[test]
-fn curated_ruby_keywords_are_case_sensitive() {
     let ops = parse("```ruby\n# comment\ndef value\nDef other\n\"text\"\n```\n");
     assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
     let keywords = tagged_text(&ops, "hl-keyword");
     assert!(keywords.contains(&"def".to_string()));
     assert!(!keywords.contains(&"Def".to_string()));
     assert!(tagged_text(&ops, "hl-string").contains(&"\"text\"".to_string()));
-}
 
-#[test]
-fn curated_csharp_verbatim_strings_keep_doubled_quotes() {
     let ops = parse(
             "```csharp\nvar text = @\"a \"\"quoted\"\" // value\";\nvar other = $@\"x \"\"y\"\"\";\nvar third = @$\"z\";\n```\n",
         );
@@ -232,27 +226,18 @@ fn curated_csharp_verbatim_strings_keep_doubled_quotes() {
     assert!(!tagged_text(&ops, "hl-comment")
         .iter()
         .any(|text| text.contains("// value")));
-}
 
-#[test]
-fn unicode_tokens_keep_character_boundaries() {
     let ops = parse("```rust\nlet 🦀 = 0x2a; // 🦀\n```\n");
     assert!(tagged_text(&ops, "hl-keyword").contains(&"let".to_string()));
     assert!(tagged_text(&ops, "hl-number").contains(&"0x2a".to_string()));
     assert!(tagged_text(&ops, "hl-comment").contains(&"// 🦀".to_string()));
-}
 
-#[test]
-fn rust_raw_strings_and_lifetimes_are_distinguished() {
     let ops = parse("```rust\nlet x: &'static str = r#\"raw # text\"#;\nlet c = 'x';\n```\n");
     let strings = tagged_text(&ops, "hl-string");
     assert!(strings.contains(&"r#\"raw # text\"#".to_string()));
     assert!(strings.contains(&"'x'".to_string()));
     assert!(!strings.iter().any(|text| text.contains("'static")));
-}
 
-#[test]
-fn keyword_case_and_numeric_boundaries_are_language_aware() {
     let ops = parse("```rust\nlet Let = 123abc;\nlet other = 1..2;\nlet hex = 0xFF;\n```\n");
     let keywords = tagged_text(&ops, "hl-keyword");
     assert!(keywords.contains(&"let".to_string()));
@@ -262,10 +247,7 @@ fn keyword_case_and_numeric_boundaries_are_language_aware() {
     assert!(numbers.contains(&"0xFF".to_string()));
     assert!(!numbers.iter().any(|text| text.contains("123abc")));
     assert!(!numbers.iter().any(|text| text.contains("1..2")));
-}
 
-#[test]
-fn unknown_language_uses_generic_fallback() {
     let ops = parse("```unknown\n# comment\n\"text\"\n123abc\n```\n");
     assert!(tagged_text(&ops, "hl-comment").contains(&"# comment".to_string()));
     assert!(tagged_text(&ops, "hl-string").contains(&"\"text\"".to_string()));
@@ -276,7 +258,7 @@ fn unknown_language_uses_generic_fallback() {
 }
 
 #[test]
-fn document_has_explicit_blocks_and_deterministic_ids() {
+fn document_model_blocks_and_ids() {
     let markdown = "Before\n\n```unknown\none\ntwo\n```\n\n---\n\nAfter\n";
     let document = parse_document(markdown);
     let (_, code) = find_code(&document);
@@ -298,22 +280,7 @@ fn document_has_explicit_blocks_and_deterministic_ids() {
         assert!(block.source_range.end <= markdown.chars().count());
     }
     assert_eq!(document, parse_document(markdown));
-}
 
-#[test]
-fn insertion_before_keeps_unchanged_block_ids() {
-    let original = parse_document("Intro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n");
-    let edited = parse_document(
-        "A new paragraph before everything.\n\nIntro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n",
-    );
-    let (original_block, _) = find_code(&original);
-    let (edited_block, _) = find_code(&edited);
-    assert_eq!(original_block.id, edited_block.id);
-    assert_ne!(original_block.source_range, edited_block.source_range);
-}
-
-#[test]
-fn code_model_covers_empty_indented_and_multiline_blocks() {
     for (markdown, expected, language) in [
         ("```\n```\n", "", ""),
         ("    indented\n    text\n", "indented\ntext\n", ""),
@@ -325,10 +292,7 @@ fn code_model_covers_empty_indented_and_multiline_blocks() {
         assert_eq!(code.language, language, "markdown: {markdown:?}");
         let _ = render_document(&document);
     }
-}
 
-#[test]
-fn rules_are_explicit_at_document_boundaries() {
     for (markdown, expected) in [("---\n", 1), ("---\n\n***\n", 2)] {
         let document = parse_document(markdown);
         let rules: Vec<&Block> = document
@@ -352,7 +316,16 @@ fn rules_are_explicit_at_document_boundaries() {
 }
 
 #[test]
-fn unicode_ranges_and_unchanged_block_anchors_are_stable() {
+fn block_ids_and_anchors_are_stable() {
+    let original = parse_document("Intro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n");
+    let edited = parse_document(
+        "A new paragraph before everything.\n\nIntro\n\n```rust\nlet crab = 1;\n```\n\nAfter\n",
+    );
+    let (original_block, _) = find_code(&original);
+    let (edited_block, _) = find_code(&edited);
+    assert_eq!(original_block.id, edited_block.id);
+    assert_ne!(original_block.source_range, edited_block.source_range);
+
     let markdown = "Hello 🦀\n\n```rust\nlet crab = '🦀';\n```\n\nAfter 🦀\n";
     let document = parse_document(markdown);
     let (code_block, _) = find_code(&document);
@@ -386,20 +359,4 @@ fn unicode_ranges_and_unchanged_block_anchors_are_stable() {
     let (extended_code, _) = find_code(&extended);
     assert_eq!(extended_code.id, code_block.id);
     assert_eq!(extended_code.source_range, code_block.source_range);
-}
-
-#[test]
-fn parse_list_table_and_image() {
-    let ops = parse("- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](pic.png)\n");
-    let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
-    assert!(joined.contains("one") && joined.contains("two"), "{joined}");
-    assert!(
-        ops.contains(&RenderOp::Table {
-            rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()],],
-        }),
-        "ops: {ops:?}"
-    );
-    assert!(ops
-        .iter()
-        .any(|op| matches!(op, RenderOp::Image { url } if url == "pic.png")));
 }

@@ -14,7 +14,7 @@ fn editor_with_ghost() -> EditorTab {
 }
 
 #[gtk::test]
-fn ghost_keys_accept_and_dismiss() {
+fn autofill_ghost_and_results() {
     let controller = AutofillController::new();
     let mut editor = editor_with_ghost();
     assert_eq!(
@@ -35,10 +35,7 @@ fn ghost_keys_accept_and_dismiss() {
     );
     assert!(editor.ghost.is_none());
     assert_eq!(editor.text(), "function fun");
-}
 
-#[gtk::test]
-fn results_reject_stale_generation_and_moved_cursor() {
     let controller = AutofillController::new();
     let generation = controller.invalidate();
     let mut editor = EditorTab::new(&Config::default(), None);

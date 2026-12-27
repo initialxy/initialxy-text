@@ -68,16 +68,13 @@ fn tmp_file(name: &str, contents: &str) -> PathBuf {
 }
 
 #[gtk::test]
-fn new_tab_creates_single_leaf() {
+fn tab_activation_and_closing() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let app = app.borrow();
     assert_eq!(tab_counts(&app), vec![1]);
     assert_eq!(Some(focused_leaf(&app)), app.all_leaves().first().copied());
-}
 
-#[gtk::test]
-fn activate_tab_switches_and_clamps() {
     let app = test_app();
     for _ in 0..2 {
         app.borrow_mut().new_tab();
@@ -87,10 +84,7 @@ fn activate_tab_switches_and_clamps() {
         app.borrow_mut().activate_tab(leaf_id, requested);
         assert_eq!(leaf_state(&app.borrow(), leaf_id).active, expected);
     }
-}
 
-#[gtk::test]
-fn next_tab_cycles() {
     let app = test_app();
     for _ in 0..3 {
         app.borrow_mut().new_tab();
@@ -100,10 +94,7 @@ fn next_tab_cycles() {
         app.borrow_mut().next_tab(1);
         assert_eq!(leaf_state(&app.borrow(), leaf_id).active, expected);
     }
-}
 
-#[gtk::test]
-fn close_tab_keeps_active_valid() {
     let app = test_app();
     for _ in 0..3 {
         app.borrow_mut().new_tab();
@@ -113,10 +104,7 @@ fn close_tab_keeps_active_valid() {
     let leaf = leaf_state(&app.borrow(), leaf_id);
     assert_eq!(leaf.tabs.len(), 2);
     assert!(leaf.active < leaf.tabs.len());
-}
 
-#[gtk::test]
-fn close_last_tab_empties_tree() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let leaf_id = focused_leaf(&app.borrow());
@@ -125,7 +113,7 @@ fn close_last_tab_empties_tree() {
 }
 
 #[gtk::test]
-fn move_tab_creates_split() {
+fn move_tab_splits() {
     let app = test_app();
     app.borrow_mut().new_tab();
     app.borrow_mut().new_tab();
@@ -135,20 +123,14 @@ fn move_tab_creates_split() {
     counts.sort_unstable();
     assert_eq!(counts, vec![1, 1]);
     assert_eq!(app.all_leaves().len(), 2);
-}
 
-#[gtk::test]
-fn move_tab_sole_tab_is_noop() {
     let app = test_app();
     app.borrow_mut().new_tab();
     app.borrow_mut().move_tab(Dir::Right);
     let app = app.borrow();
     assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
     assert_eq!(tab_counts(&app), vec![1]);
-}
 
-#[gtk::test]
-fn move_tab_left_creates_split_first() {
     let app = test_app();
     app.borrow_mut().new_tab();
     app.borrow_mut().new_tab();
@@ -156,10 +138,25 @@ fn move_tab_left_creates_split_first() {
     let app = app.borrow();
     assert!(matches!(app.workspace.tree, Tree::Split { .. }));
     assert_eq!(leaf_state(&app, focused_leaf(&app)).tabs.len(), 1);
+
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    app.borrow_mut().move_tab(Dir::Left);
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    assert_eq!(tab_counts(&app), vec![2]);
+    let leaf = leaf_state(&app, focused_leaf(&app));
+    let uid = leaf.tabs[leaf.active];
+    assert_eq!(
+        stack_visible_uid(&app, focused_leaf(&app)),
+        Some(format!("tab-{uid}"))
+    );
 }
 
 #[gtk::test]
-fn move_then_close_keeps_remaining_tab_visible() {
+fn move_then_close_keeps_remaining_leaf_visible() {
     let app = test_app();
     app.borrow_mut().new_tab();
     app.borrow_mut().new_tab();
@@ -191,75 +188,7 @@ fn move_then_close_keeps_remaining_tab_visible() {
         .container
         .parent()
         .is_some());
-}
 
-#[gtk::test]
-fn move_then_move_back_restores_single_pane() {
-    let app = test_app();
-    app.borrow_mut().new_tab();
-    app.borrow_mut().new_tab();
-    app.borrow_mut().move_tab(Dir::Right);
-    app.borrow_mut().move_tab(Dir::Left);
-    let app = app.borrow();
-    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
-    assert_eq!(tab_counts(&app), vec![2]);
-    let leaf = leaf_state(&app, focused_leaf(&app));
-    let uid = leaf.tabs[leaf.active];
-    assert_eq!(
-        stack_visible_uid(&app, focused_leaf(&app)),
-        Some(format!("tab-{uid}"))
-    );
-}
-
-fn pump() {
-    let context = glib::MainContext::default();
-    for _ in 0..20 {
-        context.iteration(false);
-    }
-}
-
-/// Pump the main context until the leaf's find matches equal
-/// `expected` (debounce + worker round trip) or the deadline passes.
-fn pump_until_matches(app: &Rc<RefCell<App>>, leaf: LeafId, expected: &[(usize, usize)]) -> bool {
-    let context = glib::MainContext::default();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while std::time::Instant::now() < deadline {
-        context.iteration(false);
-        if app.borrow().find[&leaf].matches.as_slice() == expected {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    app.borrow().find[&leaf].matches.as_slice() == expected
-}
-
-fn ruler_text_x(app: &App) -> (i32, i32) {
-    let editor = app.focused_editor().unwrap();
-    let editor = editor.borrow();
-    let ruler_x = ruler_column_x(&editor.view, 120).expect("ruler x");
-    let iter = editor.buffer.iter_at_offset(120);
-    let location = editor.view.iter_location(&iter);
-    let (text_x, _) = editor.view.buffer_to_window_coords(
-        gtk::TextWindowType::Widget,
-        location.x(),
-        location.y(),
-    );
-    (ruler_x, text_x)
-}
-
-fn pump_until(mut condition: impl FnMut() -> bool) -> bool {
-    for _ in 0..100 {
-        pump();
-        if condition() {
-            return true;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    condition()
-}
-
-#[gtk::test]
-fn move_then_close_maps_remaining_leaf() {
     let window = gtk::Window::new();
     let app = App::new(window.clone());
     window.present();
@@ -287,10 +216,7 @@ fn move_then_close_maps_remaining_leaf() {
         .unwrap()
         .container
         .is_mapped());
-}
 
-#[gtk::test]
-fn move_then_close_maps_remaining_leaf_with_files() {
     let window = gtk::Window::new();
     let app = App::new(window.clone());
     window.present();
@@ -339,6 +265,53 @@ fn tag_names_at(editor: &EditorTab, offset: i32) -> Vec<String> {
         .iter()
         .filter_map(|tag| tag.name().map(|name| name.to_string()))
         .collect()
+}
+
+fn pump() {
+    let context = glib::MainContext::default();
+    for _ in 0..20 {
+        context.iteration(false);
+    }
+}
+
+/// Pump the main context until the leaf's find matches equal
+/// `expected` (debounce + worker round trip) or the deadline passes.
+fn pump_until_matches(app: &Rc<RefCell<App>>, leaf: LeafId, expected: &[(usize, usize)]) -> bool {
+    let context = glib::MainContext::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        context.iteration(false);
+        if app.borrow().find[&leaf].matches.as_slice() == expected {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    app.borrow().find[&leaf].matches.as_slice() == expected
+}
+
+fn ruler_text_x(app: &App) -> (i32, i32) {
+    let editor = app.focused_editor().unwrap();
+    let editor = editor.borrow();
+    let ruler_x = ruler_column_x(&editor.view, 120).expect("ruler x");
+    let iter = editor.buffer.iter_at_offset(120);
+    let location = editor.view.iter_location(&iter);
+    let (text_x, _) = editor.view.buffer_to_window_coords(
+        gtk::TextWindowType::Widget,
+        location.x(),
+        location.y(),
+    );
+    (ruler_x, text_x)
+}
+
+fn pump_until(mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..100 {
+        pump();
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    condition()
 }
 
 #[gtk::test]
@@ -556,7 +529,20 @@ fn replace_all_result_is_routed_to_its_originating_pane() {
 }
 
 #[gtk::test]
-fn focus_shortcut_and_find_bar_update_the_current_leaf() {
+fn pane_focus() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let first_leaf = focused_leaf(&app.borrow());
+    let first_editor = app.borrow().focused_editor().unwrap();
+    // Split a second pane; focus moves to the new leaf.
+    let entry = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(entry, true, false);
+    assert_ne!(focused_leaf(&app.borrow()), first_leaf);
+    // Clicking back into the first pane's editor view must make
+    // it the focused leaf again (this is what Ctrl+Z relies on).
+    first_editor.borrow().view.grab_focus();
+    assert_eq!(focused_leaf(&app.borrow()), first_leaf);
+
     let app = test_app();
     app.borrow().window.present();
     app.borrow_mut().wire_ui();
@@ -585,7 +571,7 @@ fn focus_shortcut_and_find_bar_update_the_current_leaf() {
 }
 
 #[gtk::test]
-fn moving_tab_with_open_find_preserves_pane_focus() {
+fn moving_tabs_preserves_pane_focus_with_find() {
     let app = test_app();
     app.borrow().window.present();
     app.borrow_mut().wire_ui();
@@ -601,10 +587,7 @@ fn moving_tab_with_open_find_preserves_pane_focus() {
     assert_eq!(app.borrow().all_leaves().len(), 2);
     assert!(app.borrow().find[&source_leaf].is_open());
     assert!(!app.borrow().find[&target_leaf].is_open());
-}
 
-#[gtk::test]
-fn moving_last_tab_into_neighbor_with_find_preserves_pane_focus() {
     let app = test_app();
     app.borrow().window.present();
     app.borrow_mut().wire_ui();
@@ -704,7 +687,7 @@ fn tag_names_at_preview(
 }
 
 #[gtk::test]
-fn open_path_deduplicates() {
+fn open_path() {
     let app = test_app();
     let first = tmp_file("a.rs", "fn a() {}\n");
     let second = tmp_file("b.rs", "fn b() {}\n");
@@ -715,26 +698,7 @@ fn open_path_deduplicates() {
     assert_eq!(tab_counts(&app.borrow()), vec![2]);
     let _ = std::fs::remove_file(first);
     let _ = std::fs::remove_file(second);
-}
 
-#[gtk::test]
-fn clicking_editor_view_makes_its_leaf_focused() {
-    let app = test_app();
-    app.borrow_mut().new_tab();
-    let first_leaf = focused_leaf(&app.borrow());
-    let first_editor = app.borrow().focused_editor().unwrap();
-    // Split a second pane; focus moves to the new leaf.
-    let entry = app.borrow_mut().new_editor_entry(None);
-    app.borrow_mut().split_with_new_tab(entry, true, false);
-    assert_ne!(focused_leaf(&app.borrow()), first_leaf);
-    // Clicking back into the first pane's editor view must make
-    // it the focused leaf again (this is what Ctrl+Z relies on).
-    first_editor.borrow().view.grab_focus();
-    assert_eq!(focused_leaf(&app.borrow()), first_leaf);
-}
-
-#[gtk::test]
-fn open_path_closes_clean_untitled_but_keeps_dirty_one() {
     let app = test_app();
     let file = tmp_file("untitled-close.rs", "fn x() {}\n");
     app.borrow_mut().new_tab(); // clean Untitled placeholder
@@ -759,15 +723,12 @@ fn open_path_closes_clean_untitled_but_keeps_dirty_one() {
     let _ = std::fs::remove_file(second);
 }
 
-#[test]
-fn configured_font_size_overrides_system_default() {
+#[gtk::test]
+fn zoom_reset_uses_configured_default() {
     let mut config = Config::default();
     config.editor.font_size = Some(18.0);
     assert_eq!(effective_font_size(&config), 18.0);
-}
 
-#[gtk::test]
-fn zoom_reset_uses_the_configured_default() {
     let app = test_app();
     app.borrow_mut().new_tab();
     {
@@ -778,10 +739,7 @@ fn zoom_reset_uses_the_configured_default() {
         app.reset_zoom();
         assert_eq!(app.zoom, 18.0);
     }
-}
 
-#[gtk::test]
-fn ctrl_kp_0_resets_zoom_like_ctrl_0() {
     let app = test_app();
     app.borrow_mut().new_tab();
     {
@@ -853,20 +811,8 @@ fn ruler_tracks_zoom_and_configured_font_size() {
     );
 }
 
-#[test]
-fn commands_have_unique_actions() {
-    let mut actions: Vec<_> = initialxy_text::commands::COMMANDS
-        .iter()
-        .map(|command| command.action)
-        .collect();
-    actions.sort_unstable();
-    actions.dedup();
-    assert_eq!(actions.len(), initialxy_text::commands::COMMANDS.len());
-    assert!(!initialxy_text::commands::COMMANDS.is_empty());
-}
-
 #[gtk::test]
-fn handle_key_ctrl_n_and_tab_cycle() {
+fn handle_key_tab_cycling() {
     let app = test_app();
     let control = gtk::gdk::ModifierType::CONTROL_MASK;
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, control));
@@ -877,10 +823,7 @@ fn handle_key_ctrl_n_and_tab_cycle() {
         leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
         0
     );
-}
 
-#[gtk::test]
-fn handle_key_ctrl_shift_tab_goes_to_previous_tab() {
     let app = test_app();
     let control = gtk::gdk::ModifierType::CONTROL_MASK;
     let control_shift = control | gtk::gdk::ModifierType::SHIFT_MASK;
@@ -928,7 +871,7 @@ fn palette_return_is_consumed_by_dispatcher() {
 }
 
 #[gtk::test]
-fn ctrl_shift_arrows_select_word_in_focused_editor() {
+fn ctrl_shift_arrows_select_word() {
     let app = test_app();
     app.borrow().window.present();
     app.borrow_mut().wire_ui();
@@ -945,10 +888,7 @@ fn ctrl_shift_arrows_select_word_in_focused_editor() {
     let (start, end) = editor.buffer.selection_bounds().expect("word selection");
     assert_eq!(editor.buffer.text(&start, &end, false), " two");
     assert_eq!(tab_counts(&app.borrow()), vec![1]);
-}
 
-#[gtk::test]
-fn ctrl_shift_word_selection_releases_editor_borrow() {
     let app = test_app();
     app.borrow().window.present();
     app.borrow_mut().wire_ui();
@@ -981,10 +921,7 @@ fn ctrl_alt_arrow_moves_tab() {
     let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Right, modifiers));
     assert_eq!(app.borrow().all_leaves().len(), 2);
-}
 
-#[gtk::test]
-fn ctrl_alt_arrow_after_ctrl_k_moves_tab() {
     let app = test_app();
     app.borrow_mut().new_tab();
     app.borrow_mut().new_tab();
@@ -1011,7 +948,7 @@ fn ctrl_shift_k_deletes_line_instead_of_starting_chord() {
 }
 
 #[gtk::test]
-fn replace_all_rejects_result_after_document_edit() {
+fn replace_all_revision_gating() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let editor = app.borrow().focused_editor().unwrap();
@@ -1024,10 +961,7 @@ fn replace_all_rejects_result_after_document_edit() {
     }
     app.borrow_mut().apply_worker_result(result);
     assert_eq!(editor.borrow().text(), "foo foo user");
-}
 
-#[gtk::test]
-fn replace_all_repeated_invocation_rejects_previous_result() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let editor = app.borrow().focused_editor().unwrap();
@@ -1042,10 +976,7 @@ fn replace_all_repeated_invocation_rejects_previous_result() {
     app.borrow_mut().replace_all();
     app.borrow_mut().apply_worker_result(stale_result);
     assert_eq!(editor.borrow().text(), "foo");
-}
 
-#[gtk::test]
-fn replace_all_applies_result_for_current_revision() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let editor = app.borrow().focused_editor().unwrap();
@@ -1077,7 +1008,7 @@ fn replace_option_changes_invalidate_pending_replace() {
 }
 
 #[gtk::test]
-fn preview_requests_require_markdown_and_subscriber() {
+fn preview_request_gating() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let editor = app.borrow().focused_editor().unwrap();
@@ -1119,10 +1050,7 @@ fn preview_requests_require_markdown_and_subscriber() {
     }
     let _ = std::fs::remove_file(markdown);
     let _ = std::fs::remove_file(rust);
-}
 
-#[gtk::test]
-fn loading_preview_refresh_submits_new_generation() {
     let app = test_app();
     app.borrow_mut().new_tab();
     let path = tmp_file("preview-loading.md", "# Hello\n");
@@ -1158,7 +1086,7 @@ fn loading_preview_refresh_submits_new_generation() {
 }
 
 #[gtk::test]
-fn save_tab_roundtrip() {
+fn save_tab() {
     let app = test_app();
     let path = tmp_file("save.rs", "original\n");
     app.borrow_mut().open_path(path.clone());
@@ -1169,10 +1097,7 @@ fn save_tab_roundtrip() {
     assert!(!editor.borrow().dirty);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed content\n");
     let _ = std::fs::remove_file(path);
-}
 
-#[gtk::test]
-fn save_config_tab_reloads_config_without_panicking() {
     // Regression: saving the config file used to re-borrow RefCell<App>
     // from inside save_tab while the caller's borrow was still alive
     // ("RefCell already borrowed" panic on the Ctrl+S config path).
