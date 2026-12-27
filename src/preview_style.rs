@@ -66,9 +66,9 @@ fn mixed_panel_background(
     background: &gtk::gdk::RGBA,
     foreground: &gtk::gdk::RGBA,
 ) -> gtk::gdk::RGBA {
-    // Keep the existing subtle 20% foreground tint without introducing a
-    // second palette or hard-coded theme color.
-    let mix = |a: f32, b: f32| a + (b - a) * 0.20;
+    // Use a subtle 10% foreground tint without introducing a second
+    // palette or hard-coded theme color.
+    let mix = |a: f32, b: f32| a + (b - a) * 0.10;
     gtk::gdk::RGBA::new(
         mix(background.red(), foreground.red()),
         mix(background.green(), foreground.green()),
@@ -105,7 +105,7 @@ impl PreviewPalette {
             }
             _ => None,
         };
-        palette.inline_code_foreground = foreground(scheme, "def:preprocessor");
+        palette.inline_code_foreground = foreground(scheme, "def:statement");
         palette.link_foreground = foreground(scheme, "def:link");
         palette.muted_foreground = foreground(scheme, "def:comment");
         palette.keyword = syntax_style(scheme, &["def:keyword", "def:statement", "def:function"]);

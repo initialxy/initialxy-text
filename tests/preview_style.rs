@@ -24,7 +24,7 @@ fn scheme_color(
 }
 
 #[gtk::test]
-fn palette_reads_the_same_scheme_surface_colors() {
+fn palette_uses_scheme_surface_and_statement_colors() {
     for name in ["Adwaita", "Adwaita-dark"] {
         let scheme = sourceview5::StyleSchemeManager::default()
             .scheme(name)
@@ -40,7 +40,22 @@ fn palette_reads_the_same_scheme_surface_colors() {
             scheme_color(&scheme, "text", false).as_ref().map(hex_color),
             "{name}"
         );
-        assert!(palette.panel_background.is_some(), "{name}");
+        let expected_panel = match name {
+            "Adwaita" => "#eeedee",
+            "Adwaita-dark" => "#2d2d30",
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            palette.panel_background.as_ref().map(hex_color).as_deref(),
+            Some(expected_panel),
+            "{name} panel must use a 10% foreground tint"
+        );
+        let statement = scheme_color(&scheme, "def:statement", false);
+        assert_eq!(
+            palette.inline_code_foreground.as_ref().map(hex_color),
+            statement.as_ref().map(hex_color),
+            "{name} inline code must use def:statement"
+        );
         assert!(palette.rule.is_some(), "{name}");
     }
 }

@@ -138,13 +138,15 @@ and typography; there is no app-level theme or light/dark toggle.
   share a 1.5× base-size line height, with font metrics compensating
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
   code blocks at 0.92×, and table text uses the base size. Tables
-  use native `GtkGrid` cells with wrapping, theme borders, header
-  styling, and padding proportional to the base size. Horizontal rules
-  reserve symmetric layout spacing through a zoom-aware `rule` tag. Code
-  panels and rules are painted by a native backing layer using the active
-  GtkSourceView scheme; their geometry follows display lines, scrolling,
-  zoom, and the allocated pane width. Wrapped table cells and
-  the scrolled window's content minimum keep narrow panes from being
+  use native `GtkGrid` cells with wrapping, scheme-derived header and
+  border styling, and padding proportional to the base size. Inline code
+  and code-panel backgrounds, table header backgrounds, and table borders
+  use a 10% foreground tint; inline code text uses `def:statement`.
+  Horizontal rules reserve symmetric layout spacing through a zoom-aware
+  `rule` tag. Code panels and rules are painted by a native backing layer
+  using the active GtkSourceView scheme; their geometry follows display
+  lines, scrolling, zoom, and the allocated pane width. Wrapped table
+  cells and the scrolled window's content minimum keep narrow panes from being
   inflated by an anchored table.
 - **Tabs, splits, palette, find bar** — default GTK surfaces and
   controls. Layout only: tab bar min-height 36 px, 4 px base

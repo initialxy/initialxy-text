@@ -537,11 +537,12 @@ fn install_preview_css(provider: &gtk::CssProvider) {
     let Some(bg) = &palette.background else {
         return;
     };
+    let foreground = palette.foreground.as_ref().map(hex_color);
     // The view itself stays transparent: the backing drawing area
     // paints the scheme background (and the code-block boxes).
     let mut css = ".preview-view { background: transparent; }".to_string();
-    if let Some(fg) = &palette.foreground {
-        css.push_str(&format!(".preview-view {{ color: {}; }}", hex_color(fg)));
+    if let Some(fg) = &foreground {
+        css.push_str(&format!(".preview-view {{ color: {fg}; }}"));
     }
     // The scrolled window and its viewport sit above the backing
     // painter, so they must not paint an opaque background over it.
@@ -550,21 +551,28 @@ fn install_preview_css(provider: &gtk::CssProvider) {
         ".preview-container {{ background: {}; }}",
         hex_color(bg)
     ));
-    css.push_str(
+    let panel = palette.panel_background.as_ref().map(hex_color);
+    let table_border = panel.as_deref().unwrap_or("@borders");
+    // Table headers and borders share the code-panel tint. Use the scheme
+    // foreground for contrast, with the old GTK colors as a fallback if
+    // derivation is incomplete.
+    let table_header_css = match (&panel, &foreground) {
+        (Some(panel), Some(fg)) => format!(
+            ".preview-table .preview-table-header {{ background: {panel}; color: {fg}; font-weight: 700; }}"
+        ),
+        _ => ".preview-table .preview-table-header { background: @theme_selected_bg_color; color: @theme_selected_fg_color; font-weight: 700; }".to_string(),
+    };
+    css.push_str(&format!(
         r#"
-.preview-table { border: 1px solid @borders; }
+.preview-table {{ border: 1px solid {table_border}; }}
 .preview-table .preview-table-cell,
-.preview-table .preview-table-header {
-    border-right: 1px solid @borders;
-    border-bottom: 1px solid @borders;
-}
-.preview-table .preview-table-header {
-    background: @theme_selected_bg_color;
-    color: @theme_selected_fg_color;
-    font-weight: 700;
-}
-"#,
-    );
+.preview-table .preview-table-header {{
+    border-right: 1px solid {table_border};
+    border-bottom: 1px solid {table_border};
+}}
+"#
+    ));
+    css.push_str(&table_header_css);
     provider.load_from_string(&css);
     if let Some(display) = gtk::gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
@@ -822,10 +830,8 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
     );
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
     let panel_hex = palette.panel_background.as_ref().map(hex_color);
-    // Inline code: monospace, warm accent foreground (the scheme's
-    // preprocessor color, VS Code's yellowish code tone) on the
-    // code-panel tint; no size, so it inherits the enclosing
-    // heading/body size.
+    // Inline code: monospace, statement foreground on the code-panel
+    // tint; no size, so it inherits the enclosing heading/body size.
     let code_fg = palette.inline_code_foreground.as_ref().map(hex_color);
     let code = match (&panel_hex, &code_fg) {
         (Some(bg), Some(fg)) => mk(
