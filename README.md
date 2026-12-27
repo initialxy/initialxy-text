@@ -9,10 +9,11 @@ Adwaita/Adwaita-dark scheme selected by the system dark preference,
 or a drop-in user scheme via the `theme` config key (no app theme
 toggle).
 
-See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) for the full spec,
-look-and-feel contract, and hotkey table;
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the technical
-architecture; and [AGENTS.md](AGENTS.md) for contributor notes.
+![Demo](demo.png)
+
+## Human Says
+
+I built this as my personal text editor. It is a text editor of one person, by one person, for one person. It does **exactly** what I want and **nothing more**. It is **not** meant for general use.
 
 ## Build
 
