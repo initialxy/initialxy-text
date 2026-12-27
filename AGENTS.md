@@ -27,8 +27,10 @@ asynchronous initial preview rendering, a typed Markdown document model,
 stable scroll anchors, layout-spaced rules, shared find-tag construction,
 PreviewTags typography, shared table styling, reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
-preview color resolution, and language-registry metadata. 165 tests passing,
-zero compiler warnings. Fix history is in `git log`.
+preview color resolution, and language-registry metadata. Tests live in
+`tests/` as integration tests against the library's public API (no
+`#[cfg(test)]` code in `src/`). 165 tests passing, zero compiler
+warnings. Fix history is in `git log`.
 
 ## Build / test
 
@@ -60,10 +62,12 @@ language on first use.
 
 ## Architecture
 
-Single crate. `src/main.rs` is the explicit composition root and installs
-language specs; `Composition` owns the one application window without a
-process-global app pointer. `src/app.rs` coordinates window, files, quit,
-and high-level actions through `App` behind `Rc<RefCell<App>>`.
+Single crate with a library/binary split. `src/lib.rs` holds every
+module and `install_language_specs()`; `src/main.rs` is only the thin
+GTK composition root (`Composition` owns the one application window
+without a process-global app pointer). `src/app.rs` coordinates window,
+files, quit, and high-level actions through `App` behind
+`Rc<RefCell<App>>`.
 
 - `appearance.rs`: shared system dark-preference selection of the built-in
   Adwaita/Adwaita-dark GtkSourceView scheme.
@@ -181,9 +185,18 @@ cached by path + mtime.
 
 ## Testing conventions
 
-- Headless tests: `#[gtk::test]` for anything touching GTK
-  (sourceview5 asserts main-thread use). Keep tests in the module
-  under test.
+- Tests live in `tests/`, one file per module under test (e.g.
+  `tests/preview_view.rs`), as integration tests against the library's
+  public API. No `#[cfg(test)]` code in `src/` — if a behavior is only
+  reachable through a private helper, decide whether that helper is a
+  genuine public entry point (promote it, as was done for the preview
+  geometry/typography helpers, `worker` queue introspection, and the
+  `App` action surface) or whether a different public entry point
+  already covers the behavior (rewrite the test against it, as was done
+  for `preview_style` scheme colors and `Palette` item/dir state).
+  Private functions are implementation details and must not be tested
+  directly. Headless tests: `#[gtk::test]` for anything touching GTK
+  (sourceview5 asserts main-thread use).
 - `cargo build --release` must stay warning-free.
 - Interactive changes should be verified with `wtype` + screenshots
   (crop using the window rect from `swaymsg -t get_tree`).

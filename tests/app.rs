@@ -1,0 +1,869 @@
+use gtk::prelude::*;
+use gtk4 as gtk;
+use initialxy_text::app::{effective_font_size, schedule_preview_for, App};
+use initialxy_text::config::Config;
+use initialxy_text::editor::EditorTab;
+use initialxy_text::features::find::FindController;
+use initialxy_text::palette::PaletteMode;
+use initialxy_text::tab::TabKind;
+use initialxy_text::workspace::{Dir, LeafId, LeafState, Tree};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+
+fn test_app() -> Rc<RefCell<App>> {
+    App::new(gtk::Window::new())
+}
+
+fn tab_counts(app: &App) -> Vec<usize> {
+    app.all_leaves()
+        .iter()
+        .map(|id| app.workspace.leaf(*id).unwrap().tabs.len())
+        .collect()
+}
+
+fn focused_leaf(app: &App) -> LeafId {
+    app.workspace.focused_leaf.unwrap()
+}
+
+fn focused_find(app: &App) -> &FindController {
+    &app.find[&focused_leaf(app)]
+}
+
+fn focused_find_mut(app: &mut App) -> &mut FindController {
+    let leaf_id = focused_leaf(app);
+    app.find.get_mut(&leaf_id).unwrap()
+}
+
+fn leaf_state(app: &App, id: LeafId) -> LeafState {
+    app.workspace.leaf(id).unwrap().clone()
+}
+
+fn stack_visible_uid(app: &App, leaf_id: LeafId) -> Option<String> {
+    app.pane_view
+        .leaf_view(leaf_id)
+        .unwrap()
+        .stack
+        .visible_child_name()
+        .map(|name| name.to_string())
+}
+
+fn replace_all_result(app: &App, replacement: &str) -> initialxy_text::worker::WorkerResult {
+    let editor = app.focused_editor().unwrap();
+    let editor = editor.borrow();
+    initialxy_text::worker::WorkerResult::ReplaceAll {
+        generation: focused_find(app).replace_generation.load(Ordering::SeqCst),
+        document_revision: editor.document_revision(),
+        leaf_id: focused_leaf(app),
+        tab_uid: app.focused_tab().unwrap().uid,
+        outcome: Ok(replacement.into()),
+    }
+}
+
+fn tmp_file(name: &str, contents: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("initialxy-test-{}-{name}", std::process::id()));
+    std::fs::write(&path, contents).unwrap();
+    path
+}
+
+#[gtk::test]
+fn new_tab_creates_single_leaf() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let app = app.borrow();
+    assert_eq!(tab_counts(&app), vec![1]);
+    assert_eq!(Some(focused_leaf(&app)), app.all_leaves().first().copied());
+}
+
+#[gtk::test]
+fn activate_tab_switches_and_clamps() {
+    let app = test_app();
+    for _ in 0..2 {
+        app.borrow_mut().new_tab();
+    }
+    let leaf_id = focused_leaf(&app.borrow());
+    for (requested, expected) in [(1, 1), (0, 0), (99, 1)] {
+        app.borrow_mut().activate_tab(leaf_id, requested);
+        assert_eq!(leaf_state(&app.borrow(), leaf_id).active, expected);
+    }
+}
+
+#[gtk::test]
+fn next_tab_cycles() {
+    let app = test_app();
+    for _ in 0..3 {
+        app.borrow_mut().new_tab();
+    }
+    let leaf_id = focused_leaf(&app.borrow());
+    for expected in [0, 1, 2] {
+        app.borrow_mut().next_tab(1);
+        assert_eq!(leaf_state(&app.borrow(), leaf_id).active, expected);
+    }
+}
+
+#[gtk::test]
+fn close_tab_keeps_active_valid() {
+    let app = test_app();
+    for _ in 0..3 {
+        app.borrow_mut().new_tab();
+    }
+    let leaf_id = focused_leaf(&app.borrow());
+    app.borrow_mut().close_tab_checked(leaf_id, 0);
+    let leaf = leaf_state(&app.borrow(), leaf_id);
+    assert_eq!(leaf.tabs.len(), 2);
+    assert!(leaf.active < leaf.tabs.len());
+}
+
+#[gtk::test]
+fn close_last_tab_empties_tree() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let leaf_id = focused_leaf(&app.borrow());
+    app.borrow_mut().close_tab_checked(leaf_id, 0);
+    assert!(matches!(app.borrow().workspace.tree, Tree::Empty));
+}
+
+#[gtk::test]
+fn move_tab_creates_split() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    let app = app.borrow();
+    let mut counts = tab_counts(&app);
+    counts.sort_unstable();
+    assert_eq!(counts, vec![1, 1]);
+    assert_eq!(app.all_leaves().len(), 2);
+}
+
+#[gtk::test]
+fn move_tab_sole_tab_is_noop() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    assert_eq!(tab_counts(&app), vec![1]);
+}
+
+#[gtk::test]
+fn move_tab_left_creates_split_first() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Left);
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Split { .. }));
+    assert_eq!(leaf_state(&app, focused_leaf(&app)).tabs.len(), 1);
+}
+
+#[gtk::test]
+fn move_then_close_keeps_remaining_tab_visible() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    let (moving, remaining) = {
+        let app = app.borrow();
+        let moving = focused_leaf(&app);
+        let remaining = app
+            .all_leaves()
+            .into_iter()
+            .find(|id| *id != moving)
+            .unwrap();
+        (moving, remaining)
+    };
+    app.borrow_mut().close_tab_checked(moving, 0);
+    pump();
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    assert_eq!(leaf_state(&app, remaining).tabs.len(), 1);
+    let uid = leaf_state(&app, remaining).tabs[0];
+    assert_eq!(
+        stack_visible_uid(&app, remaining),
+        Some(format!("tab-{uid}"))
+    );
+    assert!(app
+        .pane_view
+        .leaf_view(remaining)
+        .unwrap()
+        .container
+        .parent()
+        .is_some());
+}
+
+#[gtk::test]
+fn move_then_move_back_restores_single_pane() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    app.borrow_mut().move_tab(Dir::Left);
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    assert_eq!(tab_counts(&app), vec![2]);
+    let leaf = leaf_state(&app, focused_leaf(&app));
+    let uid = leaf.tabs[leaf.active];
+    assert_eq!(
+        stack_visible_uid(&app, focused_leaf(&app)),
+        Some(format!("tab-{uid}"))
+    );
+}
+
+fn pump() {
+    let context = glib::MainContext::default();
+    for _ in 0..20 {
+        context.iteration(false);
+    }
+}
+
+#[gtk::test]
+fn move_then_close_maps_remaining_leaf() {
+    let window = gtk::Window::new();
+    let app = App::new(window.clone());
+    window.present();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().move_tab(Dir::Right);
+    pump();
+    let (moving, remaining) = {
+        let app = app.borrow();
+        let moving = focused_leaf(&app);
+        let remaining = app
+            .all_leaves()
+            .into_iter()
+            .find(|id| *id != moving)
+            .unwrap();
+        (moving, remaining)
+    };
+    app.borrow_mut().close_tab_checked(moving, 0);
+    pump();
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    assert!(app
+        .pane_view
+        .leaf_view(remaining)
+        .unwrap()
+        .container
+        .is_mapped());
+}
+
+#[gtk::test]
+fn move_then_close_maps_remaining_leaf_with_files() {
+    let window = gtk::Window::new();
+    let app = App::new(window.clone());
+    window.present();
+    let first = tmp_file("mv1.rs", "fn a() {}\n");
+    let second = tmp_file("mv2.rs", "fn b() {}\n");
+    app.borrow_mut().new_tab();
+    app.borrow_mut().open_path(first.clone());
+    app.borrow_mut().open_path(second.clone());
+    pump();
+    app.borrow_mut().move_tab(Dir::Right);
+    pump();
+    let (moving, remaining) = {
+        let app = app.borrow();
+        let moving = focused_leaf(&app);
+        let remaining = app
+            .all_leaves()
+            .into_iter()
+            .find(|id| *id != moving)
+            .unwrap();
+        (moving, remaining)
+    };
+    let index = leaf_state(&app.borrow(), moving).active;
+    app.borrow_mut().close_tab_checked(moving, index);
+    pump();
+    let app = app.borrow();
+    assert!(matches!(app.workspace.tree, Tree::Leaf(_)));
+    let leaf = leaf_state(&app, remaining);
+    let expected = format!("tab-{}", leaf.tabs[leaf.active]);
+    assert_eq!(stack_visible_uid(&app, remaining), Some(expected));
+    assert!(app
+        .pane_view
+        .leaf_view(remaining)
+        .unwrap()
+        .container
+        .is_mapped());
+    drop(app);
+    let _ = std::fs::remove_file(first);
+    let _ = std::fs::remove_file(second);
+}
+
+fn tag_names_at(editor: &EditorTab, offset: i32) -> Vec<String> {
+    editor
+        .buffer
+        .iter_at_offset(offset)
+        .tags()
+        .iter()
+        .filter_map(|tag| tag.name().map(|name| name.to_string()))
+        .collect()
+}
+
+#[gtk::test]
+fn find_next_moves_only_current_tag() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo bar foo");
+    {
+        let mut app = app.borrow_mut();
+        focused_find_mut(&mut app).matches = vec![(0, 3), (8, 11)];
+        focused_find_mut(&mut app).current = 0;
+        app.apply_find_highlights(&editor);
+    }
+    assert!(tag_names_at(&editor.borrow(), 1).contains(&"find-current".to_string()));
+    app.borrow_mut().find_next();
+    let editor = editor.borrow();
+    assert!(!tag_names_at(&editor, 1).contains(&"find-current".to_string()));
+    assert!(tag_names_at(&editor, 9).contains(&"find-current".to_string()));
+    assert!(tag_names_at(&editor, 1).contains(&"find-match".to_string()));
+}
+
+#[gtk::test]
+fn find_controllers_are_independent_per_pane() {
+    let app = test_app();
+    app.borrow().window.present();
+    pump();
+    app.borrow_mut().new_tab();
+    let first_leaf = focused_leaf(&app.borrow());
+    let first_editor = app.borrow().focused_editor().unwrap();
+    first_editor.borrow_mut().set_text("foo foo");
+    let entry = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(entry, true, false);
+    let second_leaf = focused_leaf(&app.borrow());
+    let second_editor = app.borrow().focused_editor().unwrap();
+    second_editor.borrow_mut().set_text("bar bar");
+
+    app.borrow_mut().workspace.focused_leaf = Some(first_leaf);
+    app.borrow_mut().open_find(false);
+    app.borrow_mut()
+        .find
+        .get_mut(&first_leaf)
+        .unwrap()
+        .entry
+        .set_text("foo");
+    app.borrow_mut().workspace.focused_leaf = Some(second_leaf);
+    app.borrow_mut().open_find(false);
+    app.borrow_mut()
+        .find
+        .get_mut(&second_leaf)
+        .unwrap()
+        .entry
+        .set_text("bar");
+
+    let (first_tab, second_tab, first_generation, second_generation) = {
+        let app = app.borrow();
+        let first_tab = app.workspace.active_tab(first_leaf).unwrap();
+        let second_tab = app.workspace.active_tab(second_leaf).unwrap();
+        (
+            first_tab,
+            second_tab,
+            app.find[&first_leaf].generation.load(Ordering::SeqCst),
+            app.find[&second_leaf].generation.load(Ordering::SeqCst),
+        )
+    };
+    // A result for the other pane is valid even while this pane has
+    // keyboard focus: each leaf owns its own search state.
+    app.borrow_mut()
+        .apply_worker_result(initialxy_text::worker::WorkerResult::Find {
+            generation: first_generation,
+            leaf_id: first_leaf,
+            tab_uid: first_tab,
+            outcome: Ok(vec![(0, 3), (4, 7)]),
+        });
+    assert!(tag_names_at(&first_editor.borrow(), 1).contains(&"find-current".to_string()));
+    assert!(!tag_names_at(&second_editor.borrow(), 1).contains(&"find-current".to_string()));
+
+    app.borrow_mut()
+        .apply_worker_result(initialxy_text::worker::WorkerResult::Find {
+            generation: second_generation,
+            leaf_id: second_leaf,
+            tab_uid: second_tab,
+            outcome: Ok(vec![(0, 3), (4, 7)]),
+        });
+    assert!(tag_names_at(&second_editor.borrow(), 1).contains(&"find-current".to_string()));
+    let app = app.borrow();
+    assert_eq!(app.find.len(), 2);
+    assert!(app.find[&first_leaf].is_open());
+    assert!(app.find[&second_leaf].is_open());
+    assert_eq!(app.find[&first_leaf].entry.text(), "foo");
+    assert_eq!(app.find[&second_leaf].entry.text(), "bar");
+}
+
+#[gtk::test]
+fn replace_all_result_is_routed_to_its_originating_pane() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let first_leaf = focused_leaf(&app.borrow());
+    let first_editor = app.borrow().focused_editor().unwrap();
+    first_editor.borrow_mut().set_text("foo foo");
+    let entry = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(entry, true, false);
+    let second_leaf = focused_leaf(&app.borrow());
+    let second_editor = app.borrow().focused_editor().unwrap();
+    second_editor.borrow_mut().set_text("bar bar");
+    app.borrow_mut().workspace.focused_leaf = Some(second_leaf);
+
+    let (first_tab, generation, revision) = {
+        let app = app.borrow();
+        (
+            app.workspace.active_tab(first_leaf).unwrap(),
+            app.find[&first_leaf]
+                .replace_generation
+                .load(Ordering::SeqCst),
+            first_editor.borrow().document_revision(),
+        )
+    };
+    app.borrow_mut()
+        .apply_worker_result(initialxy_text::worker::WorkerResult::ReplaceAll {
+            generation,
+            document_revision: revision,
+            leaf_id: first_leaf,
+            tab_uid: first_tab,
+            outcome: Ok("new new".into()),
+        });
+    assert_eq!(first_editor.borrow().text(), "new new");
+    assert_eq!(second_editor.borrow().text(), "bar bar");
+}
+
+#[gtk::test]
+fn focus_shortcut_and_find_bar_update_the_current_leaf() {
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    let first_leaf = focused_leaf(&app.borrow());
+    let entry = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(entry, true, false);
+    let second_leaf = focused_leaf(&app.borrow());
+
+    app.borrow_mut().workspace.focused_leaf = Some(second_leaf);
+    app.borrow_mut().open_find(false);
+    pump();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::k, gtk::gdk::ModifierType::CONTROL_MASK));
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Left, gtk::gdk::ModifierType::CONTROL_MASK));
+    pump();
+    assert_eq!(focused_leaf(&app.borrow()), first_leaf);
+
+    let second_entry = app.borrow().find[&second_leaf].entry.clone();
+    second_entry.grab_focus();
+    pump();
+    assert_eq!(focused_leaf(&app.borrow()), second_leaf);
+}
+
+#[gtk::test]
+fn moving_tab_with_open_find_preserves_pane_focus() {
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    let source_leaf = focused_leaf(&app.borrow());
+    app.borrow_mut().open_find(false);
+    pump();
+    app.borrow_mut().move_tab(Dir::Right);
+    pump();
+    let target_leaf = focused_leaf(&app.borrow());
+    assert_ne!(target_leaf, source_leaf);
+    assert_eq!(app.borrow().all_leaves().len(), 2);
+    assert!(app.borrow().find[&source_leaf].is_open());
+    assert!(!app.borrow().find[&target_leaf].is_open());
+}
+
+#[gtk::test]
+fn moving_last_tab_into_neighbor_with_find_preserves_pane_focus() {
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().new_tab();
+    let source_leaf = focused_leaf(&app.borrow());
+    let third = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(third, true, false);
+    let target_leaf = focused_leaf(&app.borrow());
+    app.borrow_mut().workspace.focused_leaf = Some(source_leaf);
+    app.borrow_mut().open_find(false);
+    app.borrow_mut().workspace.focused_leaf = Some(target_leaf);
+    app.borrow_mut().open_find(false);
+    pump();
+    app.borrow_mut().move_tab(Dir::Left);
+    pump();
+    assert_eq!(app.borrow().all_leaves(), vec![source_leaf]);
+    assert_eq!(focused_leaf(&app.borrow()), source_leaf);
+    assert!(app.borrow().find[&source_leaf].is_open());
+}
+
+#[gtk::test]
+fn preview_find_highlights_and_navigates_rendered_text() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let path = tmp_file("preview-find.md", "# Hello\n\nHello again\n");
+    let editor = app.borrow().focused_editor().unwrap();
+    {
+        let mut editor = editor.borrow_mut();
+        editor.path = Some(path.clone());
+        editor.set_text("# Hello\n\nHello again\n");
+    }
+    app.borrow_mut().open_preview(false);
+    let (leaf_id, tab_id, preview) = {
+        let app = app.borrow();
+        let leaf_id = focused_leaf(&app);
+        let tab_id = app.workspace.active_tab(leaf_id).unwrap();
+        let TabKind::Preview(preview) = &app.tabs[&tab_id].kind else {
+            panic!("expected preview tab");
+        };
+        (leaf_id, tab_id, preview.clone())
+    };
+    initialxy_text::preview_view::render(&preview.borrow(), "# Hello\n\nHello again\n");
+    app.borrow_mut().open_find(false);
+    let (generation, matches) = {
+        let app = app.borrow();
+        let generation = app.find[&leaf_id].generation.load(Ordering::SeqCst);
+        let text = {
+            let preview = preview.borrow();
+            let start = preview.buffer.start_iter();
+            let end = preview.buffer.end_iter();
+            preview.buffer.text(&start, &end, false).to_string()
+        };
+        let matches = initialxy_text::worker::compute_find(
+            &text,
+            &initialxy_text::find::Search {
+                pattern: "Hello".into(),
+                use_regex: false,
+                case: true,
+                word: false,
+            },
+        )
+        .unwrap();
+        (generation, matches)
+    };
+    assert!(matches.len() >= 2);
+    app.borrow_mut()
+        .apply_worker_result(initialxy_text::worker::WorkerResult::Find {
+            generation,
+            leaf_id,
+            tab_uid: tab_id,
+            outcome: Ok(matches.clone()),
+        });
+    assert!(
+        tag_names_at_preview(&preview.borrow(), matches[0].0 as i32 + 1)
+            .contains(&"find-current".to_string())
+    );
+    app.borrow_mut().find_next_for_leaf(leaf_id);
+    assert!(
+        tag_names_at_preview(&preview.borrow(), matches[1].0 as i32 + 1)
+            .contains(&"find-current".to_string())
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+fn tag_names_at_preview(
+    preview: &initialxy_text::preview_view::PreviewTab,
+    offset: i32,
+) -> Vec<String> {
+    preview
+        .buffer
+        .iter_at_offset(offset)
+        .tags()
+        .iter()
+        .filter_map(|tag| tag.name().map(|name| name.to_string()))
+        .collect()
+}
+
+#[gtk::test]
+fn open_path_deduplicates() {
+    let app = test_app();
+    let first = tmp_file("a.rs", "fn a() {}\n");
+    let second = tmp_file("b.rs", "fn b() {}\n");
+    app.borrow_mut().open_path(first.clone());
+    app.borrow_mut().open_path(first.clone());
+    assert_eq!(tab_counts(&app.borrow()), vec![1]);
+    app.borrow_mut().open_path(second.clone());
+    assert_eq!(tab_counts(&app.borrow()), vec![2]);
+    let _ = std::fs::remove_file(first);
+    let _ = std::fs::remove_file(second);
+}
+
+#[gtk::test]
+fn clicking_editor_view_makes_its_leaf_focused() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let first_leaf = focused_leaf(&app.borrow());
+    let first_editor = app.borrow().focused_editor().unwrap();
+    // Split a second pane; focus moves to the new leaf.
+    let entry = app.borrow_mut().new_editor_entry(None);
+    app.borrow_mut().split_with_new_tab(entry, true, false);
+    assert_ne!(focused_leaf(&app.borrow()), first_leaf);
+    // Clicking back into the first pane's editor view must make
+    // it the focused leaf again (this is what Ctrl+Z relies on).
+    first_editor.borrow().view.grab_focus();
+    assert_eq!(focused_leaf(&app.borrow()), first_leaf);
+}
+
+#[gtk::test]
+fn open_path_closes_clean_untitled_but_keeps_dirty_one() {
+    let app = test_app();
+    let file = tmp_file("untitled-close.rs", "fn x() {}\n");
+    app.borrow_mut().new_tab(); // clean Untitled placeholder
+    app.borrow_mut().open_path(file.clone());
+    assert_eq!(
+        tab_counts(&app.borrow()),
+        vec![1],
+        "clean Untitled should close"
+    );
+    // A dirty Untitled has work and must survive opening a file.
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("unsaved work");
+    let second = tmp_file("untitled-dirty.rs", "fn y() {}\n");
+    app.borrow_mut().open_path(second.clone());
+    assert_eq!(
+        tab_counts(&app.borrow()),
+        vec![2],
+        "dirty Untitled must be kept"
+    );
+    let _ = std::fs::remove_file(file);
+    let _ = std::fs::remove_file(second);
+}
+
+#[test]
+fn configured_font_size_overrides_system_default() {
+    let mut config = Config::default();
+    config.editor.font_size = Some(18.0);
+    assert_eq!(effective_font_size(&config), 18.0);
+}
+
+#[gtk::test]
+fn zoom_reset_uses_the_configured_default() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    {
+        let mut app = app.borrow_mut();
+        app.config.editor.font_size = Some(18.0);
+        app.set_zoom(18.0);
+        app.set_zoom(23.0);
+        app.reset_zoom();
+        assert_eq!(app.zoom, 18.0);
+    }
+}
+
+#[test]
+fn commands_have_unique_actions() {
+    let mut actions: Vec<_> = initialxy_text::commands::COMMANDS
+        .iter()
+        .map(|command| command.action)
+        .collect();
+    actions.sort_unstable();
+    actions.dedup();
+    assert_eq!(actions.len(), initialxy_text::commands::COMMANDS.len());
+    assert!(!initialxy_text::commands::COMMANDS.is_empty());
+}
+
+#[gtk::test]
+fn handle_key_ctrl_n_and_tab_cycle() {
+    let app = test_app();
+    let control = gtk::gdk::ModifierType::CONTROL_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, control));
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::n, control));
+    assert_eq!(tab_counts(&app.borrow()), vec![2]);
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::Tab, control));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        0
+    );
+}
+
+#[gtk::test]
+fn palette_return_is_consumed_by_dispatcher() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow().window.present();
+    app.borrow_mut().open_palette(PaletteMode::Commands);
+    app.borrow().palette.entry.set_text("File: New Tab");
+    app.borrow_mut().refresh_palette();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+    assert!(!app.borrow().palette.is_visible());
+    assert_eq!(tab_counts(&app.borrow()), vec![2]);
+}
+
+#[gtk::test]
+fn ctrl_shift_k_deletes_line_instead_of_starting_chord() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("one\ntwo\nthree");
+    editor.borrow_mut().place_cursor(4);
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::k, modifiers));
+    assert_eq!(editor.borrow().text(), "one\nthree");
+    assert!(!app.borrow().pending_k);
+}
+
+#[gtk::test]
+fn replace_all_rejects_result_after_document_edit() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo foo");
+    let result = replace_all_result(&app.borrow(), "bar bar");
+    {
+        let editor = editor.borrow_mut();
+        let mut end = editor.buffer.end_iter();
+        editor.buffer.insert(&mut end, " user");
+    }
+    app.borrow_mut().apply_worker_result(result);
+    assert_eq!(editor.borrow().text(), "foo foo user");
+}
+
+#[gtk::test]
+fn replace_all_repeated_invocation_rejects_previous_result() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo");
+    {
+        let mut app = app.borrow_mut();
+        focused_find_mut(&mut app).entry.set_text("foo");
+        focused_find_mut(&mut app).replace_entry.set_text("bar");
+    }
+    app.borrow_mut().replace_all();
+    let stale_result = replace_all_result(&app.borrow(), "stale");
+    app.borrow_mut().replace_all();
+    app.borrow_mut().apply_worker_result(stale_result);
+    assert_eq!(editor.borrow().text(), "foo");
+}
+
+#[gtk::test]
+fn replace_all_applies_result_for_current_revision() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("foo foo");
+    let result = replace_all_result(&app.borrow(), "bar bar");
+    app.borrow_mut().apply_worker_result(result);
+    assert_eq!(editor.borrow().text(), "bar bar");
+    assert!(editor.borrow().dirty);
+}
+
+#[gtk::test]
+fn replace_option_changes_invalidate_pending_replace() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    app.borrow_mut().wire_ui();
+    let before = focused_find(&app.borrow())
+        .replace_generation
+        .load(Ordering::SeqCst);
+    {
+        let mut app = app.borrow_mut();
+        focused_find_mut(&mut app).replace_entry.set_text("new");
+    }
+    assert!(
+        focused_find(&app.borrow())
+            .replace_generation
+            .load(Ordering::SeqCst)
+            > before
+    );
+}
+
+#[gtk::test]
+fn preview_requests_require_markdown_and_subscriber() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let editor = app.borrow().focused_editor().unwrap();
+    let markdown = tmp_file("preview-gate.md", "# Hello\n");
+    let rust = tmp_file("preview-gate.rs", "fn main() {}\n");
+
+    editor.borrow_mut().path = Some(markdown.clone());
+    let weak = app.borrow().self_rc();
+    schedule_preview_for(&weak, editor.clone());
+    {
+        let app = app.borrow();
+        assert!(app.try_submit_preview_for(&editor));
+        assert_eq!(app.preview.generation_value(&markdown), 0);
+    }
+
+    app.borrow_mut().open_preview(false);
+    assert!(app.borrow().preview.generation_value(&markdown) > 0);
+
+    // Attach a non-Markdown preview directly to exercise the gate
+    // even though the normal open-preview action rejects it.
+    {
+        let mut app = app.borrow_mut();
+        let app = &mut *app;
+        let entry = app
+            .preview
+            .create_tab(rust.clone(), &mut app.workspace, 13.0);
+        let uid = entry.uid;
+        app.tabs.insert(uid, entry.clone());
+        let leaf = app.workspace.focused_leaf.unwrap();
+        app.add_tab_to_leaf(leaf, entry);
+    }
+    editor.borrow_mut().path = Some(rust.clone());
+    let weak = app.borrow().self_rc();
+    schedule_preview_for(&weak, editor.clone());
+    {
+        let app = app.borrow();
+        assert!(app.try_submit_preview_for(&editor));
+        assert_eq!(app.preview.generation_value(&rust), 0);
+    }
+    let _ = std::fs::remove_file(markdown);
+    let _ = std::fs::remove_file(rust);
+}
+
+#[gtk::test]
+fn loading_preview_refresh_submits_new_generation() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let path = tmp_file("preview-loading.md", "# Hello\n");
+    let editor = app.borrow().focused_editor().unwrap();
+    {
+        let mut editor = editor.borrow_mut();
+        editor.path = Some(path.clone());
+        editor.set_text("# Hello\n");
+    }
+    app.borrow_mut().open_preview(false);
+    let (leaf, index) = {
+        let app = app.borrow();
+        app.preview
+            .locate(&app.tabs, &app.workspace, &path)
+            .unwrap()
+    };
+    {
+        let app = app.borrow();
+        let tab_id = app.workspace.leaf(leaf).unwrap().tabs[index];
+        let tab = app.tabs.get(&tab_id).unwrap();
+        let TabKind::Preview(preview) = &tab.kind else {
+            panic!("expected preview tab");
+        };
+        preview.borrow().loading.set(true);
+    }
+    let before = app.borrow().preview.generation_value(&path);
+    {
+        let app = app.borrow();
+        app.refresh_loading_preview(leaf);
+    }
+    assert!(app.borrow().preview.generation_value(&path) > before);
+    let _ = std::fs::remove_file(path);
+}
+
+#[gtk::test]
+fn save_tab_roundtrip() {
+    let app = test_app();
+    let path = tmp_file("save.rs", "original\n");
+    app.borrow_mut().open_path(path.clone());
+    let editor = app.borrow().focused_editor().unwrap();
+    editor.borrow_mut().set_text("changed content\n");
+    editor.borrow_mut().mark_dirty(true);
+    assert!(app.borrow().save_tab(&editor));
+    assert!(!editor.borrow().dirty);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed content\n");
+    let _ = std::fs::remove_file(path);
+}

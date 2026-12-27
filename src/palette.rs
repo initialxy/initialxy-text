@@ -111,6 +111,20 @@ impl Palette {
         self.items.get(self.selected).cloned()
     }
 
+    /// The current result list, in display order.
+    pub fn items(&self) -> &[PaletteItem] {
+        &self.items
+    }
+
+    /// Quick Open's base directory, as rebased by `cd` commands.
+    pub fn quick_open_dir(&self) -> &std::path::Path {
+        &self.quick_open_dir
+    }
+
+    pub fn set_quick_open_dir(&mut self, dir: PathBuf) {
+        self.quick_open_dir = dir;
+    }
+
     pub fn open(&mut self, mode: PaletteMode) {
         self.mode = mode;
         self.set_entry_text("");
@@ -477,10 +491,15 @@ impl Palette {
         Some(target)
     }
 }
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Split a Quick Open query into (`cd` mode, path expression). Only
 /// a leading `cd ` (or bare `cd`) counts; `cd` inside a path does not.
-fn split_cd(query: &str) -> (bool, &str) {
+pub fn split_cd(query: &str) -> (bool, &str) {
     if query == "cd" {
         (true, "")
     } else if let Some(rest) = query.strip_prefix("cd ") {
@@ -494,7 +513,7 @@ fn split_cd(query: &str) -> (bool, &str) {
 /// for its final segment. A trailing `/` means every segment names a
 /// directory. Returns (directory, filter, virtual) where `virtual`
 /// reports whether the expression went beyond `quick_open_dir` itself.
-fn quick_open_listing(quick_open_dir: &std::path::Path, expr: &str) -> (PathBuf, String, bool) {
+pub fn quick_open_listing(quick_open_dir: &std::path::Path, expr: &str) -> (PathBuf, String, bool) {
     let expr = expr.trim();
     if expr.is_empty() {
         return (quick_open_dir.to_path_buf(), String::new(), false);
@@ -513,138 +532,4 @@ fn quick_open_listing(quick_open_dir: &std::path::Path, expr: &str) -> (PathBuf,
     let base = resolve_quick_path(quick_open_dir, &dir_expr);
     let virtual_path = !dir_segments.is_empty();
     (base, filter, virtual_path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn quick_open_fixture() -> (Palette, PathBuf) {
-        let root = std::env::temp_dir().join(format!("initialxy-quickopen-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("src/sub")).unwrap();
-        std::fs::write(root.join("src/main.rs"), "").unwrap();
-        std::fs::write(root.join("src/lib.rs"), "").unwrap();
-        std::fs::write(root.join("README.md"), "").unwrap();
-        let mut palette = Palette::new();
-        palette.quick_open_dir = root.clone();
-        palette.open(PaletteMode::QuickOpen);
-        palette.refresh();
-        (palette, root)
-    }
-
-    #[gtk::test]
-    fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
-        let (mut palette, root) = quick_open_fixture();
-        palette.entry.set_text("sr");
-        palette.refresh();
-        palette.complete_tab();
-        assert_eq!(palette.entry.text().as_str(), "src/");
-        assert!(palette.is_visible(), "palette must stay open on Tab");
-        // Next segment filters inside src/.
-        palette.entry.set_text("src/ma");
-        palette.refresh();
-        let labels: Vec<&str> = palette.items.iter().map(|i| i.label.as_str()).collect();
-        assert!(labels.contains(&"main.rs"), "items: {labels:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[gtk::test]
-    fn quick_open_completion_leaves_cursor_at_end_unselected() {
-        let (mut palette, root) = quick_open_fixture();
-        palette.entry.set_text("sr");
-        palette.refresh();
-        palette.complete_tab();
-        assert_eq!(palette.entry.text().as_str(), "src/");
-        palette.entry.grab_focus();
-        assert_eq!(
-            gtk::prelude::EditableExt::selection_bounds(&palette.entry),
-            None,
-            "no selection may remain after completion"
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[gtk::test]
-    fn quick_open_enter_on_directory_extends_path_and_on_file_opens() {
-        let (mut palette, root) = quick_open_fixture();
-        palette.entry.set_text("src");
-        assert_eq!(
-            palette.enter_quick_open(),
-            None,
-            "dir should stay in palette"
-        );
-        assert_eq!(palette.entry.text().as_str(), "src/");
-        palette.entry.set_text("src/main.rs");
-        assert_eq!(
-            palette.enter_quick_open(),
-            Some(PaletteTarget::OpenPath(root.join("src/main.rs")))
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[gtk::test]
-    fn quick_open_cd_rebases_and_dotdot_navigates() {
-        let (mut palette, root) = quick_open_fixture();
-        palette.entry.set_text("cd src");
-        assert_eq!(palette.enter_quick_open(), None);
-        assert_eq!(palette.quick_open_dir, root.join("src"));
-        assert_eq!(palette.entry.text().as_str(), "");
-        palette.entry.set_text("../README.md");
-        assert_eq!(
-            palette.enter_quick_open(),
-            Some(PaletteTarget::OpenPath(root.join("README.md")))
-        );
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[gtk::test]
-    fn quick_open_cd_persists_across_reopenings() {
-        let (mut palette, root) = quick_open_fixture();
-        palette.entry.set_text("cd src");
-        assert_eq!(palette.enter_quick_open(), None);
-        assert_eq!(palette.quick_open_dir, root.join("src"));
-        // Reopening Quick Open must not forget the `cd` directory.
-        palette.close();
-        palette.open(PaletteMode::QuickOpen);
-        palette.refresh();
-        assert_eq!(palette.quick_open_dir, root.join("src"));
-        let labels: Vec<&str> = palette.items.iter().map(|i| i.label.as_str()).collect();
-        assert!(labels.contains(&"main.rs"), "items: {labels:?}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn quick_open_listing_splits_path_expression() {
-        let base = PathBuf::from("/home/user/proj");
-        assert_eq!(
-            quick_open_listing(&base, "src/ma"),
-            (base.join("src"), "ma".to_string(), true)
-        );
-        assert_eq!(
-            quick_open_listing(&base, "src/"),
-            (base.join("src"), String::new(), true)
-        );
-        assert_eq!(
-            quick_open_listing(&base, "main"),
-            (base.clone(), "main".to_string(), false)
-        );
-        assert_eq!(split_cd("cd src"), (true, "src"));
-        assert_eq!(split_cd("src"), (false, "src"));
-    }
-
-    #[test]
-    fn palette_targets_remain_typed() {
-        let path = PathBuf::from("/tmp/example.rs");
-        let item = PaletteItem {
-            label: "example.rs".into(),
-            hint: String::new(),
-            target: PaletteTarget::OpenPath(path.clone()),
-        };
-        assert_eq!(item.target, PaletteTarget::OpenPath(path));
-        assert_eq!(
-            PaletteItem::action(crate::commands::Action::Find).target,
-            PaletteTarget::Action(crate::commands::Action::Find)
-        );
-    }
 }

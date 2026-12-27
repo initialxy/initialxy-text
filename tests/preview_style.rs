@@ -1,0 +1,62 @@
+use gtk4 as gtk;
+use initialxy_text::preview_style::{hex_color, PreviewPalette};
+
+#[gtk::test]
+fn hex_color_uses_rgb_bytes() {
+    let color = gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0);
+    assert_eq!(hex_color(&color), "#336699");
+}
+
+/// Read a scheme style's color through GtkSourceView's public API,
+/// independently of the palette's own resolution helpers.
+fn scheme_color(
+    scheme: &sourceview5::StyleScheme,
+    style_id: &str,
+    background: bool,
+) -> Option<gtk::gdk::RGBA> {
+    let style = scheme.style(style_id)?;
+    let value = if background {
+        style.background()?
+    } else {
+        style.foreground()?
+    };
+    gtk::gdk::RGBA::parse(&value).ok()
+}
+
+#[gtk::test]
+fn palette_reads_the_same_scheme_surface_colors() {
+    for name in ["Adwaita", "Adwaita-dark"] {
+        let scheme = sourceview5::StyleSchemeManager::default()
+            .scheme(name)
+            .unwrap_or_else(|| panic!("missing built-in scheme {name}"));
+        let palette = PreviewPalette::from_scheme(Some(&scheme));
+        assert_eq!(
+            palette.background.as_ref().map(hex_color),
+            scheme_color(&scheme, "text", true).as_ref().map(hex_color),
+            "{name}"
+        );
+        assert_eq!(
+            palette.foreground.as_ref().map(hex_color),
+            scheme_color(&scheme, "text", false).as_ref().map(hex_color),
+            "{name}"
+        );
+        assert!(palette.panel_background.is_some(), "{name}");
+        assert!(palette.rule.is_some(), "{name}");
+    }
+}
+
+#[gtk::test]
+fn keyword_style_uses_the_existing_statement_fallback() {
+    let scheme = sourceview5::StyleSchemeManager::default()
+        .scheme("Adwaita-dark")
+        .expect("Adwaita-dark");
+    let palette = PreviewPalette::from_scheme(Some(&scheme));
+    let keyword = scheme_color(&scheme, "def:keyword", false);
+    let statement = scheme_color(&scheme, "def:statement", false);
+    if keyword.is_none() && statement.is_some() {
+        assert_eq!(
+            palette.keyword.foreground.as_ref().map(hex_color),
+            statement.as_ref().map(hex_color)
+        );
+    }
+}

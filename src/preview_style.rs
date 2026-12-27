@@ -10,19 +10,19 @@ use gtk4 as gtk;
 use sourceview5::StyleScheme;
 
 #[derive(Clone, Debug)]
-pub(crate) struct RuleColor {
+pub struct RuleColor {
     pub color: gtk::gdk::RGBA,
     pub alpha: f32,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SyntaxStyle {
+pub struct SyntaxStyle {
     pub foreground: Option<gtk::gdk::RGBA>,
     pub bold: bool,
 }
 
 #[derive(Clone, Debug, Default)]
-pub(crate) struct PreviewPalette {
+pub struct PreviewPalette {
     pub background: Option<gtk::gdk::RGBA>,
     pub foreground: Option<gtk::gdk::RGBA>,
     pub panel_background: Option<gtk::gdk::RGBA>,
@@ -77,7 +77,7 @@ fn mixed_panel_background(
     )
 }
 
-pub(crate) fn hex_color(color: &gtk::gdk::RGBA) -> String {
+pub fn hex_color(color: &gtk::gdk::RGBA) -> String {
     format!(
         "#{:02x}{:02x}{:02x}",
         (color.red() * 255.0).round() as u32,
@@ -87,12 +87,12 @@ pub(crate) fn hex_color(color: &gtk::gdk::RGBA) -> String {
 }
 
 impl PreviewPalette {
-    pub(crate) fn current() -> Self {
+    pub fn current() -> Self {
         let scheme = system_scheme();
         Self::from_scheme(scheme.as_ref())
     }
 
-    pub(crate) fn from_scheme(scheme: Option<&StyleScheme>) -> Self {
+    pub fn from_scheme(scheme: Option<&StyleScheme>) -> Self {
         let mut palette = Self::default();
         let Some(scheme) = scheme else {
             return palette;
@@ -124,54 +124,5 @@ impl PreviewPalette {
             (None, None) => None,
         };
         palette
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gtk::test]
-    fn hex_color_uses_rgb_bytes() {
-        let color = gtk::gdk::RGBA::new(0.2, 0.4, 0.6, 1.0);
-        assert_eq!(hex_color(&color), "#336699");
-    }
-
-    #[gtk::test]
-    fn palette_reads_the_same_scheme_surface_colors() {
-        for name in ["Adwaita", "Adwaita-dark"] {
-            let scheme = sourceview5::StyleSchemeManager::default()
-                .scheme(name)
-                .unwrap_or_else(|| panic!("missing built-in scheme {name}"));
-            let palette = PreviewPalette::from_scheme(Some(&scheme));
-            assert_eq!(
-                palette.background.as_ref().map(hex_color),
-                background(&scheme, "text").as_ref().map(hex_color),
-                "{name}"
-            );
-            assert_eq!(
-                palette.foreground.as_ref().map(hex_color),
-                foreground(&scheme, "text").as_ref().map(hex_color),
-                "{name}"
-            );
-            assert!(palette.panel_background.is_some(), "{name}");
-            assert!(palette.rule.is_some(), "{name}");
-        }
-    }
-
-    #[gtk::test]
-    fn keyword_style_uses_the_existing_statement_fallback() {
-        let scheme = sourceview5::StyleSchemeManager::default()
-            .scheme("Adwaita-dark")
-            .expect("Adwaita-dark");
-        let palette = PreviewPalette::from_scheme(Some(&scheme));
-        let keyword = foreground(&scheme, "def:keyword");
-        let statement = foreground(&scheme, "def:statement");
-        if keyword.is_none() && statement.is_some() {
-            assert_eq!(
-                palette.keyword.foreground.as_ref().map(hex_color),
-                statement.as_ref().map(hex_color)
-            );
-        }
     }
 }

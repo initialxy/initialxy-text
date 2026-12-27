@@ -70,10 +70,11 @@ Qt6/C++ (heavier, Rust/GTK bindings already present); Python+PySide
 (interpreter startup/memory); tree-sitter (GtkSourceView's built-in
 language specs cover the set; no incremental parsing needed).
 
-Architecture (single crate; host coordination is separate from pure logic,
-GTK views, and concrete feature controllers):
+Architecture (library + binary crate; host coordination is separate from
+pure logic, GTK views, and concrete feature controllers):
 ```
-main.rs        explicit GTK composition; synchronizes bundled language specs
+lib.rs         library crate: all modules + language-spec installation
+main.rs        explicit GTK composition root only
 config.rs      TOML load, editor settings only
 commands.rs    typed actions, metadata, hotkey/palette dispatch
 workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
@@ -228,7 +229,7 @@ The editor exposes 68 language entries with 67 unique GtkSourceView
 language IDs; TypeScript shares JavaScript's `js` highlighter. Plain Text
 is an additional picker choice. The authoritative list and all extension
 aliases, special filenames, shebangs, and Markdown fence aliases are in
-`LANGS` in `src/language.rs`. It covers common programming, web, systems,
+`LANGS` in `src/language.rs`, exposed publicly via `languages()`. It covers common programming, web, systems,
 scientific, and configuration languages, including Python, JavaScript,
 TypeScript, Java, C, C++, C#, Go, Rust, Shell, SQL, HTML, CSS, JSON,
 YAML, TOML, Ruby, PHP, Swift, Kotlin, Lua, R, and many others.

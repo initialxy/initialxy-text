@@ -83,7 +83,6 @@ impl PreviewTab {
     /// `body_size` is the editor zoom (points); the preview body text
     /// uses exactly that size and the editor's style-scheme colors, so
     /// the two panes read as one document.
-    #[cfg(test)]
     pub fn new(source_path: PathBuf, body_size: f64) -> Self {
         let provider = new_preview_css_provider();
         let table_provider = gtk::CssProvider::new();
@@ -92,7 +91,7 @@ impl PreviewTab {
 
     /// Construct a preview with an already-installed shared CSS provider.
     /// The controller retains the same provider for all of its previews.
-    pub(crate) fn new_with_css_provider(
+    pub fn new_with_css_provider(
         source_path: PathBuf,
         body_size: f64,
         preview_css_provider: gtk::CssProvider,
@@ -388,7 +387,7 @@ impl PreviewTab {
 /// Convert a click in the outer preview container to a text-buffer
 /// offset. GtkTextView's hit-testing uses text-area Y coordinates, so
 /// remove the top margin and add the current scroll offset.
-fn preview_offset_at_location(
+pub fn preview_offset_at_location(
     view: &gtk::TextView,
     container: &gtk::Overlay,
     x: f64,
@@ -405,7 +404,7 @@ fn preview_offset_at_location(
         .map(|iter| iter.offset())
 }
 
-fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
+pub fn link_at_offset(ranges: &[LinkRange], offset: i32) -> Option<String> {
     ranges
         .iter()
         .find(|(start, end, _)| offset >= *start && offset < *end)
@@ -430,20 +429,25 @@ fn open_preview_link(url: &str) {
 
 /// TextTag `size` is in points; the editor zoom is in pixels, so
 /// convert (1pt = 96/72 px) or the preview renders ~33% larger.
-fn size_units(body_size: f64, factor: f64) -> i32 {
+pub fn size_units(body_size: f64, factor: f64) -> i32 {
     (pango::SCALE as f64 * body_size * 0.75 * factor) as i32
 }
 
 /// A single preview line-height ratio for proportional prose and fenced code.
 /// Editor line height is intentionally independent; this is internal to preview.
-const PREVIEW_LINE_HEIGHT: f64 = 1.5;
+pub const PREVIEW_LINE_HEIGHT: f64 = 1.5;
 const RULE_LINE_WIDTH: f64 = 1.0;
 const RULE_SPACING_RATIO: f64 = 0.60;
 
 /// Calculate above/below padding from actual font metrics. Pango's natural
 /// line box differs between proportional and monospace families; adding the
 /// same extra total height makes both use the same target line height.
-fn line_padding(context: &pango::Context, body_size: f64, factor: f64, family: &str) -> (i32, i32) {
+pub fn line_padding(
+    context: &pango::Context,
+    body_size: f64,
+    factor: f64,
+    family: &str,
+) -> (i32, i32) {
     let mut description = pango::FontDescription::new();
     description.set_family(family);
     description.set_absolute_size(body_size * factor * pango::SCALE as f64);
@@ -457,7 +461,7 @@ fn line_padding(context: &pango::Context, body_size: f64, factor: f64, family: &
 /// Extra layout space on each side of a rule's own newline. Keeping
 /// this in the tag lets GTK reserve the space during layout instead of
 /// relying on draw-time guesses about neighboring glyphs.
-fn rule_padding(body_size: f64) -> (i32, i32) {
+pub fn rule_padding(body_size: f64) -> (i32, i32) {
     let spacing = (body_size * RULE_SPACING_RATIO).round() as i32;
     (spacing, spacing)
 }
@@ -468,14 +472,14 @@ fn set_line_spacing(tag: &gtk::TextTag, padding: (i32, i32)) {
 }
 
 /// Table padding scales with the same base size as the text and headings.
-fn table_padding(body_size: f64) -> (i32, i32) {
+pub fn table_padding(body_size: f64) -> (i32, i32) {
     (
         (body_size * 0.45).round() as i32,
         (body_size * 0.60).round() as i32,
     )
 }
 
-fn table_padding_css(body_size: f64) -> String {
+pub fn table_padding_css(body_size: f64) -> String {
     let (vertical, horizontal) = table_padding(body_size);
     format!(
         ".preview-table-cell, .preview-table-header {{ padding: {vertical}px {horizontal}px; }}"
@@ -483,7 +487,7 @@ fn table_padding_css(body_size: f64) -> String {
 }
 
 /// Size-bearing tags and their factor relative to the body size.
-const SIZED_TAGS: &[(&str, f64)] = &[
+pub const SIZED_TAGS: &[(&str, f64)] = &[
     ("body", 1.0),
     ("rule", 1.0),
     ("h1", 1.9),
@@ -496,7 +500,7 @@ const SIZED_TAGS: &[(&str, f64)] = &[
 /// Paint the preview surface with the editor scheme's text
 /// background/foreground via a display CSS provider (gtk4-rs has no
 /// `override_*` helpers). Colors come from the scheme, never hardcoded.
-pub(crate) fn new_preview_css_provider() -> gtk::CssProvider {
+pub fn new_preview_css_provider() -> gtk::CssProvider {
     let provider = gtk::CssProvider::new();
     install_preview_css(&provider);
     provider
@@ -548,23 +552,23 @@ fn install_preview_css(provider: &gtk::CssProvider) {
 /// Geometry shared by code panels, rules, and link hit-testing. All
 /// conversions go through GTK's widget-window coordinates; no parallel
 /// scroll/margin arithmetic is needed.
-struct PreviewDecorationLayout;
+pub struct PreviewDecorationLayout;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct CanvasRect {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
+pub struct CanvasRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
 impl PreviewDecorationLayout {
-    fn display_line_y_range(view: &gtk::TextView, iter: &gtk::TextIter) -> (i32, i32) {
+    pub fn display_line_y_range(view: &gtk::TextView, iter: &gtk::TextIter) -> (i32, i32) {
         let location = view.iter_location(iter);
         (location.y(), location.height())
     }
 
-    fn text_column(view: &gtk::TextView, backing: &gtk::DrawingArea) -> Option<(f64, f64)> {
+    pub fn text_column(view: &gtk::TextView, backing: &gtk::DrawingArea) -> Option<(f64, f64)> {
         let view_width = allocated_text_width(view);
         if view_width <= 0 {
             return None;
@@ -576,7 +580,7 @@ impl PreviewDecorationLayout {
         Some((left.x() as f64, right.x() as f64))
     }
 
-    fn buffer_y_to_backing(
+    pub fn buffer_y_to_backing(
         view: &gtk::TextView,
         backing: &gtk::DrawingArea,
         y: i32,
@@ -587,7 +591,7 @@ impl PreviewDecorationLayout {
         Some(point.y() as f64)
     }
 
-    fn code_panel(
+    pub fn code_panel(
         view: &gtk::TextView,
         backing: &gtk::DrawingArea,
         start: i32,
@@ -623,14 +627,18 @@ impl PreviewDecorationLayout {
         })
     }
 
-    fn rule_center(view: &gtk::TextView, backing: &gtk::DrawingArea, offset: i32) -> Option<f64> {
+    pub fn rule_center(
+        view: &gtk::TextView,
+        backing: &gtk::DrawingArea,
+        offset: i32,
+    ) -> Option<f64> {
         let iter = view.buffer().iter_at_offset(offset);
         let (y, height) = Self::display_line_y_range(view, &iter);
         Self::buffer_y_to_backing(view, backing, y + height / 2)
     }
 }
 
-const CODE_PANEL_VERTICAL_PADDING: f64 = 10.0;
+pub const CODE_PANEL_VERTICAL_PADDING: f64 = 10.0;
 const CODE_PANEL_RADIUS: f64 = 6.0;
 
 /// Paint the scheme background, continuous rounded code panels, and
@@ -1106,8 +1114,8 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
 }
 
 /// Render markdown text into the preview buffer (parse + apply).
-/// Kept for tests; the app path parses on the worker and applies here.
-#[cfg(test)]
+/// The app path parses on the worker and applies with `apply`; this
+/// convenience entry composes the two for direct rendering.
 pub fn render(tab: &PreviewTab, markdown: &str) {
     let document = crate::preview::parse_document(markdown);
     let batch = crate::preview::render_batch(&document);
@@ -1130,7 +1138,7 @@ fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
         .add_provider(provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 }
 
-fn allocated_text_width(view: &gtk::TextView) -> i32 {
+pub fn allocated_text_width(view: &gtk::TextView) -> i32 {
     // During a split/reparent, the viewport can be allocated before the
     // text view. A wide table can also inflate both the view and its direct
     // scrolled parent, so use the smallest non-zero ancestor allocation:
@@ -1147,12 +1155,12 @@ fn allocated_text_width(view: &gtk::TextView) -> i32 {
     width
 }
 
-fn table_width(view: &gtk::TextView) -> i32 {
+pub fn table_width(view: &gtk::TextView) -> i32 {
     let width = allocated_text_width(view);
     (width - view.left_margin() - view.right_margin()).max(1)
 }
 
-fn sync_table_widths(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid>>>) {
+pub fn sync_table_widths(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid>>>) {
     sync_table_widths_impl(view, grids, false);
 }
 
@@ -1331,1083 +1339,5 @@ fn insert_image_or_placeholder(
                 ),
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[allow(deprecated)]
-    fn table_padding_top(label: &gtk::Label) -> i32 {
-        label.style_context().padding().top() as i32
-    }
-    #[gtk::test]
-    fn body_tag_uses_editor_zoom_size() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let table = tab.buffer.tag_table();
-        let body = table.lookup("body").expect("body tag");
-        let size: i32 = body.property("size");
-        assert_eq!(
-            size,
-            (pango::SCALE as f64 * 13.0 * 0.75) as i32,
-            "body must match editor zoom (13px converted to points)"
-        );
-        let code = table.lookup("code").expect("code tag");
-        assert!(
-            code.is_background_set(),
-            "inline code needs a tint background"
-        );
-        let codeblock = table.lookup("codeblock").expect("codeblock tag");
-        assert_eq!(codeblock.property::<i32>("left-margin"), 48);
-        // The panel is painted by the backing drawing area, not the
-        // tag: a tag background would only cover the text runs.
-        assert!(
-            !codeblock.is_background_set(),
-            "codeblock background belongs to the backing painter"
-        );
-        let context = tab.view.create_pango_context();
-        let body_padding = line_padding(&context, 13.0, 1.0, "system-ui");
-        let code_padding = line_padding(&context, 13.0, 0.92, "monospace");
-        assert_eq!(body.property::<i32>("pixels-above-lines"), body_padding.0);
-        assert_eq!(body.property::<i32>("pixels-below-lines"), body_padding.1);
-        assert_eq!(
-            codeblock.property::<i32>("pixels-above-lines"),
-            code_padding.0
-        );
-        assert_eq!(
-            codeblock.property::<i32>("pixels-below-lines"),
-            code_padding.1
-        );
-    }
-    #[gtk::test]
-    fn typography_registry_applies_sizes_and_line_spacing() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        for body_size in [13.0, 18.0] {
-            tab.set_body_size(body_size);
-            let table = tab.buffer.tag_table();
-            for &(name, factor) in SIZED_TAGS {
-                let tag = table
-                    .lookup(name)
-                    .unwrap_or_else(|| panic!("missing {name} tag"));
-                assert_eq!(
-                    tag.property::<i32>("size"),
-                    size_units(body_size, factor),
-                    "wrong size for {name} at {body_size}"
-                );
-            }
-
-            let context = tab.view.create_pango_context();
-            let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
-            let code_padding = line_padding(&context, body_size, 0.92, "monospace");
-            let extra = rule_padding(body_size);
-            let spacing = |name: &str| -> (i32, i32) {
-                let tag = table.lookup(name).expect("typography tag");
-                (
-                    tag.property::<i32>("pixels-above-lines"),
-                    tag.property::<i32>("pixels-below-lines"),
-                )
-            };
-            assert_eq!(spacing("body"), body_padding);
-            assert_eq!(spacing("codeblock"), code_padding);
-            assert_eq!(
-                spacing("rule"),
-                (body_padding.0 + extra.0, body_padding.1 + extra.1)
-            );
-        }
-    }
-
-    #[gtk::test]
-    fn rule_spacing_is_layout_owned_and_zoom_aware() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(&tab, "Before.\n\n---\n\nAfter.\n");
-        let context = glib::MainContext::default();
-        for _ in 0..50 {
-            context.iteration(false);
-        }
-
-        let rules = tab.rule_offsets.borrow().clone();
-        assert_eq!(rules.len(), 1);
-        let rule_iter = tab.buffer.iter_at_offset(rules[0]);
-        assert!(rule_iter.ends_line(), "rule must own a newline");
-        let body = tab.buffer.tag_table().lookup("body").expect("body tag");
-        let rule = tab.buffer.tag_table().lookup("rule").expect("rule tag");
-        let extra = rule_padding(13.0);
-        assert_eq!(
-            rule.property::<i32>("pixels-above-lines"),
-            body.property::<i32>("pixels-above-lines") + extra.0
-        );
-        assert_eq!(
-            rule.property::<i32>("pixels-below-lines"),
-            body.property::<i32>("pixels-below-lines") + extra.1
-        );
-        let rule_height = tab.view.line_yrange(&rule_iter).1;
-        let next_height = tab
-            .view
-            .line_yrange(&tab.buffer.iter_at_offset(rules[0] + 1))
-            .1;
-        assert!(
-            rule_height >= next_height + extra.0 + extra.1 - 1,
-            "rule newline did not reserve layout space: rule={rule_height}, next={next_height}, extra={extra:?}"
-        );
-
-        let old_above = rule.property::<i32>("pixels-above-lines");
-        tab.set_body_size(18.0);
-        assert!(rule.property::<i32>("pixels-above-lines") > old_above);
-    }
-
-    #[gtk::test]
-    fn prose_and_code_lines_share_preview_line_height() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(800, 600);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(
-            &tab,
-            "prose one\nprose two\n\n```text\ncode one\ncode two\n```\n",
-        );
-        let context = glib::MainContext::default();
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        let text = rendered_text(&tab);
-        let line_height = |needle: &str| {
-            let offset = text.find(needle).unwrap() as i32;
-            tab.view.line_yrange(&tab.buffer.iter_at_offset(offset)).1
-        };
-        let prose = line_height("prose one");
-        let code = line_height("code one");
-        assert!(
-            (prose - code).abs() <= 1,
-            "prose line height {prose} should match code line height {code}"
-        );
-    }
-    #[gtk::test]
-    fn wrapped_prose_uses_preview_line_height() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(300, 600);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(
-            &tab,
-            "one two three four five six seven eight nine ten eleven twelve\n",
-        );
-        let context = glib::MainContext::default();
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        let text = rendered_text(&tab);
-        let mut previous = None;
-        let mut wrapped_delta = None;
-        for (index, _) in text.chars().enumerate() {
-            let location = tab
-                .view
-                .iter_location(&tab.buffer.iter_at_offset(index as i32));
-            if let Some(previous_y) = previous {
-                if location.y() != previous_y {
-                    wrapped_delta = Some(location.y() - previous_y);
-                }
-            }
-            previous = Some(location.y());
-        }
-        let wrapped = wrapped_delta.expect("narrow preview should wrap the paragraph");
-        let expected = 13.0 * PREVIEW_LINE_HEIGHT;
-        assert!(
-            (wrapped as f64 - expected).abs() <= 3.0,
-            "wrapped line delta {wrapped} should be near the {expected}px preview line height"
-        );
-    }
-    #[test]
-    fn rule_spacing_scales_with_base_size() {
-        assert_eq!(rule_padding(13.0), (8, 8));
-        assert_eq!(rule_padding(20.0), (12, 12));
-        assert!(rule_padding(20.0).0 > rule_padding(13.0).0);
-    }
-    #[test]
-    fn table_padding_scales_with_base_size() {
-        assert_eq!(table_padding(13.0), (6, 8));
-        assert!(table_padding(20.0).0 > table_padding(13.0).0);
-        assert!(table_padding(20.0).1 > table_padding(13.0).1);
-        assert!(table_padding_css(20.0).contains("9px 12px"));
-    }
-    #[gtk::test]
-    fn render_basic() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
-        let start = tab.buffer.start_iter();
-        let end = tab.buffer.end_iter();
-        let text = tab.buffer.text(&start, &end, false).to_string();
-        assert!(text.contains("Title"), "heading missing: {text}");
-        assert!(
-            text.contains("Hello bold world."),
-            "paragraph missing: {text}"
-        );
-        let grids = tab.table_grids.borrow().clone();
-        assert_eq!(grids.len(), 1, "table should use one native grid");
-        let labels = grid_labels(&grids[0]);
-        let cell_text = labels
-            .iter()
-            .map(|label| label.text().to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            cell_text.contains("a") && cell_text.contains("b") && cell_text.contains("1"),
-            "table cells missing: {cell_text}"
-        );
-        assert!(
-            text.contains("image:"),
-            "remote image placeholder missing: {text}"
-        );
-    }
-    fn grid_labels(grid: &gtk::Grid) -> Vec<gtk::Label> {
-        let mut labels = Vec::new();
-        let mut child = grid.first_child();
-        while let Some(widget) = child {
-            if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                labels.push(label.clone());
-            }
-            child = widget.next_sibling();
-        }
-        labels
-    }
-    fn table_label_size(label: &gtk::Label) -> i32 {
-        let attributes = label.attributes().expect("table label attributes");
-        let iterator = attributes.iterator();
-        let size = iterator
-            .get(pango::AttrType::Size)
-            .and_then(|attr| {
-                attr.downcast_ref::<pango::AttrSize>()
-                    .map(|size| size.size())
-            })
-            .expect("table label size attribute");
-        size
-    }
-    fn rendered_text(tab: &PreviewTab) -> String {
-        let s = tab.buffer.start_iter();
-        let e = tab.buffer.end_iter();
-        tab.buffer.text(&s, &e, false).to_string()
-    }
-    fn preview_point_for_offset(tab: &PreviewTab, offset: i32) -> gtk::graphene::Point {
-        let iter = tab.buffer.iter_at_offset(offset);
-        let location = tab.view.iter_location(&iter);
-        let (x, y) = tab.view.buffer_to_window_coords(
-            gtk::TextWindowType::Widget,
-            location.x() + location.width() / 2,
-            location.y() + location.height() / 2,
-        );
-        let point = gtk::graphene::Point::new(x as f32, y as f32);
-        tab.view
-            .compute_point(&tab.container, &point)
-            .expect("preview point in container")
-    }
-    fn tag_names_at(tab: &PreviewTab, offset: i32) -> Vec<String> {
-        tab.buffer
-            .iter_at_offset(offset)
-            .tags()
-            .iter()
-            .filter_map(|t| t.name().map(|n| n.to_string()))
-            .collect()
-    }
-    #[gtk::test]
-    fn heading_levels_get_tags() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(&tab, "# H1\n\n## H2\n\n### H3\n");
-        assert!(
-            tag_names_at(&tab, 0).contains(&"h1".to_string()),
-            "h1 tag missing: {:?}",
-            tag_names_at(&tab, 0)
-        );
-        let t = rendered_text(&tab);
-        let h2_off = t.find("H2").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, h2_off).contains(&"h2".to_string()),
-            "h2 tag missing: {:?}",
-            tag_names_at(&tab, h2_off)
-        );
-        let h3_off = t.find("H3").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, h3_off).contains(&"h3".to_string()),
-            "h3 tag missing"
-        );
-    }
-    #[gtk::test]
-    fn code_blocks_and_inline() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
-        // The block is tracked as one contiguous range for the
-        // backing panel painter.
-        assert_eq!(tab.codeblock_ranges.borrow().len(), 1);
-        let t = rendered_text(&tab);
-        assert!(t.contains("fn main() {}"), "fenced code missing: {t}");
-        assert!(t.contains("let"), "inline code missing: {t}");
-        let off = t.find("fn main").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, off).contains(&"codeblock".to_string()),
-            "codeblock tag missing: {:?}",
-            tag_names_at(&tab, off)
-        );
-        let ioff = t.find("let").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, ioff).contains(&"code".to_string()),
-            "inline code tag missing: {:?}",
-            tag_names_at(&tab, ioff)
-        );
-    }
-    #[gtk::test]
-    fn empty_code_block_gets_panel_geometry() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(&tab, "```rust\n```\n");
-        let context = glib::MainContext::default();
-        for _ in 0..30 {
-            context.iteration(false);
-        }
-
-        let ranges = tab.codeblock_ranges.borrow().clone();
-        assert_eq!(ranges.len(), 1);
-        let (start, end) = ranges[0];
-        assert_eq!(start, end, "empty fence should have a zero-width range");
-        let panel = PreviewDecorationLayout::code_panel(
-            &tab.view,
-            &tab.backing,
-            start,
-            end,
-            CODE_PANEL_VERTICAL_PADDING,
-        )
-        .expect("empty code panel geometry");
-        assert!(panel.height > 0.0);
-    }
-
-    #[gtk::test]
-    fn wrapped_code_panel_covers_display_lines() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(320, 240);
-        window.set_size_request(320, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(
-            &tab,
-            "```text\nthis is a deliberately long code line that must wrap across several display lines in a narrow preview\n```\n",
-        );
-        let context = glib::MainContext::default();
-        for _ in 0..100 {
-            context.iteration(false);
-        }
-
-        let ranges = tab.codeblock_ranges.borrow().clone();
-        assert_eq!(ranges.len(), 1);
-        let (start, end) = ranges[0];
-        let buffer = tab.buffer.clone();
-        let first = buffer.iter_at_offset(start);
-        let mut last = buffer.iter_at_offset(end - 1);
-        if last.ends_line() && last.offset() > start {
-            last.backward_char();
-        }
-        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
-        let (last_y, last_height) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
-        assert!(
-            last_y > first_y,
-            "long code line did not wrap: width={} first_y={first_y} last_y={last_y} text={:?}",
-            tab.view.width(),
-            rendered_text(&tab)
-        );
-        let panel = PreviewDecorationLayout::code_panel(
-            &tab.view,
-            &tab.backing,
-            start,
-            end,
-            CODE_PANEL_VERTICAL_PADDING,
-        )
-        .expect("wrapped code panel geometry");
-        let expected_height =
-            (last_y + last_height - first_y) as f64 + 2.0 * CODE_PANEL_VERTICAL_PADDING;
-        assert!(
-            (panel.height - expected_height).abs() <= 2.0,
-            "wrapped panel height={} expected={expected_height}",
-            panel.height
-        );
-    }
-
-    #[gtk::test]
-    fn narrow_preview_wraps_long_code() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        tab.container
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
-        render(
-            &tab,
-            "```text\nthis is a deliberately long code line that should wrap across several display lines when the preview pane is narrow\n```\n",
-        );
-        tab.container
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
-        let context = glib::MainContext::default();
-        for _ in 0..100 {
-            context.iteration(false);
-        }
-        let ranges = tab.codeblock_ranges.borrow().clone();
-        let (start, end) = ranges[0];
-        let first = tab.buffer.iter_at_offset(start);
-        let mut last = tab.buffer.iter_at_offset(end - 1);
-        if last.ends_line() && last.offset() > start {
-            last.backward_char();
-        }
-        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
-        let (last_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
-        assert!(
-            tab.view.width() <= tab.container.width(),
-            "code view exceeded its container: view={} container={}",
-            tab.view.width(),
-            tab.container.width()
-        );
-        assert!(
-            last_y > first_y,
-            "long code line did not wrap: view={} scrolled={} first_y={first_y} last_y={last_y}",
-            tab.view.width(),
-            tab.scrolled.width()
-        );
-    }
-
-    #[gtk::test]
-    fn narrow_preview_table_stays_within_allocation() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        tab.container
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
-        render(
-            &tab,
-            "| Language | Choice | Why |\n|---|---|---|\n| Rust | Native | Fast and small |\n| GTK | Native | System theme |\n",
-        );
-
-        // Simulate the stale child allocation caused by an anchored table:
-        // the outer container is narrow, but the view and scrolled parent
-        // still report the old wide allocation.
-        tab.container
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
-        tab.scrolled
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
-        tab.view
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
-        tab.backing
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 508, 640), -1);
-        sync_table_widths(&tab.view, &tab.table_grids);
-
-        let grids = tab.table_grids.borrow().clone();
-        let grid = &grids[0];
-        let available = table_width(&tab.view);
-        assert_eq!(allocated_text_width(&tab.view), tab.container.width());
-        assert_eq!(available, 436);
-        assert!(
-            grid.width_request() <= available,
-            "table request exceeds outer allocation: request={} available={available}",
-            grid.width_request()
-        );
-        assert_eq!(tab.scrolled.min_content_width(), 1);
-        assert!(!tab.scrolled.propagates_natural_width());
-        assert!(grid_labels(grid)
-            .iter()
-            .all(|label| label.width_chars() == 1));
-    }
-
-    #[gtk::test]
-    fn quote_link_and_emphasis() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(
-            &tab,
-            "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
-        );
-        let t = rendered_text(&tab);
-        assert!(t.contains("quoted words"), "quote missing: {t}");
-        assert!(t.contains("Example"), "link text missing: {t}");
-        assert!(t.contains("italic"), "emphasis missing: {t}");
-        let off = t.find("quoted").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, off).contains(&"quote".to_string()),
-            "quote tag missing: {:?}",
-            tag_names_at(&tab, off)
-        );
-        let loff = t.find("Example").unwrap() as i32;
-        assert!(
-            tag_names_at(&tab, loff).contains(&"link".to_string()),
-            "link tag missing: {:?}",
-            tag_names_at(&tab, loff)
-        );
-        let ranges = tab.link_ranges.borrow();
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(ranges[0].2, "https://example.com");
-        assert_eq!(
-            link_at_offset(&ranges, loff),
-            Some("https://example.com".to_string())
-        );
-        assert_eq!(link_at_offset(&ranges, ranges[0].0 - 1), None);
-    }
-    #[gtk::test]
-    fn empty_and_missing_image() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(&tab, "");
-        assert_eq!(rendered_text(&tab), "", "empty input should render empty");
-        render(&tab, "![alt](missing-image-xyz.png)\n");
-        let t = rendered_text(&tab);
-        assert!(
-            t.contains("image:"),
-            "missing local image should fall back to placeholder: {t}"
-        );
-        let offset = t.find("image:").unwrap() as i32 + 1;
-        let tags = tag_names_at(&tab, offset);
-        assert!(tags.contains(&"body".to_string()));
-        assert!(tags.contains(&"muted".to_string()));
-    }
-    #[gtk::test]
-    fn ordered_list_and_table_cells() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(
-            &tab,
-            "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",
-        );
-        let t = rendered_text(&tab);
-        assert!(
-            t.contains("first") && t.contains("second"),
-            "ordered list missing: {t}"
-        );
-        let grids = tab.table_grids.borrow().clone();
-        assert_eq!(grids.len(), 1);
-        let cell_text = grid_labels(&grids[0])
-            .iter()
-            .map(|label| label.text().to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
-        assert!(
-            cell_text.contains("alpha") && cell_text.contains("9"),
-            "table cells missing: {cell_text}"
-        );
-    }
-    #[gtk::test]
-    fn table_grid_layout_zoom_and_refresh() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        render(
-            &tab,
-            "| Layer | Choice | Why |\n|---|---|---|\n| Language | Rust (stable, 1.100) | Single fast binary, no runtime, good regex ecosystem. |\n| GUI toolkit | GTK4 via gtk4 (gtk4-rs) | Native on Arch, Wayland+X11. No Electron/CEF. |\n",
-        );
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        let grids = tab.table_grids.borrow().clone();
-        assert_eq!(grids.len(), 1);
-        let grid = grids[0].clone();
-        let expected_width = table_width(&tab.view);
-        assert_eq!(grid.width_request(), expected_width);
-        let labels = grid_labels(&grid);
-        assert_eq!(labels.len(), 9);
-        assert!(labels.iter().all(|label| label.wraps()));
-        assert!(labels.iter().all(|label| label.is_selectable()));
-        assert!(labels[0].has_css_class("preview-table-header"));
-        let old_size = table_label_size(&labels[0]);
-        assert_eq!(old_size, size_units(13.0, 1.0));
-        assert!(labels
-            .iter()
-            .all(|label| table_padding_top(label) == table_padding(13.0).0));
-        tab.set_body_size(18.0);
-        assert!(table_label_size(&labels[0]) > old_size);
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        assert!(labels
-            .iter()
-            .all(|label| table_padding_top(label) == table_padding(18.0).0));
-        tab.sync_table_widths();
-        assert!(
-            grid.width_request() < 0,
-            "reparent reset should clear the old minimum"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(60));
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-        assert!(
-            grid.width_request() > 0,
-            "reparent sync should restore a width"
-        );
-        render(&tab, "No table now.\n");
-        assert!(tab.table_grids.borrow().is_empty());
-        assert!(grid.parent().is_none(), "old grid should be detached");
-    }
-    #[gtk::test]
-    fn long_preview_scrolls_with_backing_in_place() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let markdown = (0..120)
-            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-            .collect::<String>();
-        render(&tab, &markdown);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-
-        // A GtkOverlay is not GtkScrollable. Keeping the TextView as
-        // the direct child is what gives ScrolledWindow a real range.
-        assert!(tab.scrolled.child().is_some_and(|child| {
-            child.as_ptr() == tab.view.clone().upcast::<gtk::Widget>().as_ptr()
-        }));
-        let adjustment = tab.scrolled.vadjustment();
-        assert!(adjustment.page_size() > 0.0);
-        assert!(
-            adjustment.upper() > adjustment.page_size(),
-            "long preview has no scrollable range: upper={}, page={}",
-            adjustment.upper(),
-            adjustment.page_size()
-        );
-        adjustment.set_value(0.0);
-        let before = adjustment.value();
-        adjustment.set_value(adjustment.upper());
-        assert!(
-            adjustment.value() > before,
-            "vertical adjustment did not move"
-        );
-    }
-
-    #[gtk::test]
-    fn link_click_hit_testing_uses_preview_coordinates() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(&tab, "[Example](https://example.com)\n");
-        let window = gtk::Window::new();
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        for _ in 0..20 {
-            context.iteration(false);
-        }
-
-        let controllers = tab.container.observe_controllers();
-        let gesture = (0..controllers.n_items()).find_map(|index| {
-            controllers
-                .item(index)
-                .and_then(|object| object.downcast::<gtk::GestureClick>().ok())
-        });
-        let gesture = gesture.expect("link click controller");
-        assert_eq!(gesture.propagation_phase(), gtk::PropagationPhase::Capture);
-
-        let point = preview_point_for_offset(&tab, 2);
-        let offset = preview_offset_at_location(
-            &tab.view,
-            &tab.container,
-            point.x() as f64,
-            point.y() as f64,
-        );
-        assert_eq!(offset, Some(2));
-        assert_eq!(
-            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
-            Some("https://example.com".to_string())
-        );
-    }
-
-    #[gtk::test]
-    fn decoration_geometry_tracks_scroll() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let markdown = format!(
-            "```rust\nlet x = 1;\nlet y = 2;\n```\n\n---\n\n{}",
-            (0..120)
-                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-                .collect::<String>()
-        );
-        render(&tab, &markdown);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..30 {
-                context.iteration(false);
-            }
-        };
-        drain();
-
-        let adjustment = tab.scrolled.vadjustment();
-        assert!(adjustment.upper() > adjustment.page_size());
-        adjustment.set_value(0.0);
-        drain();
-        let ranges = tab.codeblock_ranges.borrow().clone();
-        let rules = tab.rule_offsets.borrow().clone();
-        assert_eq!(ranges.len(), 1);
-        assert_eq!(rules.len(), 1);
-        let (start, end) = ranges[0];
-        let before_value = adjustment.value();
-        let before_panel = PreviewDecorationLayout::code_panel(
-            &tab.view,
-            &tab.backing,
-            start,
-            end,
-            CODE_PANEL_VERTICAL_PADDING,
-        )
-        .expect("code panel geometry");
-        let before_rule = PreviewDecorationLayout::rule_center(&tab.view, &tab.backing, rules[0])
-            .expect("rule geometry");
-        let first = tab.buffer.iter_at_offset(start);
-        let mut last = tab.buffer.iter_at_offset(end - 1);
-        if last.ends_line() && last.offset() > start {
-            last.backward_char();
-        }
-        let (first_y, _) = PreviewDecorationLayout::display_line_y_range(&tab.view, &first);
-        let (last_y, last_height) = PreviewDecorationLayout::display_line_y_range(&tab.view, &last);
-        let expected_height =
-            (last_y + last_height - first_y) as f64 + 2.0 * CODE_PANEL_VERTICAL_PADDING;
-        assert!(
-            (before_panel.height - expected_height).abs() <= 2.0,
-            "multi-line panel does not cover both display lines: {:?}, expected height {expected_height}",
-            before_panel
-        );
-
-        let target = ((adjustment.upper() - adjustment.page_size()) / 2.0).max(0.0);
-        adjustment.set_value(target);
-        drain();
-        let after_value = adjustment.value();
-        assert!(after_value > before_value);
-        let after_panel = PreviewDecorationLayout::code_panel(
-            &tab.view,
-            &tab.backing,
-            start,
-            end,
-            CODE_PANEL_VERTICAL_PADDING,
-        )
-        .expect("scrolled code panel geometry");
-        let after_rule = PreviewDecorationLayout::rule_center(&tab.view, &tab.backing, rules[0])
-            .expect("scrolled rule geometry");
-
-        // Buffer/document coordinates stay fixed; only the backing
-        // widget coordinates change by the scroll delta.
-        assert!(
-            ((before_panel.y + before_value) - (after_panel.y + after_value)).abs() <= 2.0,
-            "panel drifted: before={before_panel:?}, after={after_panel:?}, scroll={before_value}->{after_value}"
-        );
-        assert!(
-            ((before_rule + before_value) - (after_rule + after_value)).abs() <= 2.0,
-            "rule drifted: before={before_rule}, after={after_rule}, scroll={before_value}->{after_value}"
-        );
-    }
-
-    #[gtk::test]
-    fn decoration_column_respects_parent_allocation() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let window = gtk::Window::new();
-        window.set_default_size(320, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(&tab, "```text\ncode\n```\n\n---\n");
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..40 {
-                context.iteration(false);
-            }
-        };
-        drain();
-
-        // Simulate the stale child allocation that can occur while a
-        // split is being reparented. The parent remains the authority.
-        tab.view
-            .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 600, 240), -1);
-        let backing_width = tab.backing.width();
-        assert!(backing_width > 0);
-        assert!(
-            tab.view.width() > tab.scrolled.width(),
-            "test setup did not create a stale child allocation: view={} parent={}",
-            tab.view.width(),
-            tab.scrolled.width()
-        );
-        let (_, right) = PreviewDecorationLayout::text_column(&tab.view, &tab.backing)
-            .expect("decoration column");
-        assert!(
-            right <= backing_width as f64 + 1.0,
-            "column exceeds allocation: view={} parent={} backing={backing_width} right={right}",
-            tab.view.width(),
-            tab.scrolled.width()
-        );
-    }
-
-    #[gtk::test]
-    fn reparent_preserves_preview_links_tables_and_selection() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        render(
-            &tab,
-            "| A | B |\n|---|---|\n| one | two |\n\n[Example](https://example.com)\n",
-        );
-        let first = gtk::Window::new();
-        first.set_default_size(480, 240);
-        first.set_child(Some(&tab.container));
-        first.present();
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..60 {
-                context.iteration(false);
-            }
-        };
-        drain();
-
-        let original_text = rendered_text(&tab);
-        let link = tab.link_ranges.borrow()[0].clone();
-        let link_offset = link.0 + 2;
-        let expected_url = link.2.clone();
-        let grid = tab.table_grids.borrow()[0].clone();
-
-        // Move the complete preview widget, as PaneView does during a
-        // split/reparent, and let the table's generation-checked sync run.
-        tab.container.unparent();
-        let second = gtk::Window::new();
-        second.set_default_size(320, 240);
-        second.set_child(Some(&tab.container));
-        second.present();
-        tab.sync_table_widths();
-        std::thread::sleep(Duration::from_millis(60));
-        drain();
-
-        assert_eq!(rendered_text(&tab), original_text);
-        assert!(grid.parent().is_some(), "table anchor was lost");
-        assert_eq!(grid.width_request(), table_width(&tab.view));
-
-        let point = preview_point_for_offset(&tab, link_offset);
-        let offset = preview_offset_at_location(
-            &tab.view,
-            &tab.container,
-            point.x() as f64,
-            point.y() as f64,
-        );
-        assert_eq!(offset, Some(link_offset));
-        assert_eq!(
-            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
-            Some(expected_url)
-        );
-
-        // Native selection still operates on the unchanged text buffer.
-        let start = tab.buffer.iter_at_offset(link.0);
-        let end = tab.buffer.iter_at_offset(link.0 + 5);
-        tab.buffer.select_range(&start, &end);
-        let (start, end) = tab.buffer.selection_bounds().expect("selection");
-        assert_eq!(tab.buffer.text(&start, &end, false), "Examp");
-    }
-
-    #[gtk::test]
-    fn link_click_hit_testing_after_scrolling() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let markdown = format!(
-            "{}\n[Example](https://example.com)\n",
-            (0..80)
-                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-                .collect::<String>()
-        );
-        render(&tab, &markdown);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..40 {
-                context.iteration(false);
-            }
-        };
-        drain();
-        let link_offset = tab.link_ranges.borrow()[0].0 + 2;
-        let iter = tab.buffer.iter_at_offset(link_offset);
-        let location = tab.view.iter_location(&iter);
-        let adjustment = tab.scrolled.vadjustment();
-        let lower = adjustment.lower();
-        let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
-        adjustment.set_value((location.y() as f64).clamp(lower, upper));
-        drain();
-        assert!(adjustment.value() > 0.0);
-        let point = preview_point_for_offset(&tab, link_offset);
-        let offset = preview_offset_at_location(
-            &tab.view,
-            &tab.container,
-            point.x() as f64,
-            point.y() as f64,
-        );
-        assert_eq!(offset, Some(link_offset));
-        assert_eq!(
-            link_at_offset(&tab.link_ranges.borrow(), offset.unwrap()),
-            Some("https://example.com".to_string())
-        );
-    }
-
-    #[gtk::test]
-    fn refresh_preserves_anchor_after_insertion_above_viewport() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let paragraphs = |start: i32, end: i32| {
-            (start..end)
-                .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-                .collect::<String>()
-        };
-        let markdown = format!(
-            "{}\n```rust\nlet target = 42;\nlet other = 43;\n```\n\n{}",
-            paragraphs(0, 80),
-            paragraphs(100, 180)
-        );
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        render(&tab, &markdown);
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..60 {
-                context.iteration(false);
-            }
-        };
-        drain();
-        let adjustment = tab.scrolled.vadjustment();
-        assert!(adjustment.upper() > adjustment.page_size());
-        let target_delta = |tab: &PreviewTab| {
-            let text = rendered_text(tab);
-            let offset = text.find("let target").unwrap() as i32;
-            let iter = tab.buffer.iter_at_offset(offset);
-            tab.view.iter_location(&iter).y() - tab.view.visible_rect().y()
-        };
-        let target_offset = rendered_text(&tab).find("let target").unwrap() as i32;
-        let target_y = tab
-            .view
-            .iter_location(&tab.buffer.iter_at_offset(target_offset))
-            .y();
-        let lower = adjustment.lower();
-        let upper = (adjustment.upper() - adjustment.page_size()).max(lower);
-        adjustment.set_value((target_y as f64).clamp(lower, upper));
-        drain();
-        let before = adjustment.value();
-        let before_delta = target_delta(&tab);
-        assert!(before > 0.0);
-
-        let edited = format!(
-            "{}{}",
-            "Inserted above the viewport.\n\n".repeat(8),
-            markdown
-        );
-        render(&tab, &edited);
-        drain();
-        let after_delta = target_delta(&tab);
-        assert!(
-            (after_delta - before_delta).abs() <= 4,
-            "insertion above viewport moved anchor: before={before_delta}, after={after_delta}"
-        );
-        assert!(
-            adjustment.value() > before,
-            "anchored refresh should advance scroll for inserted content: before={before}, after={}",
-            adjustment.value()
-        );
-
-        let before_zoom_delta = target_delta(&tab);
-        tab.set_body_size(18.0);
-        drain();
-        let after_zoom_delta = target_delta(&tab);
-        assert!(
-            (after_zoom_delta - before_zoom_delta).abs() <= 4,
-            "zoom moved preview anchor: before={before_zoom_delta}, after={after_zoom_delta}"
-        );
-    }
-
-    #[gtk::test]
-    fn refresh_preserves_scroll_position() {
-        let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
-        let markdown = (0..120)
-            .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
-            .collect::<String>();
-        render(&tab, &markdown);
-        let window = gtk::Window::new();
-        window.set_default_size(480, 240);
-        window.set_child(Some(&tab.container));
-        window.present();
-        let context = glib::MainContext::default();
-        let drain = || {
-            for _ in 0..40 {
-                context.iteration(false);
-            }
-        };
-        drain();
-        let adjustment = tab.scrolled.vadjustment();
-        assert!(adjustment.upper() > adjustment.page_size());
-        adjustment.set_value((adjustment.upper() - adjustment.page_size()) / 2.0);
-        drain();
-        let before = adjustment.value();
-        let visible_before = tab.view.visible_rect().y();
-        assert!(before > 0.0);
-
-        render(&tab, &markdown);
-        drain();
-        let after = adjustment.value();
-        assert!(
-            (after - before).abs() <= 3.0,
-            "refresh reset scroll: before={before}, after={after}"
-        );
-        assert!(
-            (tab.view.visible_rect().y() - visible_before).abs() <= 3,
-            "refresh moved visible buffer anchor: before={visible_before}, after={}",
-            tab.view.visible_rect().y()
-        );
-
-        // Appending after the viewport must not move the anchor.
-        let appended = format!("{markdown}Appended paragraph after the viewport.\n\n");
-        render(&tab, &appended);
-        drain();
-        assert!(
-            (adjustment.value() - after).abs() <= 3.0,
-            "later edit moved scroll: before={after}, after={}",
-            adjustment.value()
-        );
-
-        // Simulate a scroll arriving while a parse is pending: no main
-        // context iteration occurs between setting the adjustment and
-        // applying the next snapshot.
-        let target = ((adjustment.upper() - adjustment.page_size()) / 3.0).max(0.0);
-        adjustment.set_value(target);
-        let expected = adjustment.value();
-        render(&tab, &appended);
-        drain();
-        assert!(
-            (adjustment.value() - expected).abs() <= 3.0,
-            "pending-parse scroll was overwritten: expected={expected}, after={}",
-            adjustment.value()
-        );
-
-        // A user scroll after the snapshot is applied must win over the
-        // deferred restore for that snapshot. Emit GTK's native keybinding
-        // notification, then set the resulting nonzero test position.
-        render(&tab, &appended);
-        tab.scrolled
-            .emit_scroll_child(gtk::ScrollType::PageForward, false);
-        let user_target = ((adjustment.upper() - adjustment.page_size()) / 4.0).max(0.0);
-        adjustment.set_value(user_target);
-        let user_expected = adjustment.value();
-        drain();
-        assert!(
-            (adjustment.value() - user_expected).abs() <= 3.0,
-            "newer user scroll was overwritten: expected={user_expected}, after={}",
-            adjustment.value()
-        );
-
-        render(&tab, &appended);
-        tab.scrolled
-            .emit_scroll_child(gtk::ScrollType::Start, false);
-        adjustment.set_value(0.0);
-        drain();
-        assert!(
-            adjustment.value().abs() <= 0.5,
-            "newer keyboard scroll to top was overwritten: after={}",
-            adjustment.value()
-        );
     }
 }

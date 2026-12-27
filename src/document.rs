@@ -126,7 +126,7 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
 /// Convert pulldown-cmark's UTF-8 byte ranges to character ranges.
 /// ASCII documents need no auxiliary table; Unicode documents use one
 /// binary-searched table built in a single pass over the snapshot.
-pub(crate) struct SourceMap<'a> {
+pub struct SourceMap<'a> {
     source: &'a str,
     char_starts: Option<Vec<usize>>,
 }
@@ -159,20 +159,5 @@ impl<'a> SourceMap<'a> {
         starts
             .partition_point(|&start| start <= byte_offset)
             .saturating_sub(1)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_map_uses_character_offsets() {
-        let ascii = SourceMap::new("abc");
-        assert_eq!(ascii.range(1..3), SourceRange { start: 1, end: 3 });
-
-        let unicode = SourceMap::new("a🦀b");
-        assert_eq!(unicode.range(1..5), SourceRange { start: 1, end: 2 });
-        assert_eq!(unicode.range(0..6), SourceRange { start: 0, end: 3 });
     }
 }

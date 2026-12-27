@@ -32,7 +32,7 @@ pub struct LeafView {
 }
 
 impl LeafView {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let container = gtk::Overlay::new();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let tabbar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -53,6 +53,11 @@ impl LeafView {
         self.container.add_overlay(find);
     }
 }
+impl Default for LeafView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 pub struct PaneView {
     pub root_holder: gtk::Box,
@@ -68,10 +73,9 @@ impl PaneView {
     }
 
     pub fn ensure_leaf(&mut self, id: LeafId) {
-        self.leaves.entry(id).or_insert_with(LeafView::new);
+        self.leaves.entry(id).or_default();
     }
 
-    #[cfg(test)]
     pub fn leaf_view(&self, id: LeafId) -> Option<&LeafView> {
         self.leaves.get(&id)
     }
@@ -375,18 +379,5 @@ fn build_tree_widget(
             });
             paned.upcast()
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gtk::test]
-    fn leaf_view_builds_expected_chrome() {
-        let view = LeafView::new();
-        assert!(view.container.parent().is_none());
-        assert!(view.tabbar.parent().is_some());
-        assert!(view.stack.parent().is_some());
     }
 }

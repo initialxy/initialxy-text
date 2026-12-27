@@ -1,6 +1,6 @@
 # Architecture
 
-`initialxy-text` is a single Rust crate with one GTK application window and
+`initialxy-text` is a single Rust crate (library + thin binary) with one GTK application window and
 one background worker thread. The architecture deliberately separates
 GTK ownership, pure text/model logic, concrete feature controllers, and
 filesystem/worker boundaries.
@@ -33,15 +33,17 @@ commands are in [../AGENTS.md](../AGENTS.md).
 
 ## Composition root and ownership
 
-### `src/main.rs`
+### `src/lib.rs` and `src/main.rs`
 
-`main.rs` defines the `gtk::Application` (`org.initialxy.Text`) and the
-explicit `Composition` root. `Composition` owns the single application
-window through an `Rc<RefCell<Option<Rc<RefCell<App>>>>>`; activation and
-GTK file-open callbacks reuse that window instead of creating process-global
+`src/lib.rs` is the library crate: every module plus
+`install_language_specs()`. `src/main.rs` is only the thin binary: it
+defines the `gtk::Application` (`org.initialxy.Text`) and the explicit
+`Composition` root. `Composition` owns the single application window
+through an `Rc<RefCell<Option<Rc<RefCell<App>>>>>`; activation and GTK
+file-open callbacks reuse that window instead of creating process-global
 application state.
 
-The module also defines `install_language_specs()`. It synchronizes the 80
+`install_language_specs()` synchronizes the 80
 bundled `.lang` files from `data/language-specs/` into the cache directory
 and sets the `LanguageManager` search path before language lookup. Startup
 does not eagerly parse them: `LanguageManager` loads each language on first
@@ -343,8 +345,12 @@ The following rules are architectural constraints, not optional cleanup:
 
 ## Testing and validation
 
-Pure modules have ordinary Rust unit tests. Anything touching GTK or
-GtkSourceView uses `#[gtk::test]` and runs on the GTK main thread. The
+Tests live in `tests/`, one file per module, as integration tests
+against the library's public API. There is no `#[cfg(test)]` code in
+`src/`: a test that needs a private helper must either promote that
+helper to a genuine public entry point or be rewritten against a
+different public entry point. Anything touching GTK or GtkSourceView
+uses `#[gtk::test]` and runs on the GTK main thread. The
 current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
