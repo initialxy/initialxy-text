@@ -23,6 +23,13 @@ fn pump() {
 #[gtk::test]
 fn ruler_geometry_matches_text_and_scrolling() {
     let mut tab = tab_with("");
+    // Disable wrapping: with WordChar wrapping, offset 120 lands on a
+    // wrapped visual line whenever the viewport (or Xvfb screen) is
+    // narrower than column 120, so its x no longer measures the column.
+    // The ruler itself is a column position, independent of wrapping.
+    let mut cfg = Config::default();
+    cfg.editor.wrap = false;
+    tab.apply_settings(&cfg);
     let window = gtk::Window::new();
     window.set_child(Some(&tab.container));
     window.set_default_size(1200, 640);
