@@ -67,6 +67,7 @@ immediately.
 
 - `Ctrl+N` new tab · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+W` close tab · `Ctrl+Q` quit
 - `Ctrl+Shift+P` command palette · `Ctrl+P` quick open · `Ctrl+G` go to line
+- `Ctrl+Alt+C` copy path · `Ctrl+Shift+Alt+C` copy relative path (relative to Quick Open's current `cd` directory, or the process cwd)
 - `Ctrl+F` find · `Ctrl+H` replace (independent per pane; regex on by default with VS Code-style `^`/`$` line anchors and `\n` cross-line matches; `Alt+R`/`Alt+C`/`Alt+W` toggles; `Enter` in the find entry finds next, `Tab` moves to the replace entry where `Enter` replaces one, `Ctrl+Alt+Enter` replace one, `Ctrl+Shift+Enter` replace all; preview find is read-only)
 - `Ctrl+Shift+V` Markdown preview · `Ctrl+K V` preview in a right split
 - `Ctrl+Alt+←/→/↑/↓` move the current tab into a split pane

@@ -13,4 +13,11 @@ fn commands_are_unique_and_palette_items_use_the_registry() {
     assert_eq!(item.target, PaletteTarget::Action(Action::Find));
     assert_eq!(item.label, "Find: Find");
     assert_eq!(item.hint, "Ctrl+F");
+
+    let copy = Action::CopyPath.definition().unwrap();
+    assert_eq!(copy.name, "File: Copy Path");
+    assert_eq!(copy.shortcut, "Ctrl+Alt+C");
+    let copy_relative = Action::CopyRelativePath.definition().unwrap();
+    assert_eq!(copy_relative.name, "File: Copy Relative Path");
+    assert_eq!(copy_relative.shortcut, "Ctrl+Shift+Alt+C");
 }

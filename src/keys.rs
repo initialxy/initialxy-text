@@ -195,6 +195,17 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
         }
     }
 
+    // Copy the focused file's path. Match the raw keyval so the binding
+    // remains layout-independent, including when Shift produces `C`.
+    if ctrl && alt && letter(keyval) == Some('c') {
+        app.run_action(if shift {
+            Action::CopyRelativePath
+        } else {
+            Action::CopyPath
+        });
+        return true;
+    }
+
     // VS Code-style tab movement. Keep this separate from
     // Ctrl+Shift+Left/Right, which is word selection in the editor.
     if ctrl && alt && !shift {

@@ -374,6 +374,7 @@ palette (opens, or closes if already open).
 |---|---|
 | New tab | `Ctrl+N` |
 | Open file | `Ctrl+O` |
+| Copy path / copy relative path | `Ctrl+Alt+C` / `Ctrl+Shift+Alt+C` |
 | Save / Save As / Save all | `Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+K` `Ctrl+S` |
 | Close tab | `Ctrl+W` |
 | Quit | `Ctrl+Q` |
@@ -408,6 +409,10 @@ palette (opens, or closes if already open).
 | Delete word backward (Quick Open) | `Alt+BackSpace` (bash-style `unix-word-rubout`: one path segment, `/` as word boundary) |
 | Fullscreen | `F11` |
 
+`File: Copy Path` and `File: Copy Relative Path` are also available in the
+command palette. They copy the focused editor's path or a Markdown preview's
+source path; untitled buffers are no-ops.
+
 Quick open (`Ctrl+P`) lists **one directory only** — like `ls -a`, never a
 recursive walk. It includes dotfiles and hidden directories. Entries are
 filtered by case-insensitive substring matching; prefix matches have priority
@@ -421,7 +426,9 @@ an empty final-segment prefix makes Tab/Enter use the highlighted row; with a
 nonempty prefix and no explicit selection, Tab retains bash-like prefix
 completion. Directory rows never implicitly `cd` —
 only an explicit `cd <dir>` command changes the base directory, and `..` is
-inserted as a path expression rather than navigating implicitly.
+inserted as a path expression rather than navigating implicitly. Copy Relative
+Path uses that persistent directory as its reference (the process working
+directory initially), and uses `..` for files outside it.
 `Alt+BackSpace` deletes the word behind the cursor bash-style
 (`unix-word-rubout`): one path segment, with `/` as a word boundary
 and trailing whitespace discarded with the word, so repeated presses

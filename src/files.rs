@@ -44,6 +44,75 @@ pub fn modified_time(path: &Path) -> std::io::Result<SystemTime> {
     std::fs::metadata(path).and_then(|metadata| metadata.modified())
 }
 
+/// Make a path absolute without accessing the filesystem. Relative paths
+/// are resolved against the process working directory, and `.`/`..`
+/// components are normalized lexically (symlinks are deliberately not
+/// resolved).
+pub fn absolute_path(path: &Path) -> PathBuf {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    normalize_path(&path)
+}
+
+/// Return `path` relative to `base`, using `..` when the paths share only
+/// part of their ancestry. Both paths are made absolute first. If a path
+/// cannot be made absolute (for example, the working directory is
+/// unavailable), the path is returned instead.
+pub fn relative_path(path: &Path, base: &Path) -> PathBuf {
+    let path = absolute_path(path);
+    let base = absolute_path(base);
+    if !path.is_absolute() || !base.is_absolute() {
+        return path;
+    }
+
+    let path_components: Vec<_> = path.components().collect();
+    let base_components: Vec<_> = base.components().collect();
+    let mut common = 0;
+    while common < path_components.len()
+        && common < base_components.len()
+        && path_components[common] == base_components[common]
+    {
+        common += 1;
+    }
+
+    let mut relative = PathBuf::new();
+    for component in &base_components[common..] {
+        if matches!(component, std::path::Component::Normal(_)) {
+            relative.push("..");
+        }
+    }
+    for component in &path_components[common..] {
+        relative.push(component.as_os_str());
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    relative
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !path.is_absolute() {
+                    normalized.push("..");
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
 /// Atomically replace a text file using a sibling temporary file.
 /// The caller remains responsible for editor dirty/mtime bookkeeping.
 /// The temp name is unique per call (pid + counter) so concurrent

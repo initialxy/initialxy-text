@@ -274,6 +274,17 @@ fn pump() {
     }
 }
 
+fn clipboard_text() -> String {
+    let clipboard = gtk::gdk::Display::default()
+        .expect("clipboard display")
+        .clipboard();
+    glib::MainContext::default()
+        .block_on(clipboard.read_text_future())
+        .expect("clipboard read")
+        .expect("clipboard text")
+        .to_string()
+}
+
 /// Pump the main context until the leaf's find matches equal
 /// `expected` (debounce + worker round trip) or the deadline passes.
 fn pump_until_matches(app: &Rc<RefCell<App>>, leaf: LeafId, expected: &[(usize, usize)]) -> bool {
@@ -911,6 +922,49 @@ fn ctrl_shift_arrows_select_word() {
         "cursor movement must be able to dismiss the ghost"
     );
     assert_eq!(editor.text(), "one");
+}
+
+#[gtk::test]
+fn copy_path_hotkeys_use_the_focused_file_and_quick_open_reference() {
+    let app = test_app();
+    app.borrow().window.present();
+    pump();
+    let root = std::env::temp_dir().join(format!("initialxy-copy-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let path = root.join("src/main.rs");
+    std::fs::write(&path, "fn main() {}\n").unwrap();
+    app.borrow_mut().open_path(path.clone());
+    app.borrow_mut().palette.set_quick_open_dir(root.clone());
+
+    let copy = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::ALT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::c, copy));
+    assert_eq!(clipboard_text(), path.to_string_lossy());
+
+    let copy_relative = copy | gtk::gdk::ModifierType::SHIFT_MASK;
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::C, copy_relative));
+    assert_eq!(clipboard_text(), "src/main.rs");
+
+    // Use the real Quick Open `cd` path, then leave the palette before
+    // invoking the global copy command.
+    app.borrow_mut().open_palette(PaletteMode::QuickOpen);
+    app.borrow().palette.entry.set_text("cd src");
+    app.borrow_mut().refresh_palette();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+    assert_eq!(app.borrow().palette.quick_open_dir(), root.join("src"));
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Escape, gtk::gdk::ModifierType::empty()));
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::c, copy_relative));
+    assert_eq!(clipboard_text(), "main.rs");
+
+    // An untitled buffer has no path and must not erase the clipboard.
+    app.borrow_mut().new_tab();
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::c, copy));
+    assert_eq!(clipboard_text(), "main.rs");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[gtk::test]

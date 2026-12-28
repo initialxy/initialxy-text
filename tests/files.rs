@@ -1,4 +1,7 @@
-use initialxy_text::files::{list_dir_entries, load, load_lossy, resolve_quick_path, save_atomic};
+use initialxy_text::files::{
+    absolute_path, list_dir_entries, load, load_lossy, relative_path, resolve_quick_path,
+    save_atomic,
+};
 use std::path::{Path, PathBuf};
 
 #[test]
@@ -21,6 +24,45 @@ fn resolve_quick_path_expands_home_dotdot_and_absolute() {
         assert_eq!(resolve_quick_path(base, "~"), home);
         assert_eq!(resolve_quick_path(base, "~/docs"), home.join("docs"));
     }
+}
+
+#[test]
+fn copy_paths_are_absolute_and_relative_to_the_reference_directory() {
+    let path = Path::new("/home/user/project/src/main.rs");
+    assert_eq!(absolute_path(path), path);
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(
+        absolute_path(Path::new("src/main.rs")),
+        cwd.join("src/main.rs")
+    );
+    assert_eq!(
+        relative_path(Path::new("src/main.rs"), &cwd),
+        PathBuf::from("src/main.rs")
+    );
+    assert_eq!(
+        relative_path(path, Path::new("/home/user/project")),
+        PathBuf::from("src/main.rs")
+    );
+    assert_eq!(
+        relative_path(path, Path::new("/home/user/project/src")),
+        PathBuf::from("main.rs")
+    );
+    assert_eq!(
+        relative_path(path, Path::new("/home/user/project/src/nested/../")),
+        PathBuf::from("main.rs")
+    );
+    assert_eq!(
+        relative_path(
+            Path::new("/home/user/other/file.txt"),
+            path.parent().unwrap()
+        ),
+        PathBuf::from("../../other/file.txt")
+    );
+    assert_eq!(
+        relative_path(path, path.parent().unwrap()),
+        PathBuf::from("main.rs")
+    );
+    assert_eq!(relative_path(path, path), PathBuf::from("."));
 }
 
 #[test]

@@ -699,6 +699,30 @@ paned:hover {{ background: @accent_color; }}
 
     // ---------- files ----------
 
+    /// Copy the focused file's path to the system clipboard. Markdown
+    /// previews copy their source file; untitled buffers have no path and
+    /// are intentionally left unchanged.
+    fn copy_focused_path(&self, relative: bool) {
+        let Some(tab) = self.focused_tab() else {
+            return;
+        };
+        let path = match &tab.kind {
+            TabKind::Editor(editor) => editor.borrow().path.clone(),
+            TabKind::Preview(preview) => Some(preview.borrow().source_path.clone()),
+        };
+        let Some(path) = path else {
+            return;
+        };
+        let path = if relative {
+            files::relative_path(&path, self.palette.quick_open_dir())
+        } else {
+            files::absolute_path(&path)
+        };
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.clipboard().set_text(&path.to_string_lossy());
+        }
+    }
+
     pub fn open_path(&mut self, path: PathBuf) {
         let existing = self.all_leaves().into_iter().find_map(|leaf_id| {
             let leaf = self.workspace.leaf(leaf_id)?;
@@ -1922,6 +1946,8 @@ paned:hover {{ background: @accent_color; }}
         match action {
             Action::NewTab => self.new_tab(),
             Action::OpenFile => self.open_dialog(),
+            Action::CopyPath => self.copy_focused_path(false),
+            Action::CopyRelativePath => self.copy_focused_path(true),
             Action::Save => {
                 if let Some(editor) = self.focused_editor() {
                     self.request_save(editor, PendingKind::AfterSaveAs);

@@ -110,7 +110,7 @@ testable without making `App` the owner of every widget operation.
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
 | `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. Horizontal-rule color prefers `def:thematic-break`, falling back to `def:comment`, then translucent `text`. |
-| `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
+| `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), lexical absolute/relative path helpers for Copy Path and Copy Relative Path, modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
 | `src/config.rs` | TOML parsing/loading for editor settings (including the optional base `font_size` and `theme` name); `themes_dir()` locates drop-in schemes. |
@@ -155,7 +155,12 @@ one-directory location. It emits a `PaletteTarget`:
 
 `App` executes the returned target. Thus palette activation and keyboard
 dispatch share the same typed actions without making the palette depend on
-the whole application.
+the whole application. Copy Path and Copy Relative Path use this same action
+path: `App` reads the focused editor or preview source path, obtains the
+reference directory from `Palette::quick_open_dir()`, and delegates lexical
+path conversion to `files::absolute_path`/`files::relative_path` before writing
+to the GDK clipboard. Untitled buffers have no path and are no-ops; no
+filesystem walk or worker job is involved.
 
 Find/replace callbacks use `FindCallbacks` and carry their originating
 `LeafId`; preview/autofill controllers expose narrow operations to the host.
@@ -350,7 +355,9 @@ File opening uses a discrete `Load` job over the path, then applies the text
 on the main thread and initializes the editor/preview state. Saves use
 `files::save_atomic` synchronously and refresh affected tabs/leaves after a
 successful save. Close, Save As, and quit continuations retain their explicit
-pending queues.
+pending queues. Copy Path uses `files::absolute_path`; Copy Relative Path uses
+`files::relative_path` with Quick Open's persistent reference directory (the
+process cwd initially). Both commands also work from the command palette.
 
 Quick Open lists exactly one directory with `files::list_dir_entries` and
 filters entries by case-insensitive substring matching. Prefix matches are

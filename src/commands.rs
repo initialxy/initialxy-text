@@ -10,6 +10,8 @@ use std::path::PathBuf;
 pub enum Action {
     NewTab,
     OpenFile,
+    CopyPath,
+    CopyRelativePath,
     Save,
     SaveAs,
     SaveAll,
@@ -69,6 +71,16 @@ pub const COMMANDS: &[CommandDef] = &[
         action: Action::OpenFile,
         name: "File: Open File…",
         shortcut: "Ctrl+O",
+    },
+    CommandDef {
+        action: Action::CopyPath,
+        name: "File: Copy Path",
+        shortcut: "Ctrl+Alt+C",
+    },
+    CommandDef {
+        action: Action::CopyRelativePath,
+        name: "File: Copy Relative Path",
+        shortcut: "Ctrl+Shift+Alt+C",
     },
     CommandDef {
         action: Action::Save,
