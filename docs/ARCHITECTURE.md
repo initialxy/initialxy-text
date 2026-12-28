@@ -71,8 +71,9 @@ shared as `Rc<RefCell<App>>`; each controller callback that needs the host
 captures a `Weak<RefCell<App>>` rather than a strong reference.
 `App::new` installs its weak self before `Composition::ensure_window` calls
 `wire_ui()` to install the remaining UI callbacks. Font resolution is delegated
-to `font.rs`: `App` owns the system-font settings handle and caches the resolved
-editor and preview CSS families, refreshing both when GNOME font settings change.
+to `font.rs`: `App` owns one `FontProvider`, which owns the live settings handles
+and current immutable `FontModel`. Config reloads, system font changes, and zoom
+produce a new snapshot that is distributed to editors, previews, and tables.
 
 ### State and widget ownership
 
@@ -94,7 +95,7 @@ testable without making `App` the owner of every widget operation.
 | Module | Technical responsibility |
 | --- | --- |
 | `src/appearance.rs` | Single owner for system dark-preference selection of the editor GtkSourceView scheme: drop-in `theme` scheme when installed, else built-in Adwaita/Adwaita-dark; owns the themes search-path install and rescan. |
-| `src/font.rs` | System font boundary: reads GNOME `monospace-font-name` and `font-name` through GSettings with schema/key checks, falls back to GTK `gtk-font-name`, converts points to pixels, builds the editor and preview CSS family stacks, and owns font-change subscriptions. |
+| `src/font.rs` | Single font boundary: owns GNOME/GTK settings access and change subscriptions, resolves immutable `FontModel` snapshots (including the optional config `font_size` override), and owns font roles, CSS/Pango conversion, tag/table application, and font-derived metrics. No other module reads live font settings. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
@@ -112,7 +113,7 @@ testable without making `App` the owner of every widget operation.
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
 | `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
-| `src/preview_view.rs` | Main-thread Markdown rendering, `PreviewTags`-owned base-size typography and body/code/rule line spacing, native decorations, links, table grids, image caching, and generation-safe scroll restoration. |
+| `src/preview_view.rs` | Main-thread Markdown rendering, semantic tag construction, native decorations, links, table grids, image caching, and generation-safe scroll restoration. It consumes `FontModel` for family/size typography and font-derived line/table metrics. |
 | `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. Horizontal-rule color prefers `def:thematic-break`, falling back to `def:comment`, then translucent `text`. |
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), lexical absolute/relative path helpers for Copy Path and Copy Relative Path, modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
@@ -134,9 +135,10 @@ calculations use the smallest non-zero ancestor allocation so an
 anchored table cannot inflate the outer preview. Code panels and rules
 use the same allocated-width and GTK coordinate conversions. The preview
 controller owns one shared display CSS provider and one shared table-padding
-provider; each tab retains both without installing another display-wide
-stylesheet. GTK requires the table provider on each label, while sharing the
-provider object keeps zoom updates synchronized across preview tabs.
+provider, with padding values supplied by `FontModel`; each tab retains both
+without installing another display-wide stylesheet. GTK requires the table
+provider on each label, while sharing the provider object keeps zoom updates
+synchronized across preview tabs.
 No browser engine or second parser is involved.
 
 ## Input and command flow
@@ -433,9 +435,9 @@ current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
 loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **111 tests**, including narrow/wide
-preview allocation, reparented link/table/selection integration, typography
-registry and multi-tab table zoom coverage, ruler geometry and font/zoom
+coverage. The current release suite has **128 tests**, including narrow/wide
+preview allocation, reparented link/table/selection integration, font
+provider/model and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,
 C# verbatim strings, light/dark rendering, shared preview color resolution,
 language-registry consistency, shared CSS provider coverage, and representative

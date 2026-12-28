@@ -1,6 +1,7 @@
 //! Markdown preview worker state and result routing.
 
 use crate::features::Debouncer;
+use crate::font::FontModel;
 use crate::preview_view::{self, PreviewTab};
 use crate::tab::{TabEntry, TabId, TabKind};
 use crate::worker::{Generation, Job, Worker, WorkerResult};
@@ -114,11 +115,11 @@ impl PreviewController {
         &self,
         source_path: PathBuf,
         workspace: &mut Workspace,
-        body_size: f64,
+        model: &FontModel,
     ) -> TabEntry {
         let preview = PreviewTab::new_with_css_provider(
             source_path,
-            body_size,
+            model,
             self.shared_css_provider(),
             self.shared_table_css_provider(),
         );

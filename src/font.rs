@@ -1,112 +1,369 @@
-//! System font resolution and font-unit conversion.
+//! Central font resolution, typography policy, and GTK/Pango application.
 //!
-//! GTK4 exposes `gtk-font-name` through `GtkSettings`, but GNOME's
-//! `monospace-font-name` is a GSettings key rather than a GtkSettings
-//! property. This module keeps that platform boundary out of `App`.
-//! Configuration and Pango font names use points; CSS and zoom use pixels.
-//! The editor and preview code follow `monospace-font-name`; preview prose
-//! follows `font-name`.
+//! This is the only module that reads live font settings. `FontProvider`
+//! owns the settings handles and produces immutable `FontModel` snapshots;
+//! editor and preview code consume those snapshots instead of resolving
+//! fonts independently.
 
 use crate::config::Config;
 use gtk4 as gtk;
 use gtk4::gio::prelude::SettingsExt;
+use gtk4::prelude::*;
+use std::rc::Rc;
 
 const PX_PER_PT: f64 = 96.0 / 72.0;
 const DEFAULT_FONT_SIZE_PX: f64 = 13.0;
+const MIN_FONT_SIZE_PX: f64 = 8.0;
+const MAX_FONT_SIZE_PX: f64 = 32.0;
 const GNOME_INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 const FONT_NAME_KEY: &str = "font-name";
 const MONOSPACE_FONT_KEY: &str = "monospace-font-name";
-const DEFAULT_EDITOR_FONT_FAMILY: &str =
-    "\"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace";
-const DEFAULT_PREVIEW_FONT_FAMILY: &str = "system-ui, sans-serif";
+const EDITOR_FALLBACKS: &[&str] = &["ui-monospace", "Menlo", "Consolas", "monospace"];
+const PREVIEW_FALLBACKS: &[&str] = &["sans-serif"];
 
-#[derive(Debug)]
-struct FontSpec {
-    family: Option<String>,
-    size_px: Option<f64>,
+/// Editor line padding as a fraction of the base font size, split evenly
+/// above and below each line.
+pub const EDITOR_LINE_PADDING_FACTOR: f64 = 0.275;
+/// Preview body and code line-height ratio.
+pub const PREVIEW_LINE_HEIGHT: f64 = 1.5;
+const RULE_SPACING_RATIO: f64 = 0.60;
+const TABLE_VERTICAL_PADDING_RATIO: f64 = 0.45;
+const TABLE_HORIZONTAL_PADDING_RATIO: f64 = 0.60;
+
+/// Size-bearing preview tags and their scale relative to the body size.
+pub const PREVIEW_SIZED_TAGS: &[(&str, f64)] = &[
+    ("body", 1.0),
+    ("rule", 1.0),
+    ("h1", 1.9),
+    ("h2", 1.5),
+    ("h3", 1.3),
+    ("h4", 1.1),
+    ("codeblock", 1.0),
+];
+
+/// Font roles understood by the shared model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontRole {
+    Editor,
+    Preview,
+    Code,
 }
 
-impl FontSpec {
-    fn from_description(description: &pango::FontDescription) -> Self {
-        let family = description.family().and_then(|family| {
-            if family.is_empty() {
-                None
-            } else {
-                Some(family.to_string())
-            }
-        });
-        Self {
-            family,
-            size_px: font_description_size_px(description),
-        }
-    }
-}
-
-/// Owns the GNOME settings object used for font-change notifications.
+/// A canonical family and its CSS fallback fragments.
 ///
-/// The schema and key checks make this a no-op on systems without GNOME's
-/// desktop-interface schema, allowing the normal GTK/CSS fallbacks to apply.
-#[derive(Clone)]
-pub(crate) struct SystemFontSettings {
-    settings: gtk::gio::Settings,
-    has_monospace_font: bool,
-    has_font_name: bool,
+/// Pango tags use the primary family. CSS uses the same primary family plus
+/// the fallback fragments, so the two representations cannot drift apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontFamily {
+    primary: String,
+    fallbacks: Vec<String>,
 }
 
-impl SystemFontSettings {
-    pub(crate) fn new() -> Option<Self> {
-        let source = gtk::gio::SettingsSchemaSource::default()?;
-        let schema = source.lookup(GNOME_INTERFACE_SCHEMA, true)?;
-        let has_monospace_font = schema.has_key(MONOSPACE_FONT_KEY);
-        let has_font_name = schema.has_key(FONT_NAME_KEY);
-        if !has_monospace_font && !has_font_name {
-            return None;
+impl FontFamily {
+    fn new(primary: String, fallbacks: &[&str]) -> Self {
+        Self {
+            primary,
+            fallbacks: fallbacks
+                .iter()
+                .map(|fallback| (*fallback).to_string())
+                .collect(),
         }
-        Some(Self {
-            settings: gtk::gio::Settings::new(GNOME_INTERFACE_SCHEMA),
-            has_monospace_font,
-            has_font_name,
-        })
     }
 
-    fn font(&self, key: &str) -> Option<FontSpec> {
-        let font_name = self.settings.string(key);
-        if font_name.is_empty() {
-            return None;
+    pub fn pango_family(&self) -> &str {
+        &self.primary
+    }
+
+    pub fn css_stack(&self) -> String {
+        let primary = if is_generic_family(&self.primary) {
+            self.primary.clone()
+        } else {
+            quote_css_family(&self.primary)
+        };
+        std::iter::once(primary)
+            .chain(self.fallbacks.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn is_generic_family(family: &str) -> bool {
+    matches!(
+        family,
+        "monospace" | "sans-serif" | "serif" | "system-ui" | "ui-monospace"
+    )
+}
+
+fn quote_css_family(family: &str) -> String {
+    let escaped = family
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\n', '\r'], " ");
+    format!("\"{escaped}\"")
+}
+
+fn font_description(family: &FontFamily, size_px: f64) -> pango::FontDescription {
+    let mut description = pango::FontDescription::new();
+    description.set_family(family.pango_family());
+    description.set_absolute_size(size_px * pango::SCALE as f64);
+    description
+}
+
+/// Raw font names read from the system. This is public so resolution can be
+/// tested deterministically without changing the host's GNOME settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontInputs {
+    pub font_name: Option<String>,
+    pub monospace_font_name: Option<String>,
+    pub gtk_font_name: Option<String>,
+}
+
+/// An immutable, complete typography snapshot.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontModel {
+    default_base_px: f64,
+    base_px: f64,
+    editor: FontFamily,
+    preview: FontFamily,
+    code: FontFamily,
+}
+
+impl FontModel {
+    /// Resolve a snapshot from raw system font names and configuration.
+    /// `base_px` optionally preserves the current zoom; `None` selects the
+    /// newly resolved default base size.
+    pub fn resolve(config: &Config, inputs: &FontInputs, base_px: Option<f64>) -> Self {
+        let monospace = parse_optional_font(inputs.monospace_font_name.as_deref());
+        let prose = parse_optional_font(inputs.font_name.as_deref());
+        let gtk_font = parse_optional_font(inputs.gtk_font_name.as_deref());
+
+        let default_base_px = config
+            .editor
+            .font_size
+            .map(points_to_px)
+            .or_else(|| monospace.as_ref().and_then(|font| font.size_px))
+            .or_else(|| gtk_font.as_ref().and_then(|font| font.size_px))
+            .unwrap_or(DEFAULT_FONT_SIZE_PX);
+        let default_base_px = clamp_font_size(default_base_px);
+        let base_px = base_px.map(clamp_font_size).unwrap_or(default_base_px);
+
+        let monospace_family = monospace
+            .as_ref()
+            .and_then(|font| font.family.clone())
+            .unwrap_or_else(|| "JetBrains Mono".to_string());
+        let prose_family = prose
+            .as_ref()
+            .and_then(|font| font.family.clone())
+            .unwrap_or_else(|| "system-ui".to_string());
+        let code_family = monospace
+            .as_ref()
+            .and_then(|font| font.family.clone())
+            .unwrap_or_else(|| "monospace".to_string());
+
+        Self {
+            default_base_px,
+            base_px,
+            editor: FontFamily::new(monospace_family, EDITOR_FALLBACKS),
+            preview: FontFamily::new(prose_family, PREVIEW_FALLBACKS),
+            code: FontFamily::new(code_family, &[]),
         }
-        let description = pango::FontDescription::from_string(&font_name);
-        let spec = FontSpec::from_description(&description);
-        (spec.family.is_some() || spec.size_px.is_some()).then_some(spec)
     }
 
-    fn monospace_font(&self) -> Option<FontSpec> {
-        self.has_monospace_font
-            .then(|| self.font(MONOSPACE_FONT_KEY))
-            .flatten()
+    pub fn default_base_px(&self) -> f64 {
+        self.default_base_px
     }
 
-    fn font_name(&self) -> Option<FontSpec> {
-        self.has_font_name
-            .then(|| self.font(FONT_NAME_KEY))
-            .flatten()
+    pub fn base_px(&self) -> f64 {
+        self.base_px
     }
 
-    /// Subscribe to GNOME font changes without exposing GSettings to `App`.
-    pub(crate) fn connect_changed(&self, callback: impl Fn() + 'static) {
-        let _ = gtk4::gio::prelude::SettingsExt::connect_changed(
-            &self.settings,
-            None,
-            move |_, key| {
-                if matches!(key, MONOSPACE_FONT_KEY | FONT_NAME_KEY) {
-                    callback();
-                }
-            },
-        );
+    pub fn with_base_px(&self, base_px: f64) -> Self {
+        let mut model = self.clone();
+        model.base_px = clamp_font_size(base_px);
+        model
+    }
+
+    pub fn family(&self, role: FontRole) -> &FontFamily {
+        match role {
+            FontRole::Editor => &self.editor,
+            FontRole::Preview => &self.preview,
+            FontRole::Code => &self.code,
+        }
+    }
+
+    /// Create an absolute-pixel Pango description for a role and scale.
+    pub fn description(&self, role: FontRole, scale: f64) -> pango::FontDescription {
+        let family = match role {
+            FontRole::Editor => &self.editor,
+            FontRole::Preview => &self.preview,
+            FontRole::Code => &self.code,
+        };
+        font_description(family, self.base_px * scale)
+    }
+
+    /// Convert a scaled pixel size to the `size` property used by GtkTextTag.
+    /// GTK text tags express this property in Pango points, unlike the
+    /// absolute-pixel descriptions used for metrics and table labels.
+    pub fn size_units(&self, scale: f64) -> i32 {
+        (pango::SCALE as f64 * self.base_px * scale * 0.75) as i32
+    }
+
+    pub fn editor_line_padding(&self) -> (i32, i32) {
+        let padding = (self.base_px * EDITOR_LINE_PADDING_FACTOR).round() as i32;
+        (padding, padding)
+    }
+
+    /// Calculate preview line padding from the resolved role's actual Pango
+    /// metrics, targeting the shared preview line height.
+    pub fn line_padding(&self, context: &pango::Context, role: FontRole, scale: f64) -> (i32, i32) {
+        let description = self.description(role, scale);
+        let metrics = context.metrics(Some(&description), None);
+        let natural = ((metrics.ascent() + metrics.descent()) as f64 / pango::SCALE as f64).round();
+        let target = (self.base_px * scale * PREVIEW_LINE_HEIGHT).round();
+        let extra = (target - natural).max(0.0) as i32;
+        (extra / 2, extra - extra / 2)
+    }
+
+    pub fn rule_padding(&self) -> (i32, i32) {
+        let spacing = (self.base_px * RULE_SPACING_RATIO).round() as i32;
+        (spacing, spacing)
+    }
+
+    /// Table cell padding derived from the shared base size.
+    pub fn table_padding(&self) -> (i32, i32) {
+        (
+            (self.base_px * TABLE_VERTICAL_PADDING_RATIO).round() as i32,
+            (self.base_px * TABLE_HORIZONTAL_PADDING_RATIO).round() as i32,
+        )
+    }
+
+    pub fn table_padding_css(&self) -> String {
+        let (vertical, horizontal) = self.table_padding();
+        format!(
+            ".preview-table-cell, .preview-table-header {{ padding: {vertical}px {horizontal}px; }}"
+        )
+    }
+
+    /// Apply the resolved editor description, monospace layout behavior, and
+    /// font-derived line metrics. The matching CSS declaration is generated by
+    /// `css()` for GTK's style context.
+    pub fn apply_editor(&self, view: &sourceview5::View) {
+        // Retain GTK's monospace layout behavior for fallback systems; the
+        // explicit description below supplies the resolved family and size.
+        view.set_monospace(true);
+        view.pango_context()
+            .set_font_description(&self.description(FontRole::Editor, 1.0));
+        let (above, below) = self.editor_line_padding();
+        view.set_pixels_above_lines(above);
+        view.set_pixels_below_lines(below);
+    }
+
+    /// Apply resolved preview family/size properties and line metrics.
+    pub fn apply_preview(&self, view: &gtk::TextView, table: &gtk::TextTagTable) {
+        view.pango_context()
+            .set_font_description(&self.description(FontRole::Preview, 1.0));
+        for &(name, factor) in PREVIEW_SIZED_TAGS {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_property("size", self.size_units(factor));
+            }
+        }
+        if let Some(tag) = table.lookup("body") {
+            tag.set_property("family", self.preview.pango_family());
+        }
+        for name in ["code", "codeblock"] {
+            if let Some(tag) = table.lookup(name) {
+                tag.set_property("family", self.code.pango_family());
+            }
+        }
+
+        let context = view.create_pango_context();
+        let body_padding = self.line_padding(&context, FontRole::Preview, 1.0);
+        let code_padding = self.line_padding(&context, FontRole::Code, 1.0);
+        if let Some(tag) = table.lookup("body") {
+            set_line_spacing(&tag, body_padding);
+        }
+        if let Some(tag) = table.lookup("codeblock") {
+            set_line_spacing(&tag, code_padding);
+        }
+        if let Some(tag) = table.lookup("rule") {
+            let extra = self.rule_padding();
+            set_line_spacing(&tag, (body_padding.0 + extra.0, body_padding.1 + extra.1));
+        }
+    }
+
+    /// Apply the preview family and absolute size to a native table label.
+    pub fn apply_table_label(&self, label: &gtk::Label) {
+        let attributes = pango::AttrList::new();
+        attributes.insert(pango::AttrFontDesc::new(
+            &self.description(FontRole::Preview, 1.0),
+        ));
+        label.set_attributes(Some(&attributes));
+    }
+
+    /// Generate all application font-family/font-size declarations. App
+    /// retains layout and color CSS; semantic preview styles stay in the view.
+    pub fn css(&self) -> String {
+        format!(
+            r#"
+.tabbar .tab button {{ font-size: 13px; }}
+.findbar .count {{ font-size: 12px; }}
+.findbar .toggle {{ font-size: 11px; }}
+.error {{ font-size: 12px; }}
+.palette entry {{ font-size: 15px; }}
+.palette-row {{ font-size: 13px; }}
+.palette-row .kbd {{ font-size: 11px; }}
+.palette-group {{ font-size: 11px; }}
+.quick-start-label {{ font-size: 15px; }}
+.quick-start-key {{ font-size: 12px; }}
+.quick-start-plus {{ font-size: 11px; }}
+.editor-view {{ font-family: {editor}; font-size: {base}px; }}
+.preview-view {{ font-family: {preview}; font-size: {base}px; }}
+"#,
+            editor = self.editor.css_stack(),
+            preview = self.preview.css_stack(),
+            base = self.base_px,
+        )
+    }
+}
+
+fn set_line_spacing(tag: &gtk::TextTag, padding: (i32, i32)) {
+    tag.set_property("pixels-above-lines", padding.0);
+    tag.set_property("pixels-below-lines", padding.1);
+}
+
+fn clamp_font_size(size: f64) -> f64 {
+    if size.is_finite() {
+        size.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
+    } else {
+        DEFAULT_FONT_SIZE_PX
     }
 }
 
 fn points_to_px(points: f64) -> f64 {
     points * PX_PER_PT
+}
+
+#[derive(Debug)]
+struct ParsedFont {
+    family: Option<String>,
+    size_px: Option<f64>,
+}
+
+fn parse_optional_font(font_name: Option<&str>) -> Option<ParsedFont> {
+    let font_name = font_name?;
+    if font_name.is_empty() {
+        return None;
+    }
+    let description = pango::FontDescription::from_string(font_name);
+    let family = description.family().and_then(|family| {
+        if family.is_empty() {
+            None
+        } else {
+            Some(family.to_string())
+        }
+    });
+    let size_px = font_description_size_px(&description);
+    (family.is_some() || size_px.is_some()).then_some(ParsedFont { family, size_px })
 }
 
 fn font_description_size_px(description: &pango::FontDescription) -> Option<f64> {
@@ -123,79 +380,128 @@ fn font_description_size_px(description: &pango::FontDescription) -> Option<f64>
     (pixels.is_finite() && pixels > 0.0).then_some(pixels)
 }
 
-fn system_font_size_px() -> f64 {
-    if let Some(size) = SystemFontSettings::new()
-        .and_then(|settings| settings.monospace_font())
-        .and_then(|font| font.size_px)
-    {
-        return size;
+/// Owns live system settings and the current resolved font model.
+pub struct FontProvider {
+    system: Option<SystemFontSettings>,
+    gtk: Option<gtk::Settings>,
+    model: FontModel,
+}
+
+impl FontProvider {
+    pub fn new(config: &Config) -> Self {
+        let system = SystemFontSettings::new();
+        let gtk = gtk::Settings::default();
+        let inputs = read_font_inputs(&system, &gtk);
+        let model = FontModel::resolve(config, &inputs, None);
+        Self { system, gtk, model }
     }
 
-    let Some(settings) = gtk::Settings::default() else {
-        return DEFAULT_FONT_SIZE_PX;
-    };
-    let Some(font_name) = settings.gtk_font_name() else {
-        return DEFAULT_FONT_SIZE_PX;
-    };
-    let description = pango::FontDescription::from_string(&font_name);
-    font_description_size_px(&description).unwrap_or(DEFAULT_FONT_SIZE_PX)
+    pub fn model(&self) -> &FontModel {
+        &self.model
+    }
+
+    pub fn snapshot(&self) -> FontModel {
+        self.model.clone()
+    }
+
+    pub fn set_zoom(&mut self, size: f64) {
+        self.model = self.model.with_base_px(size);
+    }
+
+    /// Re-resolve after a config change. `reset_base` selects the new default;
+    /// otherwise the current zoom is preserved.
+    pub fn config_changed(&mut self, config: &Config, reset_base: bool) {
+        let base = (!reset_base).then(|| self.model.base_px());
+        let model = self.resolve(config, base);
+        self.model = model;
+    }
+
+    /// Preserve the existing policy: without a config override, a system font
+    /// change establishes a new default; with an override, preserve the size.
+    pub fn system_changed(&mut self, config: &Config) {
+        self.config_changed(config, config.editor.font_size.is_none());
+    }
+
+    /// Subscribe to both GNOME font keys and GTK's font fallback.
+    pub fn connect_changed(&self, callback: impl Fn() + 'static) {
+        let callback = Rc::new(callback);
+        if let Some(system) = &self.system {
+            let callback = callback.clone();
+            system.connect_changed(move || callback());
+        }
+        if let Some(gtk) = &self.gtk {
+            gtk.connect_gtk_font_name_notify(move |_| callback());
+        }
+    }
+
+    fn resolve(&self, config: &Config, base_px: Option<f64>) -> FontModel {
+        let inputs = read_font_inputs(&self.system, &self.gtk);
+        FontModel::resolve(config, &inputs, base_px)
+    }
 }
 
-fn font_family_css(family: Option<String>, fallback: &str) -> String {
-    let Some(family) = family else {
-        return fallback.to_string();
-    };
-    let escaped = family
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace(['\n', '\r'], " ");
-    format!("\"{escaped}\", {fallback}")
+fn read_font_inputs(
+    system: &Option<SystemFontSettings>,
+    gtk: &Option<gtk::Settings>,
+) -> FontInputs {
+    FontInputs {
+        font_name: system
+            .as_ref()
+            .and_then(|settings| settings.raw_font(FONT_NAME_KEY)),
+        monospace_font_name: system
+            .as_ref()
+            .and_then(|settings| settings.raw_font(MONOSPACE_FONT_KEY)),
+        gtk_font_name: gtk
+            .as_ref()
+            .and_then(|settings| settings.gtk_font_name().map(|name| name.to_string())),
+    }
 }
 
-fn monospace_font_family_name() -> Option<String> {
-    SystemFontSettings::new()
-        .and_then(|settings| settings.monospace_font())
-        .and_then(|font| font.family)
+/// Owns the GNOME settings object used for font-change notifications.
+struct SystemFontSettings {
+    settings: gtk::gio::Settings,
+    has_monospace_font: bool,
+    has_font_name: bool,
 }
 
-/// Return the Pango family for GNOME's monospace font, with a generic
-/// fallback for systems without the GNOME interface schema.
-pub(crate) fn monospace_font_family() -> String {
-    monospace_font_family_name().unwrap_or_else(|| "monospace".to_string())
-}
+impl SystemFontSettings {
+    fn new() -> Option<Self> {
+        let source = gtk::gio::SettingsSchemaSource::default()?;
+        let schema = source.lookup(GNOME_INTERFACE_SCHEMA, true)?;
+        let has_monospace_font = schema.has_key(MONOSPACE_FONT_KEY);
+        let has_font_name = schema.has_key(FONT_NAME_KEY);
+        if !has_monospace_font && !has_font_name {
+            return None;
+        }
+        Some(Self {
+            settings: gtk::gio::Settings::new(GNOME_INTERFACE_SCHEMA),
+            has_monospace_font,
+            has_font_name,
+        })
+    }
 
-/// Return the editor CSS font stack, preferring GNOME's monospace font.
-pub(crate) fn editor_font_family_css() -> String {
-    font_family_css(monospace_font_family_name(), DEFAULT_EDITOR_FONT_FAMILY)
-}
+    fn raw_font(&self, key: &str) -> Option<String> {
+        let enabled = match key {
+            FONT_NAME_KEY => self.has_font_name,
+            MONOSPACE_FONT_KEY => self.has_monospace_font,
+            _ => false,
+        };
+        if !enabled {
+            return None;
+        }
+        let value = self.settings.string(key);
+        (!value.is_empty()).then_some(value.to_string())
+    }
 
-fn preview_font_family_name() -> Option<String> {
-    SystemFontSettings::new()
-        .and_then(|settings| settings.font_name())
-        .and_then(|font| font.family)
-}
-
-/// Return the Pango family for GNOME's proportional font.
-pub(crate) fn preview_font_family() -> String {
-    preview_font_family_name().unwrap_or_else(|| "system-ui".to_string())
-}
-
-/// Return the preview CSS font stack, preferring GNOME's proportional font.
-/// When `font-name` and `monospace-font-name` are set to the same family,
-/// editor and preview therefore use the same font as well as the same size.
-pub(crate) fn preview_font_family_css() -> String {
-    font_family_css(preview_font_family_name(), DEFAULT_PREVIEW_FONT_FAMILY)
-}
-
-/// Return the effective base size in pixels for CSS and zoom.
-///
-/// `Config::editor.font_size` is expressed in points. If it is omitted, the
-/// GNOME monospace font size is preferred, followed by GTK's `gtk-font-name`.
-pub fn effective_font_size(config: &Config) -> f64 {
-    let size = config
-        .editor
-        .font_size
-        .map(points_to_px)
-        .unwrap_or_else(system_font_size_px);
-    size.clamp(8.0, 32.0)
+    fn connect_changed(&self, callback: impl Fn() + 'static) {
+        let _ = gtk4::gio::prelude::SettingsExt::connect_changed(
+            &self.settings,
+            None,
+            move |_, key| {
+                if matches!(key, MONOSPACE_FONT_KEY | FONT_NAME_KEY) {
+                    callback();
+                }
+            },
+        );
+    }
 }

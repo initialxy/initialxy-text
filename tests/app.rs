@@ -743,7 +743,7 @@ fn zoom_reset_uses_configured_default() {
         app.set_zoom(24.0);
         app.set_zoom(29.0);
         app.reset_zoom();
-        assert_eq!(app.zoom, 24.0);
+        assert_eq!(app.zoom(), 24.0);
     }
 
     let app = test_app();
@@ -756,11 +756,11 @@ fn zoom_reset_uses_configured_default() {
     }
     let control = gtk::gdk::ModifierType::CONTROL_MASK;
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::KP_0, control));
-    assert_eq!(app.borrow().zoom, 24.0);
+    assert_eq!(app.borrow().zoom(), 24.0);
     // Top-row 0 still resets, and KP_1..KP_9 stay unbound.
     app.borrow_mut().set_zoom(23.0);
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::_0, control));
-    assert_eq!(app.borrow().zoom, 24.0);
+    assert_eq!(app.borrow().zoom(), 24.0);
     assert!(!app.borrow_mut().handle_key(gtk::gdk::Key::KP_1, control));
 }
 
@@ -784,7 +784,7 @@ fn ruler_tracks_zoom_and_configured_font_size() {
     assert!(
         initial_settled,
         "initial geometry did not settle: ruler={initial_ruler} text={initial_text} zoom={}",
-        app.borrow().zoom
+        app.borrow().zoom()
     );
     assert!((initial_ruler - initial_text).abs() <= 1);
 
@@ -801,12 +801,12 @@ fn ruler_tracks_zoom_and_configured_font_size() {
     let (configured_ruler, configured_text) = ruler_text_x(&app.borrow());
     assert!((configured_ruler - configured_text).abs() <= 1);
 
-    let old_zoom = app.borrow().zoom;
+    let old_zoom = app.borrow().zoom();
     let zoom_modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
     assert!(app
         .borrow_mut()
         .handle_key(gtk::gdk::Key::plus, zoom_modifiers));
-    assert_eq!(app.borrow().zoom, old_zoom + 1.0);
+    assert_eq!(app.borrow().zoom(), old_zoom + 1.0);
     assert!(pump_until(|| {
         let (ruler, text) = ruler_text_x(&app.borrow());
         (ruler - text).abs() <= 1 && ruler > configured_ruler
@@ -1096,9 +1096,10 @@ fn preview_request_gating() {
     {
         let mut app = app.borrow_mut();
         let app = &mut *app;
+        let model = app.font_model();
         let entry = app
             .preview
-            .create_tab(rust.clone(), &mut app.workspace, 13.0);
+            .create_tab(rust.clone(), &mut app.workspace, &model);
         let uid = entry.uid;
         app.tabs.insert(uid, entry.clone());
         let leaf = app.workspace.focused_leaf.unwrap();

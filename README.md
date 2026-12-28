@@ -60,8 +60,9 @@ drop-in editor style schemes from
 system GTK monospace font (then `gtk-font-name` as a fallback). The editor
 uses that family; the Markdown Preview follows GTK's `font-name` family
 (with a `system-ui` fallback); preview code uses `monospace-font-name`. The same
-base size scales both panes. Open it
-from the command palette: `Ctrl+Shift+P` →
+base size scales both panes. Font resolution, family/size typography, and
+font-derived metrics are centralized in `font.rs` through a shared
+provider/model snapshot. Open it from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
 immediately.
 

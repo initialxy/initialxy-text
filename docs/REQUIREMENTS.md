@@ -9,7 +9,7 @@ native links, command palette, JSON formatting, join/sort lines,
 set-language, line wrap, system GTK theme, and worker-thread offloading
 (find, replace-all, auto-fill, initial/live preview parsing, file
 open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 111 tests passing; pre-commit
+and initial previews use a loading state. 128 tests passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -136,16 +136,18 @@ layout and typography; there is no app-level theme or light/dark toggle.
   when preview colors are resolved.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
-  with their system appearance. Application CSS sets layout, spacing,
-  and typography; preview CSS only applies transparency and colors read
-  from the active scheme.
+  with their system appearance. Application CSS sets layout, spacing, and
+  colors; `FontModel` supplies font families and sizes. Preview CSS applies
+  scheme-derived colors and semantic table-header weight, while font families,
+  sizes, and font-derived metrics remain provider-owned.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
-  matching). Monospace with a configurable base size (the GTK font size by
-  default, using GNOME's `monospace-font-name` family and size first through
-  GSettings; zoomable with `Ctrl+=`/`-`/`0`); line spacing scales with the
-  base size. Ghost auto-fill text is dimmed only (reduced opacity, no custom
-  hue).
+  matching). Monospace with a configurable base size (the configured
+  `font_size` override or the GTK font size by default, using GNOME's
+  `monospace-font-name` family and size first through GSettings; zoomable with
+  `Ctrl+=`/`-`/`0`); line spacing scales with the base size. The shared font
+  provider owns resolution and application. Ghost auto-fill text is dimmed
+  only (reduced opacity, no custom hue).
 - **Markdown preview** — base text uses the same effective base font size
   as the editor. Its family follows GNOME's `font-name` (falling back to
   `system-ui`), while the editor follows `monospace-font-name`; setting both
@@ -210,7 +212,13 @@ through GSettings (GTK4 has no corresponding GtkSettings property), then
 falls back to GTK's `gtk-font-name`, instead of forcing a fixed size.
 `Ctrl+0` resets zoom to this
 configured/GTK default. The zoom range is clamped to 8–32 px after
-conversion.
+conversion. `font.rs` resolves these inputs into one immutable font model;
+config reloads, system font changes, and zoom update that model and distribute
+the same snapshot to the editor, preview, and tables. A changed `font_size`
+establishes a new default/reset baseline; unrelated config edits preserve the
+current zoom. Without an override, a system font change establishes a new
+default; with an override, the configured default is retained and the current
+zoom is preserved while families are refreshed.
 
 **Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
 `[editor] wrap = false` switches to horizontal scrolling instead.

@@ -292,11 +292,11 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             return true;
         }
         if keyval == gtk::gdk::Key::equal || keyval == gtk::gdk::Key::plus {
-            app.set_zoom(app.zoom + 1.0);
+            app.set_zoom(app.zoom() + 1.0);
             return true;
         }
         if keyval == gtk::gdk::Key::minus {
-            app.set_zoom(app.zoom - 1.0);
+            app.set_zoom(app.zoom() - 1.0);
             return true;
         }
         // Numpad 0 is an alias for top-row 0; KP_1..KP_9 keep their

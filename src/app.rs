@@ -6,7 +6,7 @@ use crate::features::autofill::AutofillController;
 use crate::features::find::{FindAction, FindCallbacks, FindController};
 use crate::features::preview::PreviewController;
 use crate::files;
-use crate::font::{editor_font_family_css, preview_font_family_css, SystemFontSettings};
+use crate::font::FontProvider;
 use crate::language;
 use crate::palette::{Palette, PaletteMode};
 use crate::pane_view::{PaneView, TabCallback};
@@ -21,8 +21,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-
-pub use crate::font::effective_font_size;
 
 /// Why a find re-search is being requested. The reason selects the
 /// policy in `App::request_find_refresh`: only `DocumentChanged` is
@@ -68,13 +66,9 @@ pub struct App {
     pub tabs: BTreeMap<TabId, TabEntry>,
     pub pane_view: PaneView,
     pub config: Config,
-    pub zoom: f64,
     pub css_provider: gtk::CssProvider,
-    /// Keeps the system font settings alive for change notifications.
-    system_fonts: Option<SystemFontSettings>,
-    /// Resolved editor and preview font stacks; refreshed when GTK font settings change.
-    editor_font_family: String,
-    preview_font_family: String,
+    /// Owns live font settings and the current resolved typography model.
+    fonts: FontProvider,
     /// One independent find/replace controller and find bar per pane.
     pub find: BTreeMap<LeafId, FindController>,
     /// Whether UI callbacks have been installed; leaves created later
@@ -118,10 +112,7 @@ impl App {
         // scheme lookup, like the language specs above.
         crate::appearance::install_theme_search_path(&config::themes_dir());
         crate::appearance::apply_theme(config.editor.theme.clone());
-        let system_fonts = SystemFontSettings::new();
-        let editor_font_family = editor_font_family_css();
-        let preview_font_family = preview_font_family_css();
-        let zoom = effective_font_size(&config);
+        let fonts = FontProvider::new(&config);
         let (worker_sender, worker_receiver) = futures_channel::mpsc::unbounded();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let pane_view = PaneView::new(root_holder.clone());
@@ -143,11 +134,8 @@ impl App {
             tabs: BTreeMap::new(),
             pane_view,
             config,
-            zoom,
             css_provider,
-            system_fonts,
-            editor_font_family,
-            preview_font_family,
+            fonts,
             find: BTreeMap::new(),
             ui_wired: false,
             worker: crate::worker::Worker::spawn(worker_sender),
@@ -164,15 +152,10 @@ impl App {
             external_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }));
         app.borrow_mut().set_self(&app);
-        let (system_fonts, weak_app) = {
-            let app = app.borrow();
-            (app.system_fonts.clone(), app.self_rc())
-        };
-        if let Some(fonts) = system_fonts {
-            fonts.connect_changed(move || {
-                defer_if_borrowed(&weak_app, |app| app.system_font_changed());
-            });
-        }
+        let weak_app = app.borrow().self_rc();
+        app.borrow().fonts.connect_changed(move || {
+            defer_if_borrowed(&weak_app, |app| app.system_font_changed());
+        });
         let app_for_results = Rc::downgrade(&app);
         let mut worker_receiver = worker_receiver;
         glib::MainContext::default().spawn_local(async move {
@@ -244,45 +227,35 @@ impl App {
     // ---------- appearance ----------
 
     fn apply_css(&self) {
-        // Layout/typography only; colors come from the system GTK theme
-        // (docs/REQUIREMENTS.md §3). The shared editor/preview base size is
-        // interpolated (zoom); every color below is a GTK theme variable.
-        let css = format!(
-            r#"
-.tabbar {{ border-bottom: 1px solid @borders; min-height: 36px; background: @window_bg_color; }}
-.tabbar .tab {{ border-right: 1px solid @borders; }}
-.tabbar .tab.active {{ box-shadow: inset 0 2px 0 @accent_color; }}
-.tabbar .tab button {{ background: transparent; border: none; border-radius: 0; padding: 0 14px; font-size: 13px; box-shadow: none; }}
-.tabbar .tab button.tab-close {{ padding: 0 8px; }}
-.tabbar .dirty-dot {{ background: @warning_color; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }}
-paned {{ background: @borders; }}
-paned:hover {{ background: @accent_color; }}
-.findbar {{ background: @popover_bg_color; border: 1px solid @borders; border-radius: 8px; padding: 8px; }}
-.findbar .count {{ font-size: 12px; }}
-.findbar .toggle {{ font-size: 11px; border-radius: 5px; border: 1px solid @borders; background: transparent; }}
-.findbar .icon-btn {{ min-width: 30px; min-height: 30px; padding: 0; }}
-.findbar .toggle.on {{ border-color: @accent_color; }}
-.error {{ color: @error_color; font-size: 12px; }}
-.palette {{ background: @popover_bg_color; border: 1px solid @borders; border-radius: 10px; padding: 6px; }}
-.palette entry {{ background: transparent; border: none; border-bottom: 1px solid @borders; border-radius: 0; padding: 13px 16px; font-size: 15px; box-shadow: none; }}
-.palette-blocker {{ background: @shade_color; }}
-.palette-row {{ background: transparent; border: none; border-radius: 6px; padding: 8px 10px; font-size: 13px; box-shadow: none; }}
-.palette-row:hover {{ background: @shade_color; }}
-.palette-row.active {{ background: @accent_color; color: @accent_fg_color; }}
-.palette-row .kbd {{ font-size: 11px; }}
-.palette-group {{ font-size: 11px; padding: 8px 10px 2px; }}
-.quick-start {{ margin: 24px; }}
-.quick-start-label {{ font-size: 15px; }}
-.quick-start-shortcut {{ margin-left: 12px; }}
-.quick-start-key {{ background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; font-size: 12px; }}
-.quick-start-plus {{ font-size: 11px; }}
-.editor-view {{ font-family: {font_family}; font-size: {zoom}px; }}
-.preview-view {{ font-family: {preview_font_family}; font-size: {zoom}px; }}
-"#,
-            zoom = self.zoom,
-            font_family = self.editor_font_family,
-            preview_font_family = self.preview_font_family
-        );
+        // Layout and colors stay here; FontModel::css owns every font
+        // family and font-size declaration.
+        let mut css = r#"
+.tabbar { border-bottom: 1px solid @borders; min-height: 36px; background: @window_bg_color; }
+.tabbar .tab { border-right: 1px solid @borders; }
+.tabbar .tab.active { box-shadow: inset 0 2px 0 @accent_color; }
+.tabbar .tab button { background: transparent; border: none; border-radius: 0; padding: 0 14px; box-shadow: none; }
+.tabbar .tab button.tab-close { padding: 0 8px; }
+.tabbar .dirty-dot { background: @warning_color; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }
+paned { background: @borders; }
+paned:hover { background: @accent_color; }
+.findbar { background: @popover_bg_color; border: 1px solid @borders; border-radius: 8px; padding: 8px; }
+.findbar .toggle { border-radius: 5px; border: 1px solid @borders; background: transparent; }
+.findbar .icon-btn { min-width: 30px; min-height: 30px; padding: 0; }
+.findbar .toggle.on { border-color: @accent_color; }
+.error { color: @error_color; }
+.palette { background: @popover_bg_color; border: 1px solid @borders; border-radius: 10px; padding: 6px; }
+.palette entry { background: transparent; border: none; border-bottom: 1px solid @borders; border-radius: 0; padding: 13px 16px; box-shadow: none; }
+.palette-blocker { background: @shade_color; }
+.palette-row { background: transparent; border: none; border-radius: 6px; padding: 8px 10px; box-shadow: none; }
+.palette-row:hover { background: @shade_color; }
+.palette-row.active { background: @accent_color; color: @accent_fg_color; }
+.palette-group { padding: 8px 10px 2px; }
+.quick-start { margin: 24px; }
+.quick-start-shortcut { margin-left: 12px; }
+.quick-start-key { background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; }
+"#
+        .to_string();
+        css.push_str(&self.fonts.snapshot().css());
         self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
@@ -294,13 +267,10 @@ paned:hover {{ background: @accent_color; }}
     }
 
     fn system_font_changed(&mut self) {
-        self.editor_font_family = editor_font_family_css();
-        self.preview_font_family = preview_font_family_css();
-        if self.config.editor.font_size.is_none() {
-            self.zoom = effective_font_size(&self.config);
-        }
+        let config = self.config.clone();
+        self.fonts.system_changed(&config);
         self.apply_css();
-        self.apply_editor_settings();
+        self.apply_typography();
     }
 
     pub fn reload_config(&mut self) {
@@ -312,15 +282,29 @@ paned:hover {{ background: @accent_color; }}
         crate::appearance::apply_theme(self.config.editor.theme.clone());
         // A changed default establishes a new zoom baseline. Other config
         // edits preserve a user's current zoom level.
-        if old_font_size != self.config.editor.font_size {
-            self.zoom = self.default_font_size();
-        }
+        let reset_base = old_font_size != self.config.editor.font_size;
+        let config = self.config.clone();
+        self.fonts.config_changed(&config, reset_base);
         self.apply_css();
         self.apply_editor_settings();
     }
 
-    fn default_font_size(&self) -> f64 {
-        effective_font_size(&self.config)
+    fn default_font_size(&mut self) -> f64 {
+        // Config is public for host/tests; refresh the provider before using
+        // it as a reset baseline so direct config edits cannot go stale.
+        let config = self.config.clone();
+        self.fonts.config_changed(&config, true);
+        self.fonts.model().default_base_px()
+    }
+
+    /// Current shared editor/preview base size in pixels.
+    pub fn zoom(&self) -> f64 {
+        self.fonts.model().base_px()
+    }
+
+    /// Return an immutable snapshot for constructing or updating a view.
+    pub fn font_model(&self) -> crate::font::FontModel {
+        self.fonts.snapshot()
     }
 
     pub fn reset_zoom(&mut self) {
@@ -328,22 +312,27 @@ paned:hover {{ background: @accent_color; }}
         self.set_zoom(size);
     }
 
-    /// Re-apply editor settings (ruler, wrap) and the shared base font size
-    /// after a config reload or zoom change. Colors are the system theme's.
+    /// Re-apply editor settings after a config reload. Colors remain
+    /// system-owned and typography is applied through the provider snapshot.
     pub fn apply_editor_settings(&self) {
         let cfg = self.config.clone();
-        let zoom = self.zoom;
         self.each_editor(|e| {
             let mut e = e.borrow_mut();
             if let Some(s) = system_scheme() {
                 e.buffer.set_style_scheme(Some(&s));
             }
             e.apply_settings(&cfg);
-            e.apply_font(zoom);
         });
+        self.apply_typography();
+    }
+
+    /// Apply one typography snapshot without disturbing unrelated settings.
+    fn apply_typography(&self) {
+        let model = self.fonts.snapshot();
+        self.each_editor(|e| e.borrow().apply_font(&model));
         self.each_tab(|tab| {
             if let TabKind::Preview(preview) = &tab.kind {
-                preview.borrow().set_body_size(zoom);
+                preview.borrow().set_typography(&model);
             }
         });
     }
@@ -509,10 +498,10 @@ paned:hover {{ background: @accent_color; }}
     /// Build a fresh editor tab entry (wired, font applied) for `path`.
     pub fn new_editor_entry(&mut self, path: Option<PathBuf>) -> TabEntry {
         let cfg = self.config.clone();
-        let zoom = self.zoom;
+        let model = self.fonts.snapshot();
         let scheme = system_scheme();
         let mut editor = EditorTab::new(&cfg, scheme.as_ref());
-        editor.apply_font(zoom);
+        editor.apply_font(&model);
         editor.path = path;
         let editor = Rc::new(RefCell::new(editor));
         self.wire_editor(&editor);
@@ -1214,9 +1203,10 @@ paned:hover {{ background: @accent_color; }}
             return;
         }
 
+        let model = self.fonts.snapshot();
         let entry = self
             .preview
-            .create_tab(path.clone(), &mut self.workspace, self.zoom);
+            .create_tab(path.clone(), &mut self.workspace, &model);
         self.wire_preview_focus(&entry);
         self.wire_preview_link(&entry);
         self.tabs.insert(entry.uid, entry.clone());
@@ -2001,8 +1991,8 @@ paned:hover {{ background: @accent_color; }}
             Action::CommandPalette => self.open_palette(PaletteMode::Commands),
             Action::QuickOpen => self.open_palette(PaletteMode::QuickOpen),
             Action::SetLanguage => self.open_palette(PaletteMode::SetLanguage),
-            Action::ZoomIn => self.set_zoom(self.zoom + 1.0),
-            Action::ZoomOut => self.set_zoom(self.zoom - 1.0),
+            Action::ZoomIn => self.set_zoom(self.zoom() + 1.0),
+            Action::ZoomOut => self.set_zoom(self.zoom() - 1.0),
             Action::ZoomReset => self.reset_zoom(),
             Action::Fullscreen => self.toggle_fullscreen(),
             Action::Undo => {
@@ -2067,10 +2057,10 @@ paned:hover {{ background: @accent_color; }}
     }
 
     pub fn set_zoom(&mut self, size: f64) {
-        self.zoom = size.clamp(8.0, 32.0);
+        self.fonts.set_zoom(size);
         self.apply_css();
-        // Editors and previews share both the base size and its scaling.
-        self.apply_editor_settings();
+        // Editors and previews share the provider's current base size.
+        self.apply_typography();
     }
     pub(crate) fn toggle_fullscreen(&self) {
         if self.window.is_fullscreen() {

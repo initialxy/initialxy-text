@@ -1,38 +1,34 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
+use initialxy_text::config::Config;
+use initialxy_text::font::{
+    FontInputs, FontModel, FontRole, PREVIEW_LINE_HEIGHT, PREVIEW_SIZED_TAGS,
+};
 use initialxy_text::preview::{RenderBatch, RenderOp};
 use initialxy_text::preview_view::{
-    allocated_text_width, apply, line_padding, link_at_offset, preview_offset_at_location, render,
-    rule_padding, size_units, sync_table_widths, table_padding, table_padding_css, table_width,
-    PreviewDecorationLayout, PreviewTab, CODE_PANEL_VERTICAL_PADDING, IMAGE_MAX_WIDTH_PX,
-    PREVIEW_LINE_HEIGHT, SIZED_TAGS,
+    allocated_text_width, apply, link_at_offset, preview_offset_at_location, render,
+    sync_table_widths, table_width, PreviewDecorationLayout, PreviewTab,
+    CODE_PANEL_VERTICAL_PADDING, IMAGE_MAX_WIDTH_PX,
 };
 use std::path::PathBuf;
 use std::time::Duration;
+
+fn test_model(size: f64) -> FontModel {
+    FontModel::resolve(&Config::default(), &FontInputs::default(), Some(size))
+}
 
 #[allow(deprecated)]
 fn table_padding_top(label: &gtk::Label) -> i32 {
     label.style_context().padding().top() as i32
 }
 
-fn tag_family(table: &gtk::TextTagTable, name: &str) -> String {
-    table
-        .lookup(name)
-        .unwrap_or_else(|| panic!("missing {name} tag"))
-        .property("family")
-}
-
 #[gtk::test]
 fn preview_typography() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let model = test_model(13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &model);
     let table = tab.buffer.tag_table();
     let body = table.lookup("body").expect("body tag");
-    let size: i32 = body.property("size");
-    assert_eq!(
-        size,
-        (pango::SCALE as f64 * 13.0 * 0.75) as i32,
-        "body must match editor zoom (13px converted to points)"
-    );
+    assert_eq!(body.property::<i32>("size"), model.size_units(1.0));
     let code = table.lookup("code").expect("code tag");
     assert!(
         code.is_background_set(),
@@ -45,17 +41,14 @@ fn preview_typography() {
         "codeblock must use the same base size as the editor"
     );
     assert_eq!(codeblock.property::<i32>("left-margin"), 48);
-    // The panel is painted by the backing drawing area, not the
-    // tag: a tag background would only cover the text runs.
     assert!(
         !codeblock.is_background_set(),
         "codeblock background belongs to the backing painter"
     );
+
     let context = tab.view.create_pango_context();
-    let body_family = tag_family(&table, "body");
-    let code_family = tag_family(&table, "codeblock");
-    let body_padding = line_padding(&context, 13.0, 1.0, &body_family);
-    let code_padding = line_padding(&context, 13.0, 1.0, &code_family);
+    let body_padding = model.line_padding(&context, FontRole::Preview, 1.0);
+    let code_padding = model.line_padding(&context, FontRole::Code, 1.0);
     assert_eq!(body.property::<i32>("pixels-above-lines"), body_padding.0);
     assert_eq!(body.property::<i32>("pixels-below-lines"), body_padding.1);
     assert_eq!(
@@ -67,27 +60,26 @@ fn preview_typography() {
         code_padding.1
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &model);
     for body_size in [13.0, 18.0] {
-        tab.set_body_size(body_size);
+        let model = test_model(body_size);
+        tab.set_typography(&model);
         let table = tab.buffer.tag_table();
-        for &(name, factor) in SIZED_TAGS {
+        for &(name, factor) in PREVIEW_SIZED_TAGS {
             let tag = table
                 .lookup(name)
                 .unwrap_or_else(|| panic!("missing {name} tag"));
             assert_eq!(
                 tag.property::<i32>("size"),
-                size_units(body_size, factor),
+                model.size_units(factor),
                 "wrong size for {name} at {body_size}"
             );
         }
 
         let context = tab.view.create_pango_context();
-        let body_family = tag_family(&table, "body");
-        let code_family = tag_family(&table, "codeblock");
-        let body_padding = line_padding(&context, body_size, 1.0, &body_family);
-        let code_padding = line_padding(&context, body_size, 1.0, &code_family);
-        let extra = rule_padding(body_size);
+        let body_padding = model.line_padding(&context, FontRole::Preview, 1.0);
+        let code_padding = model.line_padding(&context, FontRole::Code, 1.0);
+        let extra = model.rule_padding();
         let spacing = |name: &str| -> (i32, i32) {
             let tag = table.lookup(name).expect("typography tag");
             (
@@ -106,7 +98,7 @@ fn preview_typography() {
 
 #[gtk::test]
 fn rule_spacing_is_layout_owned_and_zoom_aware() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_default_size(480, 240);
     window.set_child(Some(&tab.container));
@@ -123,7 +115,7 @@ fn rule_spacing_is_layout_owned_and_zoom_aware() {
     assert!(rule_iter.ends_line(), "rule must own a newline");
     let body = tab.buffer.tag_table().lookup("body").expect("body tag");
     let rule = tab.buffer.tag_table().lookup("rule").expect("rule tag");
-    let extra = rule_padding(13.0);
+    let extra = test_model(13.0).rule_padding();
     assert_eq!(
         rule.property::<i32>("pixels-above-lines"),
         body.property::<i32>("pixels-above-lines") + extra.0
@@ -164,13 +156,13 @@ fn rule_spacing_is_layout_owned_and_zoom_aware() {
     );
 
     let old_above = rule.property::<i32>("pixels-above-lines");
-    tab.set_body_size(18.0);
+    tab.set_typography(&test_model(18.0));
     assert!(rule.property::<i32>("pixels-above-lines") > old_above);
 }
 
 #[gtk::test]
 fn preview_line_height() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_default_size(800, 600);
     window.set_child(Some(&tab.container));
@@ -195,7 +187,7 @@ fn preview_line_height() {
         "prose line height {prose} should match code line height {code}"
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_default_size(300, 600);
     window.set_child(Some(&tab.container));
@@ -232,19 +224,19 @@ fn preview_line_height() {
 
 #[test]
 fn padding_scales_with_base_size() {
-    assert_eq!(rule_padding(13.0), (8, 8));
-    assert_eq!(rule_padding(20.0), (12, 12));
-    assert!(rule_padding(20.0).0 > rule_padding(13.0).0);
+    assert_eq!(test_model(13.0).rule_padding(), (8, 8));
+    assert_eq!(test_model(20.0).rule_padding(), (12, 12));
+    assert!(test_model(20.0).rule_padding().0 > test_model(13.0).rule_padding().0);
 
-    assert_eq!(table_padding(13.0), (6, 8));
-    assert!(table_padding(20.0).0 > table_padding(13.0).0);
-    assert!(table_padding(20.0).1 > table_padding(13.0).1);
-    assert!(table_padding_css(20.0).contains("9px 12px"));
+    assert_eq!(test_model(13.0).table_padding(), (6, 8));
+    assert!(test_model(20.0).table_padding().0 > test_model(13.0).table_padding().0);
+    assert!(test_model(20.0).table_padding().1 > test_model(13.0).table_padding().1);
+    assert!(test_model(20.0).table_padding_css().contains("9px 12px"));
 }
 
 #[gtk::test]
 fn rendered_content() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "# Title\n\nHello **bold** world.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](https://example.com/x.png)\n");
     let start = tab.buffer.start_iter();
     let end = tab.buffer.end_iter();
@@ -271,7 +263,7 @@ fn rendered_content() {
         "remote image placeholder should use alt text: {text}"
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(
         &tab,
         "1. first\n2. second\n\n| name | val |\n|------|-----|\n| alpha | 9 |\n",
@@ -293,7 +285,7 @@ fn rendered_content() {
         "table cells missing: {cell_text}"
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "");
     assert_eq!(rendered_text(&tab), "", "empty input should render empty");
     render(&tab, "![alt](missing-image-xyz.png)\n");
@@ -322,14 +314,13 @@ fn grid_labels(grid: &gtk::Grid) -> Vec<gtk::Label> {
 fn table_label_size(label: &gtk::Label) -> i32 {
     let attributes = label.attributes().expect("table label attributes");
     let iterator = attributes.iterator();
-    let size = iterator
-        .get(pango::AttrType::Size)
+    iterator
+        .get(pango::AttrType::FontDesc)
         .and_then(|attr| {
-            attr.downcast_ref::<pango::AttrSize>()
-                .map(|size| size.size())
+            attr.downcast_ref::<pango::AttrFontDesc>()
+                .map(|font| font.desc().size())
         })
-        .expect("table label size attribute");
-    size
+        .expect("table label font description")
 }
 fn rendered_text(tab: &PreviewTab) -> String {
     let s = tab.buffer.start_iter();
@@ -361,7 +352,7 @@ fn tag_names_at(tab: &PreviewTab, offset: i32) -> Vec<String> {
 }
 #[gtk::test]
 fn rendered_block_and_inline_tags() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "# H1\n\n## H2\n\n### H3\n");
     assert!(
         tag_names_at(&tab, 0).contains(&"h1".to_string()),
@@ -381,7 +372,7 @@ fn rendered_block_and_inline_tags() {
         "h3 tag missing"
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "```rust\nfn main() {}\n```\n\nUse `let` here.\n");
     // The block is tracked as one contiguous range for the
     // backing panel painter.
@@ -402,7 +393,7 @@ fn rendered_block_and_inline_tags() {
         tag_names_at(&tab, ioff)
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(
         &tab,
         "> quoted words\n\n[Example](https://example.com) and *italic* text.\n",
@@ -435,7 +426,7 @@ fn rendered_block_and_inline_tags() {
 
 #[gtk::test]
 fn code_panel_geometry() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     // No window: allocate explicitly and wait for the geometry
     // instead of relying on a fixed iteration count under load.
     tab.container
@@ -463,7 +454,7 @@ fn code_panel_geometry() {
     let panel = panel.expect("empty code panel geometry");
     assert!(panel.height > 0.0);
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     // No window: `set_size_request` is a floor, not a cap, and a
     // presented window takes the long line's natural size. Allocate
     // the container explicitly so the wrap is deterministic.
@@ -511,7 +502,7 @@ fn code_panel_geometry() {
         panel.height
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     tab.container
         .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
     render(
@@ -549,7 +540,7 @@ fn code_panel_geometry() {
 
 #[gtk::test]
 fn table_layout() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     tab.container
         .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 800, 640), -1);
     render(
@@ -586,7 +577,7 @@ fn table_layout() {
         .iter()
         .all(|label| label.width_chars() == 1));
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_child(Some(&tab.container));
     window.present();
@@ -616,18 +607,21 @@ fn table_layout() {
     assert!(labels[6].has_css_class("preview-table-bottom-left"));
     assert!(labels[8].has_css_class("preview-table-bottom-right"));
     let old_size = table_label_size(&labels[0]);
-    assert_eq!(old_size, size_units(13.0, 1.0));
+    assert_eq!(
+        old_size,
+        test_model(13.0).description(FontRole::Preview, 1.0).size()
+    );
     assert!(labels
         .iter()
-        .all(|label| table_padding_top(label) == table_padding(13.0).0));
-    tab.set_body_size(18.0);
+        .all(|label| table_padding_top(label) == test_model(13.0).table_padding().0));
+    tab.set_typography(&test_model(18.0));
     assert!(table_label_size(&labels[0]) > old_size);
     for _ in 0..20 {
         context.iteration(false);
     }
     assert!(labels
         .iter()
-        .all(|label| table_padding_top(label) == table_padding(18.0).0));
+        .all(|label| table_padding_top(label) == test_model(18.0).table_padding().0));
     tab.sync_table_widths();
     assert!(
         grid.width_request() < 0,
@@ -648,7 +642,7 @@ fn table_layout() {
 
 #[gtk::test]
 fn long_preview_scrolls_with_backing_in_place() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let markdown = (0..120)
         .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
         .collect::<String>();
@@ -686,7 +680,7 @@ fn long_preview_scrolls_with_backing_in_place() {
 
 #[gtk::test]
 fn link_click_hit_testing() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "[Example](https://example.com)\n");
     let window = gtk::Window::new();
     window.set_child(Some(&tab.container));
@@ -718,7 +712,7 @@ fn link_click_hit_testing() {
         Some("https://example.com".to_string())
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let markdown = format!(
         "{}\n[Example](https://example.com)\n",
         (0..80)
@@ -762,7 +756,7 @@ fn link_click_hit_testing() {
 
 #[gtk::test]
 fn decoration_layout() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let markdown = format!(
         "```rust\nlet x = 1;\nlet y = 2;\n```\n\n---\n\n{}",
         (0..120)
@@ -844,7 +838,7 @@ fn decoration_layout() {
             "rule drifted: before={before_rule}, after={after_rule}, scroll={before_value}->{after_value}"
         );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_default_size(320, 240);
     window.set_child(Some(&tab.container));
@@ -887,7 +881,7 @@ fn decoration_layout() {
 
 #[gtk::test]
 fn images_keep_aspect_ratio_and_hide_alt_text() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let window = gtk::Window::new();
     window.set_default_size(800, 900);
     window.set_child(Some(&tab.container));
@@ -959,7 +953,7 @@ fn images_keep_aspect_ratio_and_hide_alt_text() {
 
 #[gtk::test]
 fn hand_built_image_batch_keeps_line_break() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo.png");
     let batch = RenderBatch::from_ops(vec![
         RenderOp::Image {
@@ -998,7 +992,7 @@ fn image_cache_is_capped() {
 
 #[gtk::test]
 fn reparent_preserves_preview_links_tables_and_selection() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(
         &tab,
         "| A | B |\n|---|---|\n| one | two |\n\n[Example](https://example.com)\n",
@@ -1090,7 +1084,7 @@ fn reparent_preserves_preview_links_tables_and_selection() {
 
 #[gtk::test]
 fn refresh_preserves_scroll() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let paragraphs = |start: i32, end: i32| {
         (start..end)
             .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
@@ -1178,7 +1172,7 @@ fn refresh_preserves_scroll() {
     );
 
     let before_zoom_delta = stable_delta(&tab);
-    tab.set_body_size(18.0);
+    tab.set_typography(&test_model(18.0));
     pin();
     drain();
     let after_zoom_delta = stable_delta(&tab);
@@ -1187,7 +1181,7 @@ fn refresh_preserves_scroll() {
         "zoom moved preview anchor: before={before_zoom_delta}, after={after_zoom_delta}"
     );
 
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let markdown = (0..120)
         .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
         .collect::<String>();
@@ -1304,7 +1298,7 @@ fn refresh_preserves_scroll() {
 
 #[gtk::test]
 fn refresh_preserves_native_anchors_and_unicode_offsets() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo.png");
     let markdown = format!(
         "| A | B |\n|---|---|\n| one | two |\n\n![pixel]({})\n\n[Example](https://example.com)\n",
@@ -1335,7 +1329,7 @@ fn refresh_preserves_native_anchors_and_unicode_offsets() {
 
 #[gtk::test]
 fn refresh_does_not_blank_during_restore() {
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     let markdown = (0..120)
         .map(|i| format!("Paragraph {i} with enough text to lay out several lines.\n\n"))
         .collect::<String>();
@@ -1448,7 +1442,7 @@ fn link_interactions() {
     use initialxy_text::preview_view::PreviewLinkTarget;
     use std::cell::RefCell;
     use std::rc::Rc;
-    let tab = PreviewTab::new(PathBuf::from("/repo/docs/guide.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/repo/docs/guide.md"), &test_model(13.0));
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen_handler = seen.clone();
     tab.set_link_handler(Rc::new(move |target| {
@@ -1468,7 +1462,7 @@ fn link_interactions() {
 
     use initialxy_text::preview_view::update_link_hover_cursor;
     use std::cell::Cell;
-    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "[Example](https://example.com) plain text\n");
     let window = gtk::Window::new();
     window.set_child(Some(&tab.container));

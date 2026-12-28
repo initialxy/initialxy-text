@@ -1,12 +1,18 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
+use initialxy_text::config::Config;
 use initialxy_text::features::preview::PreviewController;
+use initialxy_text::font::{FontInputs, FontModel};
 use initialxy_text::preview::RenderOp;
 use initialxy_text::tab::TabKind;
 use initialxy_text::worker::WorkerResult;
 use initialxy_text::workspace::Workspace;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+fn test_model(size: f64) -> FontModel {
+    FontModel::resolve(&Config::default(), &FontInputs::default(), Some(size))
+}
 
 #[gtk::test]
 fn preview_controller_generations_and_routing() {
@@ -24,7 +30,7 @@ fn preview_controller_generations_and_routing() {
     let leaf = workspace.create_leaf();
     workspace.attach_root(leaf);
     let source = PathBuf::from("/tmp/a.md");
-    let entry = controller.create_tab(source.clone(), &mut workspace, 13.0);
+    let entry = controller.create_tab(source.clone(), &mut workspace, &test_model(13.0));
     let uid = entry.uid;
     workspace.add_tab(leaf, uid);
     let mut tabs = BTreeMap::new();
@@ -108,8 +114,16 @@ fn shared_table_provider_updates_existing_tabs() {
         controller.shared_table_css_provider()
     );
     let mut workspace = Workspace::new();
-    let first = controller.create_tab(PathBuf::from("/tmp/a.md"), &mut workspace, 13.0);
-    let second = controller.create_tab(PathBuf::from("/tmp/b.md"), &mut workspace, 13.0);
+    let first = controller.create_tab(
+        PathBuf::from("/tmp/a.md"),
+        &mut workspace,
+        &test_model(13.0),
+    );
+    let second = controller.create_tab(
+        PathBuf::from("/tmp/b.md"),
+        &mut workspace,
+        &test_model(13.0),
+    );
     let TabKind::Preview(first_preview) = &first.kind else {
         panic!("expected first preview");
     };
@@ -140,7 +154,7 @@ fn shared_table_provider_updates_existing_tabs() {
     assert_eq!(first_label.style_context().padding().top() as i32, 6);
     assert_eq!(second_label.style_context().padding().top() as i32, 6);
 
-    first_preview.borrow().set_body_size(18.0);
+    first_preview.borrow().set_typography(&test_model(18.0));
     for _ in 0..20 {
         glib::MainContext::default().iteration(false);
     }

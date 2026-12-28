@@ -17,9 +17,6 @@ pub struct Ghost {
     pub end: usize,
 }
 
-/// Line-spacing padding as a fraction of the font size.
-pub const LINE_PADDING_FACTOR: f64 = 0.275;
-
 const RULER_ALPHA: f32 = 0.22;
 /// GtkSourceView's right-margin-position property accepts 1 through 1000.
 const GTK_MAX_RULER_COLUMN: u32 = 1000;
@@ -121,10 +118,11 @@ impl EditorTab {
         }
 
         let view = sourceview5::View::with_buffer(&buffer);
+        // FontProvider applies the resolved family, size, and monospace
+        // behavior; the editor does not select fonts independently.
         view.add_css_class("editor-view");
         view.set_show_line_numbers(true);
         view.set_highlight_current_line(true);
-        view.set_monospace(true);
         view.set_auto_indent(true);
         view.set_indent_on_tab(true);
         view.set_insert_spaces_instead_of_tabs(true);
@@ -344,12 +342,8 @@ impl EditorTab {
         self.ruler.queue_draw();
     }
 
-    pub fn apply_font(&self, size: f64) {
-        // Font size comes from the app-wide CSS provider (.editor-view);
-        // line height 1.55 is split evenly above/below each line.
-        let pad = (size * LINE_PADDING_FACTOR).round() as i32;
-        self.view.set_pixels_above_lines(pad);
-        self.view.set_pixels_below_lines(pad);
+    pub fn apply_font(&self, model: &crate::font::FontModel) {
+        model.apply_editor(&self.view);
         // App::apply_css has changed the font; re-measure on the next draw.
         self.ruler.queue_draw();
     }

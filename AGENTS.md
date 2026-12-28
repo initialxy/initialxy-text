@@ -26,20 +26,21 @@ concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
 asynchronous initial preview rendering, a typed Markdown document model,
 stable scroll anchors, layout-spaced rules, shared find-tag construction,
-PreviewTags typography, shared table styling, reparent-integration coverage,
+FontModel-driven font family/size and metrics, shared table styling,
+reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
 preview color resolution, language-registry metadata, and VS Code-aligned
 regex find/replace semantics (line anchors, multiline `\n` matching,
 regex-only replacement escapes). Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 111 tests passing, zero compiler
+`#[cfg(test)]` code in `src/`). 128 tests passing, zero compiler
 warnings. Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 111 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # 128 tests; GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 
@@ -81,6 +82,9 @@ files, quit, and high-level actions through `App` behind
 
 - `appearance.rs`: shared system dark-preference selection of the editor
   GtkSourceView scheme (built-in Adwaita/Adwaita-dark or a drop-in theme).
+- `font.rs`: single font provider/model boundary for GNOME/GTK settings,
+  fallback resolution, immutable typography snapshots, CSS/Pango application,
+  and font-derived editor/preview/table metrics.
 - `preview_style.rs`: shared preview surface/syntax color and semantic-style
   resolver for CSS, text tags, and backing painting; it is not an app theme.
   Horizontal rules prefer `def:thematic-break`, falling back to
@@ -107,7 +111,8 @@ files, quit, and high-level actions through `App` behind
   character source ranges.
 - `preview.rs`: pure Markdown parsing into `Document`/`RenderBatch` and
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
-  decorations/tables/images, `PreviewTags` typography, layout-spaced rules,
+  decorations/tables/images, semantic tags with `FontModel`-driven font
+  family/size and metrics, layout-spaced rules,
   loading state, scroll anchors, and classified link clicks (internal
   paths open in-app via a host-installed handler, web URLs via the system
   launcher) with hand-cursor hover.

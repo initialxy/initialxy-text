@@ -3,6 +3,7 @@
 //! native table grids.
 
 use crate::document::BlockId;
+use crate::font::FontModel;
 use crate::preview::{RenderBatch, RenderOp};
 use crate::preview_style::{hex_color, PreviewPalette};
 use gtk::prelude::*;
@@ -61,8 +62,7 @@ pub struct PreviewTab {
     pub source_path: PathBuf,
     /// True until the initial worker parse has been applied.
     pub loading: Cell<bool>,
-    body_size: Cell<f64>,
-    tags: PreviewTags,
+    typography: RefCell<FontModel>,
     /// Decoded local images by path, keyed with their mtime so an
     /// unchanged image is never re-decoded on re-render.
     pub image_cache: RefCell<ImageCache>,
@@ -112,20 +112,18 @@ fn bump_user_scroll_epoch(epoch: &Rc<Cell<u64>>) {
 }
 
 impl PreviewTab {
-    /// `body_size` is the editor zoom (pixels); the preview body text
-    /// uses exactly that size and the editor's style-scheme colors, so
-    /// the two panes read as one document.
-    pub fn new(source_path: PathBuf, body_size: f64) -> Self {
+    /// Construct a preview from the shared resolved typography model.
+    pub fn new(source_path: PathBuf, model: &FontModel) -> Self {
         let provider = new_preview_css_provider();
         let table_provider = gtk::CssProvider::new();
-        Self::new_with_css_provider(source_path, body_size, provider, table_provider)
+        Self::new_with_css_provider(source_path, model, provider, table_provider)
     }
 
     /// Construct a preview with an already-installed shared CSS provider.
     /// The controller retains the same provider for all of its previews.
     pub fn new_with_css_provider(
         source_path: PathBuf,
-        body_size: f64,
+        model: &FontModel,
         preview_css_provider: gtk::CssProvider,
         table_css_provider: gtk::CssProvider,
     ) -> Self {
@@ -143,11 +141,11 @@ impl PreviewTab {
             .vexpand(true)
             .hexpand(true)
             .build();
-        // Create the tag table in the buffer (apply inserts by name).
-        // Font metrics need the view's Pango context so body and code can
-        // share a target line height despite using different families.
-        let tags = make_tags(&buffer, body_size, &view);
-        table_css_provider.load_from_string(&table_padding_css(body_size));
+        // Create semantic tags in the buffer. The shared model applies
+        // resolved family/size properties and metrics to GTK's tag table.
+        make_tags(&buffer);
+        model.apply_preview(&view, &buffer.tag_table());
+        table_css_provider.load_from_string(&model.table_padding_css());
         let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
         let rule_offsets = Rc::new(RefCell::new(Vec::new()));
         view.add_css_class("preview-view");
@@ -293,13 +291,12 @@ impl PreviewTab {
             scrolled,
             container,
             buffer,
-            tags,
             find_tag,
             current_tag,
             source_path,
+            typography: RefCell::new(model.clone()),
             _preview_css_provider: preview_css_provider,
             loading: Cell::new(true),
-            body_size: Cell::new(body_size),
             image_cache: RefCell::new(HashMap::new()),
             codeblock_ranges,
             rule_offsets,
@@ -444,23 +441,18 @@ impl PreviewTab {
         self.container.add_controller(motion);
     }
 
-    /// Re-apply the shared base size to tags, line spacing, and tables.
-    pub fn set_body_size(&self, body_size: f64) {
-        self.body_size.set(body_size);
-        let body = crate::font::preview_font_family();
-        let mono = crate::font::monospace_font_family();
-        self.tags.apply_font(body_size, &body, &mono);
-        let context = self.view.create_pango_context();
-        self.tags
-            .apply_line_spacing(&context, body_size, &body, &mono);
+    /// Apply one resolved typography snapshot to tags, metrics, and tables.
+    pub fn set_typography(&self, model: &FontModel) {
+        *self.typography.borrow_mut() = model.clone();
+        model.apply_preview(&self.view, &self.buffer.tag_table());
         self.table_css_provider
-            .load_from_string(&table_padding_css(body_size));
+            .load_from_string(&model.table_padding_css());
         let grids = self.table_grids.borrow().clone();
         for grid in grids {
             let mut child = grid.first_child();
             while let Some(widget) = child {
                 if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                    set_table_label_size(label, body_size);
+                    model.apply_table_label(label);
                     label.queue_resize();
                 }
                 child = widget.next_sibling();
@@ -722,75 +714,7 @@ pub fn open_preview_link(url: &str) {
     );
 }
 
-/// TextTag `size` is in points; the editor zoom is in pixels, so
-/// convert (1pt = 96/72 px) or the preview renders ~33% larger.
-pub fn size_units(body_size: f64, factor: f64) -> i32 {
-    (pango::SCALE as f64 * body_size * 0.75 * factor) as i32
-}
-
-/// A single preview line-height ratio for proportional prose and fenced code.
-/// Editor line height is intentionally independent; this is internal to preview.
-pub const PREVIEW_LINE_HEIGHT: f64 = 1.5;
 const RULE_LINE_WIDTH: f64 = 1.0;
-const RULE_SPACING_RATIO: f64 = 0.60;
-
-/// Calculate above/below padding from actual font metrics. Pango's natural
-/// line box differs between proportional and monospace families; adding the
-/// same extra total height makes both use the same target line height.
-pub fn line_padding(
-    context: &pango::Context,
-    body_size: f64,
-    factor: f64,
-    family: &str,
-) -> (i32, i32) {
-    let mut description = pango::FontDescription::new();
-    description.set_family(family);
-    description.set_absolute_size(body_size * factor * pango::SCALE as f64);
-    let metrics = context.metrics(Some(&description), None);
-    let natural = ((metrics.ascent() + metrics.descent()) as f64 / pango::SCALE as f64).round();
-    let target = (body_size * PREVIEW_LINE_HEIGHT).round();
-    let extra = (target - natural).max(0.0) as i32;
-    (extra / 2, extra - extra / 2)
-}
-
-/// Extra layout space on each side of a rule's own newline. Keeping
-/// this in the tag lets GTK reserve the space during layout instead of
-/// relying on draw-time guesses about neighboring glyphs.
-pub fn rule_padding(body_size: f64) -> (i32, i32) {
-    let spacing = (body_size * RULE_SPACING_RATIO).round() as i32;
-    (spacing, spacing)
-}
-
-fn set_line_spacing(tag: &gtk::TextTag, padding: (i32, i32)) {
-    tag.set_property("pixels-above-lines", padding.0);
-    tag.set_property("pixels-below-lines", padding.1);
-}
-
-/// Table padding scales with the same base size as the text and headings.
-pub fn table_padding(body_size: f64) -> (i32, i32) {
-    (
-        (body_size * 0.45).round() as i32,
-        (body_size * 0.60).round() as i32,
-    )
-}
-
-pub fn table_padding_css(body_size: f64) -> String {
-    let (vertical, horizontal) = table_padding(body_size);
-    format!(
-        ".preview-table-cell, .preview-table-header {{ padding: {vertical}px {horizontal}px; }}"
-    )
-}
-
-/// Size-bearing tags and their factor relative to the body size.
-pub const SIZED_TAGS: &[(&str, f64)] = &[
-    ("body", 1.0),
-    ("rule", 1.0),
-    ("h1", 1.9),
-    ("h2", 1.5),
-    ("h3", 1.3),
-    ("h4", 1.1),
-    ("codeblock", 1.0),
-];
 
 /// Paint the preview surface with the editor scheme's text
 /// background/foreground via a display CSS provider (gtk4-rs has no
@@ -1053,73 +977,25 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.close_path();
 }
 
-/// The preview's tag registry owns the typography shared by construction
-/// and zoom. Tags remain in the buffer's tag table for name-based rendering.
-struct PreviewTags {
-    tags: HashMap<String, gtk::TextTag>,
-}
-
-impl PreviewTags {
-    fn apply_font(&self, body_size: f64, body: &str, mono: &str) {
-        for &(name, factor) in SIZED_TAGS {
-            if let Some(tag) = self.tags.get(name) {
-                tag.set_property("size", size_units(body_size, factor));
-            }
-        }
-        if let Some(tag) = self.tags.get("body") {
-            tag.set_property("family", body);
-        }
-        for name in ["code", "codeblock"] {
-            if let Some(tag) = self.tags.get(name) {
-                tag.set_property("family", mono);
-            }
-        }
-    }
-
-    fn apply_line_spacing(
-        &self,
-        context: &pango::Context,
-        body_size: f64,
-        body_family: &str,
-        code_family: &str,
-    ) {
-        let body_padding = line_padding(context, body_size, 1.0, body_family);
-        let code_padding = line_padding(context, body_size, 1.0, code_family);
-        if let Some(tag) = self.tags.get("body") {
-            set_line_spacing(tag, body_padding);
-        }
-        if let Some(tag) = self.tags.get("codeblock") {
-            set_line_spacing(tag, code_padding);
-        }
-        if let Some(tag) = self.tags.get("rule") {
-            let extra = rule_padding(body_size);
-            set_line_spacing(tag, (body_padding.0 + extra.0, body_padding.1 + extra.1));
-        }
-    }
-}
-
-// Tags carry weight/size/family/underline, plus foreground/background
-// colors taken from the editor's style scheme (never hardcoded).
+// Tags carry weight/underline plus foreground/background colors taken
+// from the editor's style scheme (never hardcoded). FontModel applies
+// family, size, and line metrics separately to GTK's tag table.
 // `body` first: tags added later have higher priority, so headings and
 // inline styles must come after it. Inline `code` sets no size on
 // purpose: it inherits the enclosing heading/body size.
-fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> PreviewTags {
+fn make_tags(buffer: &gtk::TextBuffer) {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer
             .create_tag(Some(name), props)
             .unwrap_or_else(|| gtk::TextTag::new(Some(name)))
     };
     let palette = PreviewPalette::current();
-    let mut m = HashMap::new();
+    let mut m: HashMap<String, gtk::TextTag> = HashMap::new();
     m.insert("body".into(), mk("body", &[]));
     // The parser places a generated newline before each Rule op. Tag
     // that newline when it is inserted so GTK gives the rule its own
     // deliberate layout height while retaining the flat text stream.
     m.insert("rule".into(), mk("rule", &[]));
-    let body = crate::font::preview_font_family();
-    let body = body.as_str();
-    let mono = crate::font::monospace_font_family();
-    let mono = mono.as_str();
     m.insert("h1".into(), mk("h1", &[("weight", &700)]));
     m.insert("h2".into(), mk("h2", &[("weight", &700)]));
     m.insert("h3".into(), mk("h3", &[("weight", &700)]));
@@ -1131,21 +1007,17 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
     );
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
     let panel_hex = palette.panel_background.as_ref().map(hex_color);
-    // Inline code: monospace, statement foreground on the code-panel
-    // tint; no size, so it inherits the enclosing heading/body size.
+    // Inline code uses the code-panel tint and statement foreground;
+    // FontModel supplies its monospace family and inherited size.
     let code_fg = palette.inline_code_foreground.as_ref().map(hex_color);
     let code = match (&panel_hex, &code_fg) {
         (Some(bg), Some(fg)) => mk(
             "code",
-            &[
-                ("family", &mono),
-                ("background", &bg.as_str()),
-                ("foreground", &fg.as_str()),
-            ],
+            &[("background", &bg.as_str()), ("foreground", &fg.as_str())],
         ),
-        (Some(bg), None) => mk("code", &[("family", &mono), ("background", &bg.as_str())]),
-        (None, Some(fg)) => mk("code", &[("family", &mono), ("foreground", &fg.as_str())]),
-        (None, None) => mk("code", &[("family", &mono)]),
+        (Some(bg), None) => mk("code", &[("background", &bg.as_str())]),
+        (None, Some(fg)) => mk("code", &[("foreground", &fg.as_str())]),
+        (None, None) => mk("code", &[]),
     };
     m.insert("code".into(), code);
     // Code blocks carry no background or foreground: the panel box is
@@ -1157,14 +1029,7 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
     // margins, leaving that inset as padding inside it.
     m.insert(
         "codeblock".into(),
-        mk(
-            "codeblock",
-            &[
-                ("family", &mono),
-                ("left_margin", &48),
-                ("right_margin", &48),
-            ],
-        ),
+        mk("codeblock", &[("left_margin", &48), ("right_margin", &48)]),
     );
     let link_hex = palette.link_foreground.as_ref().map(hex_color);
     let link = match &link_hex {
@@ -1210,11 +1075,6 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
         };
         m.insert(name.into(), tag);
     }
-    let tags = PreviewTags { tags: m };
-    tags.apply_font(body_size, body, mono);
-    let context = view.create_pango_context();
-    tags.apply_line_spacing(&context, body_size, body, mono);
-    tags
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1645,13 +1505,6 @@ pub fn render(tab: &PreviewTab, markdown: &str) {
     apply(tab, &batch);
 }
 
-/// Apply the preview's current zoom to a native table label.
-fn set_table_label_size(label: &gtk::Label, body_size: f64) {
-    let attributes = pango::AttrList::new();
-    attributes.insert(pango::AttrSize::new(size_units(body_size, 1.0)));
-    label.set_attributes(Some(&attributes));
-}
-
 #[allow(deprecated)]
 fn install_table_padding(label: &gtk::Label, provider: &gtk::CssProvider) {
     // GTK style providers are not inherited from a grid ancestor for label
@@ -1726,6 +1579,7 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
     if columns == 0 {
         return;
     }
+    let model = tab.typography.borrow().clone();
     let grid = gtk::Grid::new();
     grid.add_css_class("preview-table");
     grid.set_hexpand(true);
@@ -1747,7 +1601,7 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
             label.set_wrap(true);
             label.set_wrap_mode(pango::WrapMode::WordChar);
             label.set_selectable(true);
-            set_table_label_size(&label, tab.body_size.get());
+            model.apply_table_label(&label);
             // Keep the minimum small so a multi-column table does not
             // inflate the text view beyond a narrow pane. The grid still
             // receives the full allocated width and labels wrap.
