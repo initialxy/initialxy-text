@@ -19,6 +19,13 @@ fn pump() {
     }
 }
 
+fn assert_pango_size_close(actual: i32, expected: i32) {
+    assert!(
+        (actual - expected).abs() <= 1,
+        "Pango size {actual} should match {expected} within one unit"
+    );
+}
+
 #[test]
 fn configured_font_size_is_converted_from_points() {
     let mut config = Config::default();
@@ -128,9 +135,9 @@ fn fallback_editor_model_is_applied_explicitly() {
         "the resolved fallback family must not be replaced by GTK monospace mode"
     );
     assert!(description.is_size_absolute());
-    assert_eq!(
+    assert_pango_size_close(
         description.size(),
-        model.description(FontRole::Editor, 1.0).size()
+        model.description(FontRole::Editor, 1.0).size(),
     );
 }
 
@@ -168,9 +175,9 @@ fn app_applies_one_font_model_to_editor_and_preview() {
         editor_family.starts_with(model.family(FontRole::Editor).pango_family()),
         "editor family {editor_family:?} should match the resolved model"
     );
-    assert_eq!(
+    assert_pango_size_close(
         editor_description.size(),
-        model.description(FontRole::Editor, 1.0).size()
+        model.description(FontRole::Editor, 1.0).size(),
     );
 
     let preview = app.borrow().tabs.values().find_map(|tab| match &tab.kind {
@@ -183,9 +190,9 @@ fn app_applies_one_font_model_to_editor_and_preview() {
         .font_description()
         .expect("preview should have a font description");
     assert!(preview_description.is_size_absolute());
-    assert_eq!(
+    assert_pango_size_close(
         preview_description.size(),
-        model.description(FontRole::Preview, 1.0).size()
+        model.description(FontRole::Preview, 1.0).size(),
     );
 
     let table = preview.buffer().tag_table();

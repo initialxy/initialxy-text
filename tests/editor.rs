@@ -11,7 +11,13 @@ use std::path::PathBuf;
 fn tab_with(text: &str) -> EditorTab {
     let config = Config::default();
     let mut tab = EditorTab::new(&config, None);
-    let model = FontModel::resolve(&config, &FontInputs::default(), None);
+    // Generic families keep the geometry test independent of host fonts.
+    let inputs = FontInputs {
+        font_name: Some("sans-serif 10".to_string()),
+        monospace_font_name: Some("monospace 10".to_string()),
+        gtk_font_name: None,
+    };
+    let model = FontModel::resolve(&config, &inputs, None);
     tab.apply_font(&model);
     tab.set_text(text);
     tab
