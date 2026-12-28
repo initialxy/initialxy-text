@@ -18,6 +18,8 @@ fn quick_open_fixture() -> (Palette, PathBuf) {
     std::fs::write(root.join("src/szz/test.md"), "").unwrap();
     std::fs::write(root.join("README.md"), "").unwrap();
     std::fs::write(root.join("AGENTS.md"), "").unwrap();
+    std::fs::write(root.join("notes-alpha.txt"), "").unwrap();
+    std::fs::write(root.join("notes-beta.txt"), "").unwrap();
     let mut palette = Palette::new();
     palette.set_quick_open_dir(root.clone());
     palette.open(PaletteMode::QuickOpen);
@@ -49,7 +51,7 @@ fn palette_modes_use_specific_placeholder_text() {
 }
 
 #[gtk::test]
-fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
+fn quick_open_tab_completes_paths_and_keeps_entry_focus() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("sr");
     palette.refresh();
@@ -63,11 +65,18 @@ fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
         None,
         "no selection may remain after completion"
     );
-    // Next segment filters inside src/.
+    // A unique file match is inserted in full without an explicit selection.
     palette.entry.set_text("src/ma");
     palette.refresh();
-    let labels: Vec<&str> = palette.items().iter().map(|i| i.label.as_str()).collect();
-    assert!(labels.contains(&"main.rs"), "items: {labels:?}");
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "src/main.rs");
+    assert!(palette.is_visible(), "Tab must not open the completed file");
+
+    // Multiple file matches extend only to their longest common prefix.
+    palette.entry.set_text("no");
+    palette.refresh();
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "notes-");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -204,6 +213,11 @@ fn quick_open_enter_on_directory_extends_path_and_on_file_opens() {
 #[gtk::test]
 fn quick_open_cd_rebases_and_persists() {
     let (mut palette, root) = quick_open_fixture();
+    // File candidates must not leak into `cd` completion.
+    palette.entry.set_text("cd README");
+    palette.complete_tab();
+    assert_eq!(palette.entry.text().as_str(), "cd README");
+
     palette.entry.set_text("cd src");
     assert_eq!(palette.enter_quick_open(), None);
     assert_eq!(palette.quick_open_dir(), root.join("src"));

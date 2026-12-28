@@ -366,11 +366,14 @@ dot-directories) come before files, with each type sorted alphabetically
 case-insensitively. Arrow-key selection is distinct
 from the implicit first-row highlight: Tab inserts an explicitly selected or
 empty-prefix highlighted row into the path, while Enter inserts directories and
-opens files. Mouse activation follows the same rules, and directory rows never
-implicitly `cd`; only an explicit `cd` command rebases the directory.
-Alt+BackSpace deletes the word behind the cursor bash-style
-(`unix-word-rubout` via `Palette::delete_word_backward`): one path
-segment with `/` as a word boundary, so repeated presses walk up
+opens files. With a nonempty prefix and no explicit selection, Tab completes
+against one directory listing: a unique file is inserted in full, a unique
+directory receives `/`, and multiple matches extend to their longest common
+prefix. `cd` completion considers directories only. Mouse activation follows
+the same rules, and directory rows never implicitly `cd`; only an explicit
+`cd` command rebases the directory. Alt+BackSpace deletes the word behind the
+cursor bash-style (`unix-word-rubout` via `Palette::delete_word_backward`):
+one path segment with `/` as a word boundary, so repeated presses walk up
 directories. Quick Open does not recursively scan a workspace. External-change checks stat mtimes
 on the worker via `Job::ExternalCheck` and present native Reload/Keep Editing dialogs
 where required.

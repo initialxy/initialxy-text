@@ -20,6 +20,19 @@ pub enum PaletteMode {
     SetLanguage,
 }
 
+/// Which filesystem entries Tab completion may consider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CompletionScope {
+    AllEntries,
+    DirectoriesOnly,
+}
+
+/// A final-path-segment candidate and whether it names a directory.
+struct CompletionCandidate {
+    name: String,
+    is_dir: bool,
+}
+
 pub type ActivationCallback = Rc<dyn Fn(PaletteTarget)>;
 
 /// Maximum Quick Open results kept in the palette.
@@ -460,8 +473,9 @@ impl Palette {
 
     /// Tab completion for Quick Open. An explicitly arrow-selected row,
     /// or the implicit row when the final path segment has no prefix,
-    /// is inserted into the path. Otherwise retain bash-like prefix
-    /// completion. A `cd <dir>` expression still changes the base directory.
+    /// is inserted into the path. Otherwise complete a unique match in full
+    /// or extend multiple matches to their longest common prefix. A `cd <dir>`
+    /// expression still changes the base directory.
     /// Focus stays on the entry throughout.
     pub fn complete_tab(&mut self) {
         if !self.is_quick_open() {
@@ -484,7 +498,7 @@ impl Palette {
                 self.park_cursor();
             } else if !rest.trim().is_empty() {
                 // Complete the final segment among sibling directories.
-                self.complete_segment(rest, "cd ");
+                self.complete_segment(rest, "cd ", CompletionScope::DirectoriesOnly);
             }
             return;
         }
@@ -501,40 +515,45 @@ impl Palette {
             self.park_cursor();
             return;
         }
-        self.complete_segment(&text, "");
+        self.complete_segment(&text, "", CompletionScope::AllEntries);
     }
 
-    fn complete_segment(&mut self, text: &str, prefix: &str) {
+    fn complete_segment(&mut self, text: &str, prefix: &str, scope: CompletionScope) {
         let (dir_expr, last) = match text.rsplit_once('/') {
             Some((dir, last)) => (dir, last),
             None => ("", text),
         };
         let base = resolve_quick_path(&self.quick_open_dir, dir_expr);
-        let candidates: Vec<String> = list_dir_entries(&base)
+        let candidates: Vec<CompletionCandidate> = list_dir_entries(&base)
             .into_iter()
-            .filter(|p| p.is_dir())
             .filter_map(|p| {
+                let is_dir = p.is_dir();
+                if !matches!(scope, CompletionScope::AllEntries) && !is_dir {
+                    return None;
+                }
                 p.file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .filter(|name| name.to_lowercase().starts_with(&last.to_lowercase()))
+                    .map(|name| CompletionCandidate { name, is_dir })
             })
             .collect();
         if candidates.len() == 1 {
-            let dir = candidates.into_iter().next().unwrap();
+            let CompletionCandidate { name, is_dir } = candidates.into_iter().next().unwrap();
             let joined = if dir_expr.is_empty() {
-                dir
+                name
             } else {
-                format!("{dir_expr}/{dir}")
+                format!("{dir_expr}/{name}")
             };
-            self.set_entry_text(&format!("{prefix}{joined}/"));
+            let suffix = if is_dir { "/" } else { "" };
+            self.set_entry_text(&format!("{prefix}{joined}{suffix}"));
             self.refresh();
             self.entry.grab_focus();
             self.park_cursor();
         } else if candidates.len() > 1 {
             // Complete to the longest common prefix, like a shell.
-            let mut common = candidates[0].clone();
+            let mut common = candidates[0].name.clone();
             for candidate in &candidates[1..] {
-                while !candidate.starts_with(&common) {
+                while !candidate.name.starts_with(&common) {
                     common.pop();
                 }
             }

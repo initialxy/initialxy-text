@@ -423,8 +423,10 @@ expression filters the final segment. Arrow keys explicitly select a row: Tab
 inserts the selected item into the path, Enter inserts a directory or opens a
 file, and clicking follows the same rules. Outside an explicit `cd` expression,
 an empty final-segment prefix makes Tab/Enter use the highlighted row; with a
-nonempty prefix and no explicit selection, Tab retains bash-like prefix
-completion. Directory rows never implicitly `cd` —
+nonempty prefix and no explicit selection, Tab completes a unique file or
+directory in full (adding `/` for a directory), or extends multiple matches
+to their longest common prefix. `cd` completion considers directories only.
+Directory rows never implicitly `cd` —
 only an explicit `cd <dir>` command changes the base directory, and `..` is
 inserted as a path expression rather than navigating implicitly. Copy Relative
 Path uses that persistent directory as its reference (the process working
