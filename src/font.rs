@@ -4,6 +4,8 @@
 //! `monospace-font-name` is a GSettings key rather than a GtkSettings
 //! property. This module keeps that platform boundary out of `App`.
 //! Configuration and Pango font names use points; CSS and zoom use pixels.
+//! The editor and preview code follow `monospace-font-name`; preview prose
+//! follows `font-name`.
 
 use crate::config::Config;
 use gtk4 as gtk;
@@ -16,6 +18,7 @@ const FONT_NAME_KEY: &str = "font-name";
 const MONOSPACE_FONT_KEY: &str = "monospace-font-name";
 const DEFAULT_EDITOR_FONT_FAMILY: &str =
     "\"JetBrains Mono\", ui-monospace, Menlo, Consolas, monospace";
+const DEFAULT_PREVIEW_FONT_FAMILY: &str = "system-ui, sans-serif";
 
 #[derive(Debug)]
 struct FontSpec {
@@ -47,6 +50,7 @@ impl FontSpec {
 pub(crate) struct SystemFontSettings {
     settings: gtk::gio::Settings,
     has_monospace_font: bool,
+    has_font_name: bool,
 }
 
 impl SystemFontSettings {
@@ -54,26 +58,37 @@ impl SystemFontSettings {
         let source = gtk::gio::SettingsSchemaSource::default()?;
         let schema = source.lookup(GNOME_INTERFACE_SCHEMA, true)?;
         let has_monospace_font = schema.has_key(MONOSPACE_FONT_KEY);
-        if !has_monospace_font && !schema.has_key(FONT_NAME_KEY) {
+        let has_font_name = schema.has_key(FONT_NAME_KEY);
+        if !has_monospace_font && !has_font_name {
             return None;
         }
         Some(Self {
             settings: gtk::gio::Settings::new(GNOME_INTERFACE_SCHEMA),
             has_monospace_font,
+            has_font_name,
         })
     }
 
-    fn monospace_font(&self) -> Option<FontSpec> {
-        if !self.has_monospace_font {
-            return None;
-        }
-        let font_name = self.settings.string(MONOSPACE_FONT_KEY);
+    fn font(&self, key: &str) -> Option<FontSpec> {
+        let font_name = self.settings.string(key);
         if font_name.is_empty() {
             return None;
         }
         let description = pango::FontDescription::from_string(&font_name);
         let spec = FontSpec::from_description(&description);
         (spec.family.is_some() || spec.size_px.is_some()).then_some(spec)
+    }
+
+    fn monospace_font(&self) -> Option<FontSpec> {
+        self.has_monospace_font
+            .then(|| self.font(MONOSPACE_FONT_KEY))
+            .flatten()
+    }
+
+    fn font_name(&self) -> Option<FontSpec> {
+        self.has_font_name
+            .then(|| self.font(FONT_NAME_KEY))
+            .flatten()
     }
 
     /// Subscribe to GNOME font changes without exposing GSettings to `App`.
@@ -126,19 +141,50 @@ fn system_font_size_px() -> f64 {
     font_description_size_px(&description).unwrap_or(DEFAULT_FONT_SIZE_PX)
 }
 
-/// Return the editor CSS font stack, preferring GNOME's monospace font.
-pub(crate) fn editor_font_family_css() -> String {
-    let family = SystemFontSettings::new()
-        .and_then(|settings| settings.monospace_font())
-        .and_then(|font| font.family);
+fn font_family_css(family: Option<String>, fallback: &str) -> String {
     let Some(family) = family else {
-        return DEFAULT_EDITOR_FONT_FAMILY.to_string();
+        return fallback.to_string();
     };
     let escaped = family
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace(['\n', '\r'], " ");
-    format!("\"{escaped}\", {DEFAULT_EDITOR_FONT_FAMILY}")
+    format!("\"{escaped}\", {fallback}")
+}
+
+fn monospace_font_family_name() -> Option<String> {
+    SystemFontSettings::new()
+        .and_then(|settings| settings.monospace_font())
+        .and_then(|font| font.family)
+}
+
+/// Return the Pango family for GNOME's monospace font, with a generic
+/// fallback for systems without the GNOME interface schema.
+pub(crate) fn monospace_font_family() -> String {
+    monospace_font_family_name().unwrap_or_else(|| "monospace".to_string())
+}
+
+/// Return the editor CSS font stack, preferring GNOME's monospace font.
+pub(crate) fn editor_font_family_css() -> String {
+    font_family_css(monospace_font_family_name(), DEFAULT_EDITOR_FONT_FAMILY)
+}
+
+fn preview_font_family_name() -> Option<String> {
+    SystemFontSettings::new()
+        .and_then(|settings| settings.font_name())
+        .and_then(|font| font.family)
+}
+
+/// Return the Pango family for GNOME's proportional font.
+pub(crate) fn preview_font_family() -> String {
+    preview_font_family_name().unwrap_or_else(|| "system-ui".to_string())
+}
+
+/// Return the preview CSS font stack, preferring GNOME's proportional font.
+/// When `font-name` and `monospace-font-name` are set to the same family,
+/// editor and preview therefore use the same font as well as the same size.
+pub(crate) fn preview_font_family_css() -> String {
+    font_family_css(preview_font_family_name(), DEFAULT_PREVIEW_FONT_FAMILY)
 }
 
 /// Return the effective base size in pixels for CSS and zoom.

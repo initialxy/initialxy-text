@@ -14,6 +14,14 @@ use std::time::Duration;
 fn table_padding_top(label: &gtk::Label) -> i32 {
     label.style_context().padding().top() as i32
 }
+
+fn tag_family(table: &gtk::TextTagTable, name: &str) -> String {
+    table
+        .lookup(name)
+        .unwrap_or_else(|| panic!("missing {name} tag"))
+        .property("family")
+}
+
 #[gtk::test]
 fn preview_typography() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -31,6 +39,11 @@ fn preview_typography() {
         "inline code needs a tint background"
     );
     let codeblock = table.lookup("codeblock").expect("codeblock tag");
+    assert_eq!(
+        codeblock.property::<i32>("size"),
+        body.property::<i32>("size"),
+        "codeblock must use the same base size as the editor"
+    );
     assert_eq!(codeblock.property::<i32>("left-margin"), 48);
     // The panel is painted by the backing drawing area, not the
     // tag: a tag background would only cover the text runs.
@@ -39,8 +52,10 @@ fn preview_typography() {
         "codeblock background belongs to the backing painter"
     );
     let context = tab.view.create_pango_context();
-    let body_padding = line_padding(&context, 13.0, 1.0, "system-ui");
-    let code_padding = line_padding(&context, 13.0, 0.92, "monospace");
+    let body_family = tag_family(&table, "body");
+    let code_family = tag_family(&table, "codeblock");
+    let body_padding = line_padding(&context, 13.0, 1.0, &body_family);
+    let code_padding = line_padding(&context, 13.0, 1.0, &code_family);
     assert_eq!(body.property::<i32>("pixels-above-lines"), body_padding.0);
     assert_eq!(body.property::<i32>("pixels-below-lines"), body_padding.1);
     assert_eq!(
@@ -68,8 +83,10 @@ fn preview_typography() {
         }
 
         let context = tab.view.create_pango_context();
-        let body_padding = line_padding(&context, body_size, 1.0, "system-ui");
-        let code_padding = line_padding(&context, body_size, 0.92, "monospace");
+        let body_family = tag_family(&table, "body");
+        let code_family = tag_family(&table, "codeblock");
+        let body_padding = line_padding(&context, body_size, 1.0, &body_family);
+        let code_padding = line_padding(&context, body_size, 1.0, &code_family);
         let extra = rule_padding(body_size);
         let spacing = |name: &str| -> (i32, i32) {
             let tag = table.lookup(name).expect("typography tag");
@@ -324,7 +341,9 @@ fn preview_point_for_offset(tab: &PreviewTab, offset: i32) -> gtk::graphene::Poi
     let location = tab.view.iter_location(&iter);
     let (x, y) = tab.view.buffer_to_window_coords(
         gtk::TextWindowType::Widget,
-        location.x() + location.width() / 2,
+        // Sample inside the glyph, not on GTK's cursor midpoint: the
+        // nearest-cursor hit test may return the following offset there.
+        location.x() + location.width().saturating_sub(1) / 2,
         location.y() + location.height() / 2,
     );
     let point = gtk::graphene::Point::new(x as f32, y as f32);

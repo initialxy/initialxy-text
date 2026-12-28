@@ -57,8 +57,10 @@ threshold, line wrap, and an optional `theme` name selecting
 drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). Omit `font_size` to follow the
-system GTK monospace font (then `gtk-font-name` as a fallback). The same
-base size scales the editor and Markdown Preview. Open it
+system GTK monospace font (then `gtk-font-name` as a fallback). The editor
+uses that family; the Markdown Preview follows GTK's `font-name` family
+(with a `system-ui` fallback); preview code uses `monospace-font-name`. The same
+base size scales both panes. Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
 immediately.

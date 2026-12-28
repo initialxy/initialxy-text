@@ -4,6 +4,7 @@ use gtk4 as gtk;
 use initialxy_text::app::App;
 use initialxy_text::config::Config;
 use initialxy_text::font::effective_font_size;
+use initialxy_text::tab::TabKind;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -94,4 +95,89 @@ fn editor_prefers_gtk_monospace_font() {
             "editor should use the fallback stack when GTK has no monospace font: {family:?}"
         );
     }
+}
+
+#[gtk::test]
+fn preview_uses_system_font_families_and_shared_size() {
+    let app = test_app();
+    app.borrow().window.present();
+    pump();
+    let path =
+        std::env::temp_dir().join(format!("initialxy-preview-font-{}.md", std::process::id()));
+    std::fs::write(&path, "Hello preview\n").unwrap();
+    app.borrow_mut().open_path(path.clone());
+    app.borrow_mut().open_preview(true);
+    pump();
+
+    let preview = app.borrow().tabs.values().find_map(|tab| match &tab.kind {
+        TabKind::Preview(preview) => Some(preview.borrow().view.clone()),
+        _ => None,
+    });
+    let preview = preview.expect("preview tab should exist");
+    let description = preview
+        .pango_context()
+        .font_description()
+        .expect("preview should have a font description");
+
+    let font_family = |key: &str| -> Option<String> {
+        gtk::gio::SettingsSchemaSource::default().and_then(|source| {
+            let schema = source.lookup("org.gnome.desktop.interface", true)?;
+            if !schema.has_key(key) {
+                return None;
+            }
+            let font_name = gtk::gio::Settings::new("org.gnome.desktop.interface").string(key);
+            pango::FontDescription::from_string(&font_name)
+                .family()
+                .map(|family| family.to_string())
+        })
+    };
+    let expected_family = font_family("font-name");
+    let expected_monospace =
+        font_family("monospace-font-name").unwrap_or_else(|| "monospace".to_string());
+    if let Some(expected_family) = &expected_family {
+        let family = description
+            .family()
+            .expect("preview should have a font family");
+        assert!(
+            family.starts_with(expected_family),
+            "preview family {family:?} should follow GTK font-name {expected_family:?}"
+        );
+    }
+
+    let body = preview
+        .buffer()
+        .tag_table()
+        .lookup("body")
+        .expect("body tag");
+    let expected_body = expected_family.as_deref().unwrap_or("system-ui");
+    assert_eq!(
+        body.property::<String>("family"),
+        expected_body,
+        "preview prose should follow GNOME font-name"
+    );
+
+    for tag_name in ["code", "codeblock"] {
+        let tag = preview
+            .buffer()
+            .tag_table()
+            .lookup(tag_name)
+            .unwrap_or_else(|| panic!("missing {tag_name} tag"));
+        let family = tag.property::<String>("family");
+        assert_eq!(
+            family, expected_monospace,
+            "{tag_name} should follow GNOME monospace-font-name"
+        );
+    }
+
+    let zoom = app.borrow().zoom;
+    assert!(
+        description.is_size_absolute(),
+        "preview CSS size should be absolute pixels"
+    );
+    let actual_size = description.size() as f64 / pango::SCALE as f64;
+    assert!(
+        (actual_size - zoom).abs() < 0.01,
+        "preview size {actual_size}px should match editor zoom {zoom}px"
+    );
+    let _ = std::fs::remove_file(path);
 }

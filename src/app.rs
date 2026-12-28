@@ -6,7 +6,7 @@ use crate::features::autofill::AutofillController;
 use crate::features::find::{FindAction, FindCallbacks, FindController};
 use crate::features::preview::PreviewController;
 use crate::files;
-use crate::font::{editor_font_family_css, SystemFontSettings};
+use crate::font::{editor_font_family_css, preview_font_family_css, SystemFontSettings};
 use crate::language;
 use crate::palette::{Palette, PaletteMode};
 use crate::pane_view::{PaneView, TabCallback};
@@ -72,8 +72,9 @@ pub struct App {
     pub css_provider: gtk::CssProvider,
     /// Keeps the system font settings alive for change notifications.
     system_fonts: Option<SystemFontSettings>,
-    /// Resolved editor font stack; refreshed only when GTK font settings change.
+    /// Resolved editor and preview font stacks; refreshed when GTK font settings change.
     editor_font_family: String,
+    preview_font_family: String,
     /// One independent find/replace controller and find bar per pane.
     pub find: BTreeMap<LeafId, FindController>,
     /// Whether UI callbacks have been installed; leaves created later
@@ -119,6 +120,7 @@ impl App {
         crate::appearance::apply_theme(config.editor.theme.clone());
         let system_fonts = SystemFontSettings::new();
         let editor_font_family = editor_font_family_css();
+        let preview_font_family = preview_font_family_css();
         let zoom = effective_font_size(&config);
         let (worker_sender, worker_receiver) = futures_channel::mpsc::unbounded();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -145,6 +147,7 @@ impl App {
             css_provider,
             system_fonts,
             editor_font_family,
+            preview_font_family,
             find: BTreeMap::new(),
             ui_wired: false,
             worker: crate::worker::Worker::spawn(worker_sender),
@@ -274,10 +277,11 @@ paned:hover {{ background: @accent_color; }}
 .quick-start-key {{ background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; font-size: 12px; }}
 .quick-start-plus {{ font-size: 11px; }}
 .editor-view {{ font-family: {font_family}; font-size: {zoom}px; }}
-.preview-view {{ font-family: system-ui, sans-serif; }}
+.preview-view {{ font-family: {preview_font_family}; font-size: {zoom}px; }}
 "#,
             zoom = self.zoom,
-            font_family = self.editor_font_family
+            font_family = self.editor_font_family,
+            preview_font_family = self.preview_font_family
         );
         self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -291,6 +295,7 @@ paned:hover {{ background: @accent_color; }}
 
     fn system_font_changed(&mut self) {
         self.editor_font_family = editor_font_family_css();
+        self.preview_font_family = preview_font_family_css();
         if self.config.editor.font_size.is_none() {
             self.zoom = effective_font_size(&self.config);
         }

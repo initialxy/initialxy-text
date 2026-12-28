@@ -447,9 +447,12 @@ impl PreviewTab {
     /// Re-apply the shared base size to tags, line spacing, and tables.
     pub fn set_body_size(&self, body_size: f64) {
         self.body_size.set(body_size);
-        self.tags.apply_size(body_size);
+        let body = crate::font::preview_font_family();
+        let mono = crate::font::monospace_font_family();
+        self.tags.apply_font(body_size, &body, &mono);
         let context = self.view.create_pango_context();
-        self.tags.apply_line_spacing(&context, body_size);
+        self.tags
+            .apply_line_spacing(&context, body_size, &body, &mono);
         self.table_css_provider
             .load_from_string(&table_padding_css(body_size));
         let grids = self.table_grids.borrow().clone();
@@ -786,7 +789,7 @@ pub const SIZED_TAGS: &[(&str, f64)] = &[
     ("h2", 1.5),
     ("h3", 1.3),
     ("h4", 1.1),
-    ("codeblock", 0.92),
+    ("codeblock", 1.0),
 ];
 
 /// Paint the preview surface with the editor scheme's text
@@ -1057,17 +1060,31 @@ struct PreviewTags {
 }
 
 impl PreviewTags {
-    fn apply_size(&self, body_size: f64) {
+    fn apply_font(&self, body_size: f64, body: &str, mono: &str) {
         for &(name, factor) in SIZED_TAGS {
             if let Some(tag) = self.tags.get(name) {
                 tag.set_property("size", size_units(body_size, factor));
             }
         }
+        if let Some(tag) = self.tags.get("body") {
+            tag.set_property("family", body);
+        }
+        for name in ["code", "codeblock"] {
+            if let Some(tag) = self.tags.get(name) {
+                tag.set_property("family", mono);
+            }
+        }
     }
 
-    fn apply_line_spacing(&self, context: &pango::Context, body_size: f64) {
-        let body_padding = line_padding(context, body_size, 1.0, "system-ui");
-        let code_padding = line_padding(context, body_size, 0.92, "monospace");
+    fn apply_line_spacing(
+        &self,
+        context: &pango::Context,
+        body_size: f64,
+        body_family: &str,
+        code_family: &str,
+    ) {
+        let body_padding = line_padding(context, body_size, 1.0, body_family);
+        let code_padding = line_padding(context, body_size, 1.0, code_family);
         if let Some(tag) = self.tags.get("body") {
             set_line_spacing(tag, body_padding);
         }
@@ -1099,7 +1116,10 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
     // that newline when it is inserted so GTK gives the rule its own
     // deliberate layout height while retaining the flat text stream.
     m.insert("rule".into(), mk("rule", &[]));
-    let mono = "monospace";
+    let body = crate::font::preview_font_family();
+    let body = body.as_str();
+    let mono = crate::font::monospace_font_family();
+    let mono = mono.as_str();
     m.insert("h1".into(), mk("h1", &[("weight", &700)]));
     m.insert("h2".into(), mk("h2", &[("weight", &700)]));
     m.insert("h3".into(), mk("h3", &[("weight", &700)]));
@@ -1191,9 +1211,9 @@ fn make_tags(buffer: &gtk::TextBuffer, body_size: f64, view: &gtk::TextView) -> 
         m.insert(name.into(), tag);
     }
     let tags = PreviewTags { tags: m };
-    tags.apply_size(body_size);
+    tags.apply_font(body_size, body, mono);
     let context = view.create_pango_context();
-    tags.apply_line_spacing(&context, body_size);
+    tags.apply_line_spacing(&context, body_size, body, mono);
     tags
 }
 

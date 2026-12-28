@@ -146,11 +146,14 @@ layout and typography; there is no app-level theme or light/dark toggle.
   GSettings; zoomable with `Ctrl+=`/`-`/`0`); line spacing scales with the
   base size. Ghost auto-fill text is dimmed only (reduced opacity, no custom
   hue).
-- **Markdown preview** — base proportional text uses the same
-  effective base font size as the editor. Body text and fenced code
-  share a 1.5× base-size line height, with font metrics compensating
+- **Markdown preview** — base text uses the same effective base font size
+  as the editor. Its family follows GNOME's `font-name` (falling back to
+  `system-ui`), while the editor follows `monospace-font-name`; setting both
+  to the same family makes both panes share it. Inline and fenced code use
+  `monospace-font-name` (with a generic monospace fallback). Body text and
+  fenced code share a 1.5× base-size line height, with font metrics compensating
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
-  code blocks at 0.92×, and table text uses the base size. Tables
+  code blocks use the base size, and table text uses the base size. Tables
   use native `GtkGrid` cells with wrapping, scheme-derived header and
   border styling, and padding proportional to the base size. Inline code
   and code-panel backgrounds, table header backgrounds, and table borders
