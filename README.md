@@ -52,13 +52,13 @@ headless smoke test that the AppImage launches under Xvfb. Run the
 result with `./dist/initialxy-text-*.AppImage`.
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
-settings — optional base `font_size` in pixels, ruler, auto-fill
+settings — optional base `font_size` in points (pt), ruler, auto-fill
 threshold, line wrap, and an optional `theme` name selecting
 drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). Omit `font_size` to follow the
-system GTK font size. The same base size scales the editor and Markdown
-Preview. Open it
+system GTK monospace font (then `gtk-font-name` as a fallback). The same
+base size scales the editor and Markdown Preview. Open it
 from the command palette: `Ctrl+Shift+P` →
 "Preferences: Open Config File". Saving the config file applies it
 immediately.

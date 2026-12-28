@@ -141,10 +141,11 @@ layout and typography; there is no app-level theme or light/dark toggle.
   from the active scheme.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
-  matching). Monospace with a configurable base size (the GTK font
-  size by default; zoomable with `Ctrl+=`/`-`/`0`); line spacing
-  scales with the base size. Ghost auto-fill text is dimmed only
-  (reduced opacity, no custom hue).
+  matching). Monospace with a configurable base size (the GTK font size by
+  default, using GNOME's `monospace-font-name` family and size first through
+  GSettings; zoomable with `Ctrl+=`/`-`/`0`); line spacing scales with the
+  base size. Ghost auto-fill text is dimmed only (reduced opacity, no custom
+  hue).
 - **Markdown preview** — base proportional text uses the same
   effective base font size as the editor. Body text and fenced code
   share a 1.5× base-size line height, with font metrics compensating
@@ -191,18 +192,22 @@ schemes from `~/.config/initialxy-text/themes/` (§3):
 ```toml
 [editor]
 # theme = "my_theme"   # themes/my_theme-light.xml / my_theme-dark.xml
-# font_size = 13     # optional base size in px; omit to follow GTK
+# font_size = 10     # optional base size in pt; omit to follow GTK
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
 wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 ```
 
-**Base font size**: `[editor] font_size` is an optional positive pixel
-size. When present, it sets the default size for both the editor and
+**Base font size**: `[editor] font_size` is an optional positive point
+(pt) size. When present, it sets the default size for both the editor and
 Markdown Preview; headings, line spacing, code, and table padding scale
-with it. When omitted, the app reads GTK's `gtk-font-name` instead of
-forcing a fixed size. `Ctrl+0` resets zoom to this configured/GTK default.
-The zoom range is clamped to 8–32 px.
+with it. The value is converted to pixels for GTK rendering using
+1 pt = 96/72 px. When omitted, the app reads GNOME's `monospace-font-name`
+through GSettings (GTK4 has no corresponding GtkSettings property), then
+falls back to GTK's `gtk-font-name`, instead of forcing a fixed size.
+`Ctrl+0` resets zoom to this
+configured/GTK default. The zoom range is clamped to 8–32 px after
+conversion.
 
 **Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
 `[editor] wrap = false` switches to horizontal scrolling instead.

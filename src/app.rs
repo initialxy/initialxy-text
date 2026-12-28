@@ -6,6 +6,7 @@ use crate::features::autofill::AutofillController;
 use crate::features::find::{FindAction, FindCallbacks, FindController};
 use crate::features::preview::PreviewController;
 use crate::files;
+use crate::font::{editor_font_family_css, SystemFontSettings};
 use crate::language;
 use crate::palette::{Palette, PaletteMode};
 use crate::pane_view::{PaneView, TabCallback};
@@ -20,6 +21,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+
+pub use crate::font::effective_font_size;
 
 /// Why a find re-search is being requested. The reason selects the
 /// policy in `App::request_find_refresh`: only `DocumentChanged` is
@@ -55,42 +58,6 @@ pub enum PendingKind {
 
 // ---------- App ----------
 
-/// Read the base size from GTK's font name (for example, `Cantarell 11`).
-/// Pango font names use points; application CSS and zoom use pixels.
-fn system_font_size_px() -> f64 {
-    const FALLBACK: f64 = 13.0;
-    let Some(settings) = gtk::Settings::default() else {
-        return FALLBACK;
-    };
-    let Some(font_name) = settings.gtk_font_name() else {
-        return FALLBACK;
-    };
-    let description = pango::FontDescription::from_string(&font_name);
-    let size = description.size();
-    if size <= 0 {
-        return FALLBACK;
-    }
-    let size = size as f64 / pango::SCALE as f64;
-    let pixels = if description.is_size_absolute() {
-        size
-    } else {
-        size * 96.0 / 72.0
-    };
-    if pixels.is_finite() && pixels > 0.0 {
-        pixels
-    } else {
-        FALLBACK
-    }
-}
-
-pub fn effective_font_size(config: &Config) -> f64 {
-    config
-        .editor
-        .font_size
-        .unwrap_or_else(system_font_size_px)
-        .clamp(8.0, 32.0)
-}
-
 /// Interval between external-change poll snapshots.
 pub const EXTERNAL_POLL_SECS: u32 = 2;
 
@@ -103,6 +70,10 @@ pub struct App {
     pub config: Config,
     pub zoom: f64,
     pub css_provider: gtk::CssProvider,
+    /// Keeps the system font settings alive for change notifications.
+    system_fonts: Option<SystemFontSettings>,
+    /// Resolved editor font stack; refreshed only when GTK font settings change.
+    editor_font_family: String,
     /// One independent find/replace controller and find bar per pane.
     pub find: BTreeMap<LeafId, FindController>,
     /// Whether UI callbacks have been installed; leaves created later
@@ -146,6 +117,8 @@ impl App {
         // scheme lookup, like the language specs above.
         crate::appearance::install_theme_search_path(&config::themes_dir());
         crate::appearance::apply_theme(config.editor.theme.clone());
+        let system_fonts = SystemFontSettings::new();
+        let editor_font_family = editor_font_family_css();
         let zoom = effective_font_size(&config);
         let (worker_sender, worker_receiver) = futures_channel::mpsc::unbounded();
         let root_holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -170,6 +143,8 @@ impl App {
             config,
             zoom,
             css_provider,
+            system_fonts,
+            editor_font_family,
             find: BTreeMap::new(),
             ui_wired: false,
             worker: crate::worker::Worker::spawn(worker_sender),
@@ -186,6 +161,15 @@ impl App {
             external_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }));
         app.borrow_mut().set_self(&app);
+        let (system_fonts, weak_app) = {
+            let app = app.borrow();
+            (app.system_fonts.clone(), app.self_rc())
+        };
+        if let Some(fonts) = system_fonts {
+            fonts.connect_changed(move || {
+                defer_if_borrowed(&weak_app, |app| app.system_font_changed());
+            });
+        }
         let app_for_results = Rc::downgrade(&app);
         let mut worker_receiver = worker_receiver;
         glib::MainContext::default().spawn_local(async move {
@@ -289,10 +273,11 @@ paned:hover {{ background: @accent_color; }}
 .quick-start-shortcut {{ margin-left: 12px; }}
 .quick-start-key {{ background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; font-size: 12px; }}
 .quick-start-plus {{ font-size: 11px; }}
-.editor-view {{ font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: {zoom}px; }}
+.editor-view {{ font-family: {font_family}; font-size: {zoom}px; }}
 .preview-view {{ font-family: system-ui, sans-serif; }}
 "#,
-            zoom = self.zoom
+            zoom = self.zoom,
+            font_family = self.editor_font_family
         );
         self.css_provider.load_from_string(&css);
         if let Some(display) = gtk::gdk::Display::default() {
@@ -302,6 +287,15 @@ paned:hover {{ background: @accent_color; }}
                 gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
             );
         }
+    }
+
+    fn system_font_changed(&mut self) {
+        self.editor_font_family = editor_font_family_css();
+        if self.config.editor.font_size.is_none() {
+            self.zoom = effective_font_size(&self.config);
+        }
+        self.apply_css();
+        self.apply_editor_settings();
     }
 
     pub fn reload_config(&mut self) {

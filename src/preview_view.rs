@@ -112,7 +112,7 @@ fn bump_user_scroll_epoch(epoch: &Rc<Cell<u64>>) {
 }
 
 impl PreviewTab {
-    /// `body_size` is the editor zoom (points); the preview body text
+    /// `body_size` is the editor zoom (pixels); the preview body text
     /// uses exactly that size and the editor's style-scheme colors, so
     /// the two panes read as one document.
     pub fn new(source_path: PathBuf, body_size: f64) -> Self {

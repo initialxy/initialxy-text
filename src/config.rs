@@ -9,7 +9,8 @@ pub struct EditorSettings {
     pub ruler: u32,
     pub completion_min_length: usize,
     pub wrap: bool,
-    /// Base font size in pixels. `None` follows GTK's `gtk-font-name`.
+    /// Base font size in points (pt). `None` follows GTK's monospace font,
+    /// then `gtk-font-name`.
     pub font_size: Option<f64>,
     /// Drop-in editor scheme name (`[editor] theme = "my_theme"`
     /// selects `themes/my_theme-light.xml` /
@@ -126,8 +127,9 @@ pub fn default_config_text() -> String {
         "# initialxy-text configuration — hand-edit, then save the file to apply.\n\
          # The editor follows the system GTK theme; only editor settings live here.\n\
          [editor]\n\
-         # Optional base font size in pixels; omit to follow the GTK setting.\n\
-         # font_size = 13\n\
+         # Optional base font size in points (pt); omit to follow GTK's\n\
+         # monospace font.\n\
+         # font_size = 10\n\
          # Optional editor syntax-highlighting theme: drop-in GtkSourceView\n\
          # style-scheme files in ~/.config/initialxy-text/themes/, named\n\
          # <theme>-light.xml and/or <theme>-dark.xml. Use\n\

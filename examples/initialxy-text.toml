@@ -20,17 +20,19 @@
 
 [editor]
 
-# Base font size in pixels.
+# Base font size in points (pt).
 #
 # When set, this is the default size for the editor and for the
 # Markdown Preview; heading sizes, line spacing, code, and table
 # padding all scale with it. Ctrl+= / Ctrl+- zoom from here and
-# Ctrl+0 resets to it (zoom is clamped to 8-32 px).
+# Ctrl+0 resets to it. The point size is converted to pixels for
+# GTK rendering; the existing zoom limits apply after conversion.
 #
 # Must be a positive number; a non-positive or non-numeric value is
 # ignored. When omitted (the default), the size follows the GTK
-# setting (`gtk-font-name`) instead of forcing a fixed size.
-# font_size = 13
+# setting (`monospace-font-name`, then `gtk-font-name`) instead of forcing
+# a fixed size.
+# font_size = 10
 
 # Editor syntax-highlighting theme (drop-in GtkSourceView scheme).
 #

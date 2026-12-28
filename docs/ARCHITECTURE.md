@@ -70,7 +70,9 @@ and installs the key, close, and external-change handlers. The `App` is
 shared as `Rc<RefCell<App>>`; each controller callback that needs the host
 captures a `Weak<RefCell<App>>` rather than a strong reference.
 `App::new` installs its weak self before `Composition::ensure_window` calls
-`wire_ui()` to install the remaining UI callbacks.
+`wire_ui()` to install the remaining UI callbacks. Font resolution is delegated
+to `font.rs`: `App` owns the system-font settings handle and caches the resolved
+editor CSS family, refreshing both when GNOME font settings change.
 
 ### State and widget ownership
 
@@ -92,6 +94,7 @@ testable without making `App` the owner of every widget operation.
 | Module | Technical responsibility |
 | --- | --- |
 | `src/appearance.rs` | Single owner for system dark-preference selection of the editor GtkSourceView scheme: drop-in `theme` scheme when installed, else built-in Adwaita/Adwaita-dark; owns the themes search-path install and rescan. |
+| `src/font.rs` | System font boundary: reads GNOME `monospace-font-name` through GSettings with schema/key checks, falls back to GTK `gtk-font-name`, converts points to pixels, builds the editor CSS family stack, and owns font-change subscriptions. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |

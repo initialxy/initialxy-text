@@ -1,7 +1,6 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
-use initialxy_text::app::{effective_font_size, schedule_preview_for, App};
-use initialxy_text::config::Config;
+use initialxy_text::app::{schedule_preview_for, App};
 use initialxy_text::editor::{ruler_column_x, EditorTab};
 use initialxy_text::features::find::FindController;
 use initialxy_text::palette::PaletteMode;
@@ -736,19 +735,15 @@ fn open_path() {
 
 #[gtk::test]
 fn zoom_reset_uses_configured_default() {
-    let mut config = Config::default();
-    config.editor.font_size = Some(18.0);
-    assert_eq!(effective_font_size(&config), 18.0);
-
     let app = test_app();
     app.borrow_mut().new_tab();
     {
         let mut app = app.borrow_mut();
         app.config.editor.font_size = Some(18.0);
-        app.set_zoom(18.0);
-        app.set_zoom(23.0);
+        app.set_zoom(24.0);
+        app.set_zoom(29.0);
         app.reset_zoom();
-        assert_eq!(app.zoom, 18.0);
+        assert_eq!(app.zoom, 24.0);
     }
 
     let app = test_app();
@@ -756,16 +751,16 @@ fn zoom_reset_uses_configured_default() {
     {
         let mut app = app.borrow_mut();
         app.config.editor.font_size = Some(18.0);
-        app.set_zoom(18.0);
-        app.set_zoom(23.0);
+        app.set_zoom(24.0);
+        app.set_zoom(29.0);
     }
     let control = gtk::gdk::ModifierType::CONTROL_MASK;
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::KP_0, control));
-    assert_eq!(app.borrow().zoom, 18.0);
+    assert_eq!(app.borrow().zoom, 24.0);
     // Top-row 0 still resets, and KP_1..KP_9 stay unbound.
     app.borrow_mut().set_zoom(23.0);
     assert!(app.borrow_mut().handle_key(gtk::gdk::Key::_0, control));
-    assert_eq!(app.borrow().zoom, 18.0);
+    assert_eq!(app.borrow().zoom, 24.0);
     assert!(!app.borrow_mut().handle_key(gtk::gdk::Key::KP_1, control));
 }
 
@@ -795,7 +790,8 @@ fn ruler_tracks_zoom_and_configured_font_size() {
 
     {
         let mut app = app.borrow_mut();
-        app.config.editor.font_size = Some(20.0);
+        // 15 pt = 20 px, preserving the geometry baseline.
+        app.config.editor.font_size = Some(15.0);
         app.reset_zoom();
     }
     assert!(pump_until(|| {
