@@ -25,7 +25,7 @@ const PREVIEW_FALLBACKS: &[&str] = &["sans-serif"];
 /// above and below each line.
 pub const EDITOR_LINE_PADDING_FACTOR: f64 = 0.275;
 /// Preview body and code line-height ratio.
-pub const PREVIEW_LINE_HEIGHT: f64 = 1.5;
+pub const PREVIEW_LINE_HEIGHT: f64 = 1.65;
 const RULE_SPACING_RATIO: f64 = 0.60;
 const TABLE_VERTICAL_PADDING_RATIO: f64 = 0.45;
 const TABLE_HORIZONTAL_PADDING_RATIO: f64 = 0.60;

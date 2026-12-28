@@ -3,12 +3,16 @@ use initialxy_text::config::Config;
 use initialxy_text::editor::{
     byte_range_from_chars, char_range_from_bytes, ruler_column_x, EditorTab,
 };
+use initialxy_text::font::{FontInputs, FontModel};
 use initialxy_text::text;
 use sourceview5::prelude::*;
 use std::path::PathBuf;
 
 fn tab_with(text: &str) -> EditorTab {
-    let mut tab = EditorTab::new(&Config::default(), None);
+    let config = Config::default();
+    let mut tab = EditorTab::new(&config, None);
+    let model = FontModel::resolve(&config, &FontInputs::default(), None);
+    tab.apply_font(&model);
     tab.set_text(text);
     tab
 }

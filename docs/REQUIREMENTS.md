@@ -153,7 +153,7 @@ layout and typography; there is no app-level theme or light/dark toggle.
   `system-ui`), while the editor follows `monospace-font-name`; setting both
   to the same family makes both panes share it. Inline and fenced code use
   `monospace-font-name` (with a generic monospace fallback). Body text and
-  fenced code share a 1.5× base-size line height, with font metrics compensating
+  fenced code share a 1.65× base-size line height, with font metrics compensating
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
   code blocks use the base size, and table text uses the base size. Tables
   use native `GtkGrid` cells with wrapping, scheme-derived header and
