@@ -239,8 +239,12 @@ current text layout.
   between panes is deferred (GTK4 drag on a custom tab bar +
   pane-tree reparenting is non-trivial); hotkeys + palette are the
   v1 mechanism.
-- Closing the last tab of a leaf closes the leaf (merge the split).
-  Closing a dirty tab prompts (Save / Don't Save / Cancel) via a
+- Closing the last tab of a leaf closes the leaf (merge the split). When
+  the workspace is empty, a centered two-column quick-start guide reminds
+  the user of the command palette, Quick Open, Markdown preview, new/close
+  tab, and split-right bindings. It is informational and uses the existing
+  hotkeys and palette; it adds no separate command dispatcher.
+- Closing a dirty tab prompts (Save / Don't Save / Cancel) via a
   native dialog. `Ctrl+Q` / closing the window prompts for each
   dirty tab in turn; Cancel aborts the quit.
 - No drag-and-drop tab reordering in v1 (hotkeys only).

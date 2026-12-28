@@ -882,6 +882,20 @@ fn palette_return_is_consumed_by_dispatcher() {
 }
 
 #[gtk::test]
+fn command_palette_hotkey_toggles() {
+    let app = test_app();
+    app.borrow().window.present();
+    let modifiers = gtk::gdk::ModifierType::CONTROL_MASK | gtk::gdk::ModifierType::SHIFT_MASK;
+
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::p, modifiers));
+    assert!(app.borrow().palette.is_visible());
+    assert!(!app.borrow().palette.is_quick_open());
+
+    assert!(app.borrow_mut().handle_key(gtk::gdk::Key::p, modifiers));
+    assert!(!app.borrow().palette.is_visible());
+}
+
+#[gtk::test]
 fn ctrl_shift_arrows_select_word() {
     let app = test_app();
     app.borrow().window.present();

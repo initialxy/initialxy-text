@@ -221,7 +221,7 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
     }
 
     if ctrl && shift && letter(keyval) == Some('p') {
-        app.toggle_palette();
+        app.run_action(Action::CommandPalette);
         return true;
     }
     if ctrl && !shift && !alt && letter(keyval) == Some('p') {

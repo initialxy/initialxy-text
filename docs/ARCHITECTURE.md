@@ -96,7 +96,8 @@ testable without making `App` the owner of every widget operation.
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
 | `src/tab.rs` | `TabId`, `TabEntry`, and editor/preview payload variants. |
-| `src/pane_view.rs` | GTK pane/stack/tab-bar view and structural reparenting safeguards. |
+| `src/pane_view.rs` | GTK pane/stack/tab-bar view, empty-workspace mounting, and structural reparenting safeguards. |
+| `src/quick_start.rs` | Centered two-column empty-workspace guide with plain labels and native keycap widgets; it only displays existing bindings. |
 | `src/palette.rs` | Reusable list palette, query/selection state, and command, Quick Open, go-to-line, and language providers. |
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
 | `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |

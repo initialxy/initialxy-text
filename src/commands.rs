@@ -44,6 +44,7 @@ pub enum Action {
     PreviewSide,
     ToggleWrap,
     OpenConfig,
+    CommandPalette,
     QuickOpen,
     SetLanguage,
     ZoomIn,
@@ -241,6 +242,11 @@ pub const COMMANDS: &[CommandDef] = &[
         action: Action::OpenConfig,
         name: "Preferences: Open Config File",
         shortcut: "",
+    },
+    CommandDef {
+        action: Action::CommandPalette,
+        name: "View: Command Palette",
+        shortcut: "Ctrl+Shift+P",
     },
     CommandDef {
         action: Action::QuickOpen,

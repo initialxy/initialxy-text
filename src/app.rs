@@ -284,6 +284,11 @@ paned:hover {{ background: @accent_color; }}
 .palette-row.active {{ background: @accent_color; color: @accent_fg_color; }}
 .palette-row .kbd {{ font-size: 11px; }}
 .palette-group {{ font-size: 11px; padding: 8px 10px 2px; }}
+.quick-start {{ margin: 24px; }}
+.quick-start-label {{ font-size: 15px; }}
+.quick-start-shortcut {{ margin-left: 12px; }}
+.quick-start-key {{ background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; font-size: 12px; }}
+.quick-start-plus {{ font-size: 11px; }}
 .editor-view {{ font-family: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace; font-size: {zoom}px; }}
 .preview-view {{ font-family: system-ui, sans-serif; }}
 "#,
@@ -1880,13 +1885,6 @@ paned:hover {{ background: @accent_color; }}
         self.palette.move_selection(delta);
     }
 
-    pub(crate) fn toggle_palette(&mut self) {
-        if self.palette.is_visible() {
-            self.close_palette();
-        } else {
-            self.open_palette(PaletteMode::Commands);
-        }
-    }
     pub fn open_palette(&mut self, mode: PaletteMode) {
         // Quick Open deliberately keeps its last `cd` directory
         // across openings; only the query is cleared.
@@ -2001,6 +1999,7 @@ paned:hover {{ background: @accent_color; }}
             Action::PreviewSide => self.open_preview(true),
             Action::ToggleWrap => self.toggle_wrap(),
             Action::OpenConfig => self.open_config(),
+            Action::CommandPalette => self.open_palette(PaletteMode::Commands),
             Action::QuickOpen => self.open_palette(PaletteMode::QuickOpen),
             Action::SetLanguage => self.open_palette(PaletteMode::SetLanguage),
             Action::ZoomIn => self.set_zoom(self.zoom + 1.0),

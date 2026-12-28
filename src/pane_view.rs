@@ -114,11 +114,10 @@ impl PaneView {
         self.leaves.retain(|id, _| valid.contains(id));
 
         if matches!(workspace.tree, Tree::Empty) {
-            let hint = gtk::Label::new(Some("Ctrl+Shift+P to search for the next action"));
-            hint.set_halign(gtk::Align::Center);
-            hint.set_valign(gtk::Align::Center);
-            hint.set_margin_top(36);
-            self.root_holder.append(&hint);
+            let guide = crate::quick_start::new();
+            guide.set_hexpand(true);
+            guide.set_vexpand(true);
+            self.root_holder.append(&guide);
             return;
         }
         let widget = build_tree_widget(&workspace.tree, &self.leaves, &on_resize, &fraction_for);

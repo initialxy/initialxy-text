@@ -27,9 +27,11 @@ fn pane_view_structure() {
         Rc::new(|_, _, _| {}),
         Rc::new(|_, _| 0.5),
     );
-    let hint = root_holder
+    let guide = root_holder
         .first_child()
-        .and_then(|child| child.downcast::<gtk::Label>().ok())
-        .expect("empty workspace shows a hint label");
-    assert_eq!(hint.text(), "Ctrl+Shift+P to search for the next action");
+        .and_then(|child| child.downcast::<gtk::Grid>().ok())
+        .expect("empty workspace shows the quick-start guide");
+    assert!(guide.has_css_class("quick-start"));
+    assert_eq!(guide.halign(), gtk::Align::Center);
+    assert_eq!(guide.valign(), gtk::Align::Center);
 }
