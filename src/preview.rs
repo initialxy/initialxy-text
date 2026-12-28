@@ -27,6 +27,7 @@ pub enum RenderOp {
     },
     Image {
         url: String,
+        alt: String,
     },
     /// A complete GFM table, ready for native GTK grid rendering.
     Table {
@@ -225,6 +226,7 @@ pub fn render_batch(document: &Document) -> RenderBatch {
             }
             BlockKind::Image(image) => ops.push(RenderOp::Image {
                 url: image.url.clone(),
+                alt: image.alt.clone(),
             }),
         }
         blocks.push(RenderedBlock {
@@ -267,7 +269,7 @@ pub fn parse_document(markdown: &str) -> Document {
     let mut table_cells: Vec<String> = Vec::new();
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut link_url: Option<String> = None;
-    let mut image_url: Option<String> = None;
+    let mut current_image: Option<ImageBlock> = None;
     let mut at_line_start = true;
     // Code blocks accumulate raw text so the whole block can be
     // syntax-highlighted on End instead of streaming plain text ops.
@@ -347,10 +349,13 @@ pub fn parse_document(markdown: &str) -> Document {
                     active.push("link".into());
                 }
                 Tag::Image { dest_url, .. } => {
-                    // Alt text arrives as Text events (rendered muted);
-                    // the image itself is emitted as an op at End.
-                    active.push("__image__".into());
-                    image_url = Some(dest_url.to_string());
+                    // Collect alt text for accessibility and placeholders,
+                    // but do not turn it into visible preview prose. The
+                    // event branches below retain line-start bookkeeping.
+                    current_image = Some(ImageBlock {
+                        url: dest_url.to_string(),
+                        alt: String::new(),
+                    });
                 }
                 Tag::Table(_) => {
                     builder.finish_flow();
@@ -428,11 +433,11 @@ pub fn parse_document(markdown: &str) -> Document {
                     link_url = None;
                 }
                 TagEnd::Image => {
-                    let url = image_url.take().unwrap_or_default();
-                    active.pop();
-                    if !in_table {
-                        let range = builder.current_range;
-                        builder.push_block(range, BlockKind::Image(ImageBlock { url }));
+                    if let Some(image) = current_image.take() {
+                        if !in_table {
+                            let range = builder.current_range;
+                            builder.push_block(range, BlockKind::Image(image));
+                        }
                     }
                 }
                 TagEnd::Table => {
@@ -461,8 +466,11 @@ pub fn parse_document(markdown: &str) -> Document {
                     code_buf.push_str(&text);
                 } else if in_table {
                     append_table_cell(&mut table_cells, &text);
-                } else if active.last().map(|s| s == "__image__").unwrap_or(false) {
-                    push_text!(&text, vec!["body".into(), "muted".into()]);
+                } else if let Some(image) = current_image.as_mut() {
+                    if !text.is_empty() {
+                        at_line_start = text.ends_with('\n');
+                    }
+                    image.alt.push_str(&text);
                 } else {
                     if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
                         // Bullet prefix on the first text of an item.
@@ -474,6 +482,11 @@ pub fn parse_document(markdown: &str) -> Document {
             Event::Code(text) => {
                 if in_table {
                     append_table_cell(&mut table_cells, &text);
+                } else if let Some(image) = current_image.as_mut() {
+                    if link_url.is_none() && !text.is_empty() {
+                        at_line_start = text.ends_with('\n');
+                    }
+                    image.alt.push_str(&text);
                 } else {
                     // Keep the enclosing tags (heading/bold/...) so inline
                     // code inherits their size/weight instead of resetting
@@ -491,6 +504,11 @@ pub fn parse_document(markdown: &str) -> Document {
             Event::Html(html) | Event::InlineHtml(html) => {
                 if in_table {
                     append_table_cell(&mut table_cells, &html);
+                } else if let Some(image) = current_image.as_mut() {
+                    if !html.is_empty() {
+                        at_line_start = html.ends_with('\n');
+                    }
+                    image.alt.push_str(&html);
                 } else {
                     push_text!(&html, vec!["body".into(), "muted".into()]);
                 }
@@ -498,6 +516,9 @@ pub fn parse_document(markdown: &str) -> Document {
             Event::SoftBreak => {
                 if in_table {
                     append_table_cell(&mut table_cells, " ");
+                } else if let Some(image) = current_image.as_mut() {
+                    at_line_start = false;
+                    image.alt.push(' ');
                 } else {
                     push_active!(" ");
                 }
@@ -505,6 +526,9 @@ pub fn parse_document(markdown: &str) -> Document {
             Event::HardBreak => {
                 if in_table {
                     append_table_cell(&mut table_cells, "\n");
+                } else if let Some(image) = current_image.as_mut() {
+                    at_line_start = true;
+                    image.alt.push(' ');
                 } else {
                     push_active!("\n");
                 }

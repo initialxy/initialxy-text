@@ -111,7 +111,7 @@ fn parse_blocks_and_inlines() {
     );
     assert!(ops
         .iter()
-        .any(|op| matches!(op, RenderOp::Image { url } if url == "pic.png")));
+        .any(|op| matches!(op, RenderOp::Image { url, alt } if url == "pic.png" && alt == "alt")));
 
     let ops = parse("```rust\n// hi\nlet s = \"x\"; let n = 42;\n```\n");
     assert!(
@@ -144,6 +144,29 @@ fn parse_blocks_and_inlines() {
             "{fence} keyword highlight missing: {ops:?}"
         );
     }
+}
+
+#[test]
+fn image_alt_is_metadata_not_visible_prose() {
+    let ops = parse("Before\n\n![**Demo**](pic.png)\n\nAfter\n");
+    assert!(ops.contains(&RenderOp::Image {
+        url: "pic.png".into(),
+        alt: "Demo".into(),
+    }));
+    assert!(
+        !texts(&ops).iter().any(|(text, _)| text.contains("Demo")),
+        "alt text must not become a visible preview run: {ops:?}"
+    );
+
+    let linked = parse("[![CI](badge.png)](https://example.com)\n");
+    assert!(linked.contains(&RenderOp::Image {
+        url: "badge.png".into(),
+        alt: "CI".into(),
+    }));
+    assert!(
+        !texts(&linked).iter().any(|(text, _)| text.contains("CI")),
+        "linked image alt text must also remain metadata: {linked:?}"
+    );
 }
 
 #[test]

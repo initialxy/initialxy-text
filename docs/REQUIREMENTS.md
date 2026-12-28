@@ -357,9 +357,12 @@ on the main thread.
   replacement controls are hidden for preview tabs. Only code
   spans/blocks and tables use monospace (tables as aligned columns).
   **Local images are rendered inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +
-  `Image::from_paintable`, capped at 560 px wide): relative paths
-  resolve against the Markdown file's directory. Remote `http(s)`
-  images are **not** fetched — they render as a placeholder
+  `Picture::for_paintable`, capped at 560 px wide with their aspect ratio
+  preserved): relative paths resolve against the Markdown file's directory.
+  Alt text is available for accessibility and failure placeholders, but is not
+  rendered as visible prose when an image renders. Standalone images reuse the
+  paragraph's trailing separators rather than adding an extra blank line below.
+  Remote `http(s)` images are **not** fetched — they render as a placeholder
   (`[image: alt text]`), as do missing or undecodable local files.
   Selection and copy work in the preview; it is read-only otherwise.
   Cost: one more `GtkTextView` in the same process — no browser

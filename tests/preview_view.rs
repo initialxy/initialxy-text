@@ -1,11 +1,11 @@
 use gtk::prelude::*;
 use gtk4 as gtk;
-use initialxy_text::preview_view::render;
+use initialxy_text::preview::{RenderBatch, RenderOp};
 use initialxy_text::preview_view::{
-    allocated_text_width, line_padding, link_at_offset, preview_offset_at_location, rule_padding,
-    size_units, sync_table_widths, table_padding, table_padding_css, table_width,
-    PreviewDecorationLayout, PreviewTab, CODE_PANEL_VERTICAL_PADDING, PREVIEW_LINE_HEIGHT,
-    SIZED_TAGS,
+    allocated_text_width, apply, line_padding, link_at_offset, preview_offset_at_location, render,
+    rule_padding, size_units, sync_table_widths, table_padding, table_padding_css, table_width,
+    PreviewDecorationLayout, PreviewTab, CODE_PANEL_VERTICAL_PADDING, IMAGE_MAX_WIDTH_PX,
+    PREVIEW_LINE_HEIGHT, SIZED_TAGS,
 };
 use std::path::PathBuf;
 use std::time::Duration;
@@ -250,8 +250,8 @@ fn rendered_content() {
         "table cells missing: {cell_text}"
     );
     assert!(
-        text.contains("image:"),
-        "remote image placeholder missing: {text}"
+        text.contains("[image: alt]"),
+        "remote image placeholder should use alt text: {text}"
     );
 
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
@@ -282,8 +282,8 @@ fn rendered_content() {
     render(&tab, "![alt](missing-image-xyz.png)\n");
     let t = rendered_text(&tab);
     assert!(
-        t.contains("image:"),
-        "missing local image should fall back to placeholder: {t}"
+        t.contains("[image: alt]"),
+        "missing local image should fall back to alt text: {t}"
     );
     let offset = t.find("image:").unwrap() as i32 + 1;
     let tags = tag_names_at(&tab, offset);
@@ -863,6 +863,99 @@ fn decoration_layout() {
         "column exceeds allocation: view={} parent={} backing={backing_width} right={right}",
         tab.view.width(),
         tab.scrolled.width()
+    );
+}
+
+#[gtk::test]
+fn images_keep_aspect_ratio_and_hide_alt_text() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let window = gtk::Window::new();
+    window.set_default_size(800, 900);
+    window.set_child(Some(&tab.container));
+    window.present();
+    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo.png");
+    render(
+        &tab,
+        &format!("Before\n\n![Demo]({})\n\nAfter\n", image.display()),
+    );
+    let context = glib::MainContext::default();
+    for _ in 0..100 {
+        context.iteration(false);
+    }
+
+    assert!(!rendered_text(&tab).contains("Demo"));
+    let picture = tab
+        .view
+        .first_child()
+        .and_then(|child| child.downcast::<gtk::Picture>().ok())
+        .expect("anchored image should be a GtkPicture");
+    let paintable = picture.paintable().expect("image paintable");
+    let expected_width = paintable.intrinsic_width().min(IMAGE_MAX_WIDTH_PX);
+    let expected_height = (paintable.intrinsic_height() as f64 * expected_width as f64
+        / paintable.intrinsic_width() as f64)
+        .round() as i32;
+    assert_eq!(picture.width(), expected_width);
+    assert_eq!(picture.height(), expected_height);
+    assert_eq!(picture.alternative_text().as_deref(), Some("Demo"));
+
+    let anchor_offset = (0..tab.buffer.char_count())
+        .find(|offset| tab.buffer.iter_at_offset(*offset).child_anchor().is_some())
+        .expect("image child anchor");
+    let line_height = tab
+        .view
+        .line_yrange(&tab.buffer.iter_at_offset(anchor_offset))
+        .1;
+    assert!(
+        (line_height - expected_height).abs() <= 2,
+        "image line should not add letterbox space: line={line_height}, picture={expected_height}"
+    );
+
+    // `rendered_text` omits the child anchor, so account for it when
+    // translating the text offsets back to buffer offsets.
+    let text = rendered_text(&tab);
+    let buffer_offset = |needle: &str| {
+        let offset = text.find(needle).unwrap() as i32;
+        if offset >= anchor_offset {
+            offset + 1
+        } else {
+            offset
+        }
+    };
+    let top_line = tab
+        .view
+        .line_yrange(&tab.buffer.iter_at_offset(buffer_offset("Before")));
+    let image_line = tab
+        .view
+        .line_yrange(&tab.buffer.iter_at_offset(anchor_offset));
+    let bottom_line = tab
+        .view
+        .line_yrange(&tab.buffer.iter_at_offset(buffer_offset("After")));
+    let top_gap = image_line.0 - (top_line.0 + top_line.1);
+    let bottom_gap = bottom_line.0 - (image_line.0 + image_line.1);
+    assert!(
+        (top_gap - bottom_gap).abs() <= 2,
+        "image should have symmetric paragraph spacing: top={top_gap}, bottom={bottom_gap}"
+    );
+}
+
+#[gtk::test]
+fn hand_built_image_batch_keeps_line_break() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), 13.0);
+    let image = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demo.png");
+    let batch = RenderBatch::from_ops(vec![
+        RenderOp::Image {
+            url: image.display().to_string(),
+            alt: "Demo".into(),
+        },
+        RenderOp::Text {
+            text: "After".into(),
+            tags: vec!["body".into()],
+        },
+    ]);
+    apply(&tab, &batch);
+    assert!(
+        rendered_text(&tab).ends_with("\nAfter"),
+        "hand-built image batch should retain its line break"
     );
 }
 

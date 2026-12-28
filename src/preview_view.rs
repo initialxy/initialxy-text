@@ -1523,7 +1523,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     let mut rendered_block_offsets = Vec::new();
     for block in &batch.blocks {
         let block_start = buf.end_iter().offset();
-        for op in &batch.ops[block.op_start..block.op_end] {
+        for (op_index, op) in batch.ops[block.op_start..block.op_end].iter().enumerate() {
             match op {
                 RenderOp::Text { text, tags } => {
                     let start = buf.end_iter().offset();
@@ -1548,8 +1548,9 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
                     let end = buf.end_iter().offset();
                     tab.link_ranges.borrow_mut().push((start, end, url.clone()));
                 }
-                RenderOp::Image { url } => {
-                    insert_image_or_placeholder(&buf, tab, &base_dir, url);
+                RenderOp::Image { url, alt } => {
+                    let next_op = batch.ops.get(block.op_start + op_index + 1);
+                    insert_image_or_placeholder(&buf, tab, &base_dir, url, alt, next_op);
                 }
                 RenderOp::Table { rows } => insert_table(&buf, tab, rows),
                 RenderOp::Rule => insert_rule(&buf, tab, old_len),
@@ -1799,14 +1800,42 @@ fn insert_muted_text(buf: &gtk::TextBuffer, text: &str) {
     buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &["body", "muted"]);
 }
 
+fn op_starts_with_newline(op: Option<&RenderOp>) -> bool {
+    match op {
+        Some(RenderOp::Text { text, .. } | RenderOp::Link { text, .. }) => text.starts_with('\n'),
+        _ => false,
+    }
+}
+
+fn make_preview_image(texture: &gtk::gdk::Texture, alt: &str) -> gtk::Picture {
+    let image = gtk::Picture::for_paintable(texture);
+    // GtkImage's pixel-size is square: setting it to the image width also
+    // makes the widget that tall, letterboxing the paintable and adding large
+    // blank areas above and below. A Picture with an explicit
+    // aspect-ratio-sized allocation keeps the layout tight.
+    let width = texture.width().min(IMAGE_MAX_WIDTH_PX);
+    let height =
+        ((texture.height() as f64 * width as f64 / texture.width() as f64).round() as i32).max(1);
+    image.set_size_request(width, height);
+    image.set_can_shrink(true);
+    image.set_content_fit(gtk::ContentFit::Contain);
+    if !alt.is_empty() {
+        image.set_alternative_text(Some(alt));
+    }
+    image
+}
+
 fn insert_image_or_placeholder(
     buf: &gtk::TextBuffer,
     tab: &PreviewTab,
     base_dir: &Path,
     url: &str,
+    alt: &str,
+    next_op: Option<&RenderOp>,
 ) {
+    let placeholder_label = if alt.is_empty() { url } else { alt };
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
-        insert_muted_text(buf, &format!(" [image: {url}]"));
+        insert_muted_text(buf, &format!(" [image: {placeholder_label}]"));
         return;
     }
     let path: PathBuf = if Path::new(url).is_absolute() {
@@ -1839,22 +1868,17 @@ fn insert_image_or_placeholder(
         Some(texture) => {
             let mut iter = buf.end_iter();
             let anchor = buf.create_child_anchor(&mut iter);
-            let image = gtk::Image::from_paintable(Some(&texture));
-            // Size to the texture's natural width, capped at 560 px.
-            image.set_pixel_size(texture.width().min(IMAGE_MAX_WIDTH_PX));
+            let image = make_preview_image(&texture, alt);
             tab.view.add_child_at_anchor(&image, &anchor);
-            buf.insert(&mut buf.end_iter(), "\n");
+            // Parsed image paragraphs already supply their trailing newlines
+            // in the next operation. Hand-built and inline operation streams
+            // still need the renderer to terminate the image's line.
+            if !op_starts_with_newline(next_op) {
+                buf.insert(&mut buf.end_iter(), "\n");
+            }
         }
         None => {
-            insert_muted_text(
-                buf,
-                &format!(
-                    " [image: {}]",
-                    path.file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| url.into())
-                ),
-            );
+            insert_muted_text(buf, &format!(" [image: {}]", placeholder_label));
         }
     }
 }

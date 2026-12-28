@@ -339,8 +339,15 @@ also explicitly refreshes linked previews because changing only the ghost
 tag does not emit the normal document-change signal.
 
 Local images are decoded on the main thread and cached by path and
-modification time. Remote, missing, or undecodable images use placeholders;
-no image fetch or GTK texture operation is moved to the worker.
+modification time. `ImageBlock` and `RenderOp::Image` carry both the URL and
+alt metadata: alt text is not emitted as visible prose for a successful image,
+but remains available for accessibility and failure placeholders.
+`make_preview_image` uses `GtkPicture` with an aspect-ratio-preserving
+allocation capped at 560 px. The renderer adds a trailing newline only when
+the next `RenderOp` does not already start with one, keeping standalone parsed
+image paragraph spacing symmetric while retaining line separation for
+hand-built batches. Remote, missing, or undecodable images use placeholders; no
+image fetch or GTK texture operation is moved to the worker.
 
 ### Autofill
 

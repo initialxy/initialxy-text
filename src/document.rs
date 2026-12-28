@@ -39,6 +39,9 @@ pub struct TableBlock {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageBlock {
     pub url: String,
+    /// Alt text is metadata for accessibility and failure placeholders;
+    /// successful images do not emit it as visible prose.
+    pub alt: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,6 +120,8 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
         }
         BlockKind::Image(image) => {
             4u8.hash(&mut hasher);
+            // Alt text is metadata; editing it should not move the image's
+            // scroll anchor when the image URL stays the same.
             image.url.hash(&mut hasher);
         }
     }
