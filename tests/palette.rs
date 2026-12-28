@@ -26,6 +26,29 @@ fn quick_open_fixture() -> (Palette, PathBuf) {
 }
 
 #[gtk::test]
+fn palette_modes_use_specific_placeholder_text() {
+    let mut palette = Palette::new();
+
+    palette.open(PaletteMode::Commands);
+    assert_eq!(
+        palette.entry.placeholder_text().as_deref(),
+        Some("Search commands to run")
+    );
+
+    palette.open(PaletteMode::QuickOpen);
+    assert_eq!(
+        palette.entry.placeholder_text().as_deref(),
+        Some("Open a file · Tab completes · cd sets base dir")
+    );
+
+    palette.open(PaletteMode::Commands);
+    assert_eq!(
+        palette.entry.placeholder_text().as_deref(),
+        Some("Search commands to run")
+    );
+}
+
+#[gtk::test]
 fn quick_open_tab_completes_directory_and_keeps_entry_focus() {
     let (mut palette, root) = quick_open_fixture();
     palette.entry.set_text("sr");

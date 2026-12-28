@@ -60,7 +60,7 @@ impl Palette {
         container.set_visible(false);
 
         let entry = gtk::Entry::builder()
-            .placeholder_text("Type a command or search files…")
+            .placeholder_text(Self::placeholder_text(PaletteMode::Commands))
             .build();
         let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let scroll = gtk::ScrolledWindow::builder()
@@ -134,6 +134,8 @@ impl Palette {
 
     pub fn open(&mut self, mode: PaletteMode) {
         self.mode = mode;
+        self.entry
+            .set_placeholder_text(Some(Self::placeholder_text(mode)));
         self.selection_explicit = false;
         self.set_entry_text("");
         self.blocker.set_visible(true);
@@ -143,6 +145,15 @@ impl Palette {
     pub fn close(&mut self) {
         self.blocker.set_visible(false);
         self.container.set_visible(false);
+    }
+
+    fn placeholder_text(mode: PaletteMode) -> &'static str {
+        match mode {
+            PaletteMode::Commands => "Search commands to run",
+            PaletteMode::QuickOpen => "Open a file · Tab completes · cd sets base dir",
+            PaletteMode::GoToLine => "Go to line...",
+            PaletteMode::SetLanguage => "Search languages...",
+        }
     }
 
     /// Rebuild provider items and rows for the current mode and query.
