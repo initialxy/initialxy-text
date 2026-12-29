@@ -6,18 +6,20 @@
   <img src="assets/icon.svg" alt="initialxy-text app icon" width="128" height="128">
 </p>
 
-Extremely light, fast, minimal plain-text editor for Arch Linux.
-Hotkeys + command palette only. No menus, no sidebar, no LSP, no
-status bar. GTK chrome follows the system theme; editor syntax uses the
-Adwaita/Adwaita-dark scheme selected by the system dark preference,
-or a drop-in user scheme via the `theme` config key (no app theme
-toggle).
+A plain-text editor for the AI era, built around Markdown with
+native preview in split panes. It is minimal, light, and fast, using
+as little system resource as possible so it can sit beside a local AI
+model that already consumes most of it.
+Keyboard-first and command-palette-driven, with bash-like quick open,
+minimal dependencies, and a single background worker thread keeping the main
+thread snappy. No menus, no sidebar, no LSP, no WebKit, no status bar.
+Less is more.
 
 ![Demo](demo.png)
 
 ## Human Says
 
-I built this as my personal text editor. It is a text editor of one person, by one person, for one person. It does **exactly** what I want and **nothing more**. It is **not** meant for general use.
+I built this as my personal text editor. It is a text editor of one person, by one person, for one person. It does **exactly** what I want and **nothing more**. This is **not** meant for general use.
 
 ## Build
 
