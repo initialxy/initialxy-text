@@ -133,20 +133,28 @@ impl FontModel {
     /// `base_px` optionally preserves the current zoom; `None` selects the
     /// newly resolved default base size.
     pub fn resolve(config: &Config, inputs: &FontInputs, base_px: Option<f64>) -> Self {
-        let monospace = parse_optional_font(inputs.monospace_font_name.as_deref());
-        let prose = parse_optional_font(inputs.font_name.as_deref());
+        // Config values are direct overrides for the corresponding GNOME
+        // font names. Keep parsing and typography policy in this module.
+        let system_monospace = parse_optional_font(inputs.monospace_font_name.as_deref());
+        let system_prose = parse_optional_font(inputs.font_name.as_deref());
         let gtk_font = parse_optional_font(inputs.gtk_font_name.as_deref());
+        let configured_monospace = parse_optional_font(config.editor.monospace_font.as_deref());
+        let configured_prose = parse_optional_font(config.editor.font.as_deref());
 
-        let default_base_px = config
-            .editor
-            .font_size
-            .map(points_to_px)
-            .or_else(|| monospace.as_ref().and_then(|font| font.size_px))
+        // The model retains one shared base size. Prefer configured sizes,
+        // then the existing system monospace/GTK fallback.
+        let default_base_px = configured_monospace
+            .as_ref()
+            .and_then(|font| font.size_px)
+            .or_else(|| configured_prose.as_ref().and_then(|font| font.size_px))
+            .or_else(|| system_monospace.as_ref().and_then(|font| font.size_px))
             .or_else(|| gtk_font.as_ref().and_then(|font| font.size_px))
             .unwrap_or(DEFAULT_FONT_SIZE_PX);
         let default_base_px = clamp_font_size(default_base_px);
         let base_px = base_px.map(clamp_font_size).unwrap_or(default_base_px);
 
+        let monospace = configured_monospace.or(system_monospace);
+        let prose = configured_prose.or(system_prose);
         let monospace_family = monospace
             .as_ref()
             .and_then(|font| font.family.clone())
@@ -419,7 +427,8 @@ impl FontProvider {
     /// Preserve the existing policy: without a config override, a system font
     /// change establishes a new default; with an override, preserve the size.
     pub fn system_changed(&mut self, config: &Config) {
-        self.config_changed(config, config.editor.font_size.is_none());
+        let reset_base = config.editor.font.is_none() && config.editor.monospace_font.is_none();
+        self.config_changed(config, reset_base);
     }
 
     /// Subscribe to both GNOME font keys and GTK's font fallback.

@@ -20,19 +20,17 @@
 
 [editor]
 
-# Base font size in points (pt).
-#
-# When set, this is the default size for the editor and for the
-# Markdown Preview; heading sizes, line spacing, code, and table
-# padding all scale with it. Ctrl+= / Ctrl+- zoom from here and
-# Ctrl+0 resets to it. The point size is converted to pixels for
-# GTK rendering; the existing zoom limits apply after conversion.
-#
-# Must be a positive number; a non-positive or non-numeric value is
-# ignored. When omitted (the default), the size follows the GTK
-# setting (`monospace-font-name`, then `gtk-font-name`) instead of forcing
-# a fixed size.
-# font_size = 10
+# Proportional font for Markdown Preview body text, including its
+# optional size in points (pt), for example "Noto Sans 10".
+# This overrides GNOME's `font-name` when set.
+# font = "Noto Sans 10"
+
+# Monospace font for the editor and Markdown Preview code, including its
+# optional size in points (pt), for example "JetBrains Mono 10".
+# This overrides GNOME's `monospace-font-name` when set. The existing
+# shared base size scales both panes; Ctrl+= / Ctrl+- zoom and Ctrl+0
+# resets to the configured default.
+# monospace_font = "JetBrains Mono 10"
 
 # Editor syntax-highlighting theme (drop-in GtkSourceView scheme).
 #

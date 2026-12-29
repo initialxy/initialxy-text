@@ -142,17 +142,18 @@ layout and typography; there is no app-level theme or light/dark toggle.
   sizes, and font-derived metrics remain provider-owned.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
-  matching). Monospace with a configurable base size (the configured
-  `font_size` override or the GTK font size by default, using GNOME's
-  `monospace-font-name` family and size first through GSettings; zoomable with
-  `Ctrl+=`/`-`/`0`); line spacing scales with the base size. The shared font
-  provider owns resolution and application. Ghost auto-fill text is dimmed
-  only (reduced opacity, no custom hue).
+  matching). Monospace with the optional `monospace_font` config description
+  (family and size in points), overriding GNOME's `monospace-font-name`.
+  The existing shared base size and `Ctrl+=`/`-`/`0` zoom behavior are
+  retained; line spacing scales with the base size. The shared font provider
+  owns resolution and application. Ghost auto-fill text is dimmed only
+  (reduced opacity, no custom hue).
 - **Markdown preview** — base text uses the same effective base font size
-  as the editor. Its family follows GNOME's `font-name` (falling back to
-  `system-ui`), while the editor follows `monospace-font-name`; setting both
-  to the same family makes both panes share it. Inline and fenced code use
-  `monospace-font-name` (with a generic monospace fallback). Body text and
+  as the editor. Its family priority is the optional `font` config value,
+  GNOME's `font-name`, then `system-ui`; the editor and inline/fenced code
+  use `monospace_font`, GNOME's `monospace-font-name`, then the generic
+  monospace fallback. Setting all applicable families to the same family
+  makes both panes share it. Body text and
   fenced code share a 1.65× base-size line height, with font metrics compensating
   for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
   code blocks use the base size, and table text uses the base size. Tables
@@ -197,28 +198,26 @@ schemes from `~/.config/initialxy-text/themes/` (§3):
 ```toml
 [editor]
 # theme = "my_theme"   # themes/my_theme-light.xml / my_theme-dark.xml
-# font_size = 10     # optional base size in pt; omit to follow GTK
+# font = "Noto Sans 10"           # optional preview family and size in pt
+# monospace_font = "JetBrains Mono 10"  # optional editor/code family and size
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
 wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 ```
 
-**Base font size**: `[editor] font_size` is an optional positive point
-(pt) size. When present, it sets the default size for both the editor and
-Markdown Preview; headings, line spacing, code, and table padding scale
-with it. The value is converted to pixels for GTK rendering using
-1 pt = 96/72 px. When omitted, the app reads GNOME's `monospace-font-name`
-through GSettings (GTK4 has no corresponding GtkSettings property), then
-falls back to GTK's `gtk-font-name`, instead of forcing a fixed size.
-`Ctrl+0` resets zoom to this
-configured/GTK default. The zoom range is clamped to 8–32 px after
-conversion. `font.rs` resolves these inputs into one immutable font model;
-config reloads, system font changes, and zoom update that model and distribute
-the same snapshot to the editor, preview, and tables. A changed `font_size`
-establishes a new default/reset baseline; unrelated config edits preserve the
-current zoom. Without an override, a system font change establishes a new
-default; with an override, the configured default is retained and the current
-zoom is preserved while families are refreshed.
+**Fonts**: `[editor] font` and `[editor] monospace_font` are optional
+Pango-style descriptions such as `font = "Noto Sans 10"` and
+`monospace_font = "JetBrains Mono 10"`. They directly override GNOME's
+`font-name` and `monospace-font-name`; sizes are in points (pt), converted
+to pixels using 1 pt = 96/72 px. The existing single shared base-size model
+is retained: configured monospace size is primary, then configured
+proportional size, followed by the system monospace size and GTK's fallback. Headings,
+line spacing, code, and table padding scale with that base size. `Ctrl+0`
+resets zoom to the configured/system default, with the existing 8–32 px
+clamp. `font.rs` resolves these inputs into one immutable font model;
+config reloads, system font changes, and zoom update the snapshot distributed
+to editors, previews, and tables. A font edit establishes a new zoom baseline;
+unrelated config edits preserve the current zoom.
 
 **Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
 `[editor] wrap = false` switches to horizontal scrolling instead.

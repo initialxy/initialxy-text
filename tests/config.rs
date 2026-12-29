@@ -8,7 +8,14 @@ fn defaults_from_all_sources() {
     assert_eq!(cfg.editor.ruler, 120);
     assert_eq!(cfg.editor.completion_min_length, 3);
     assert!(cfg.editor.wrap, "line wrap defaults on");
-    assert_eq!(cfg.editor.font_size, None, "GTK font size is the default");
+    assert_eq!(
+        cfg.editor.font, None,
+        "the system proportional font is the default"
+    );
+    assert_eq!(
+        cfg.editor.monospace_font, None,
+        "the system monospace font is the default"
+    );
     assert_eq!(cfg.editor.theme, None, "built-in scheme is the default");
     // The bundled default text round-trips to the same defaults, with
     // the theme example commented out.
@@ -24,6 +31,30 @@ fn defaults_from_all_sources() {
     // exactly the built-in defaults.
     let text = include_str!("../examples/initialxy-text.toml");
     assert_eq!(parse_config(text).unwrap(), Config::default());
+}
+
+#[test]
+fn font_overrides_parse() {
+    let cfg =
+        parse_config("[editor]\nfont = \"  Noto Sans 10  \"\nmonospace_font = 'Fira Code 11'\n")
+            .unwrap();
+    assert_eq!(cfg.editor.font.as_deref(), Some("Noto Sans 10"));
+    assert_eq!(cfg.editor.monospace_font.as_deref(), Some("Fira Code 11"));
+
+    for text in [
+        "[editor]\nfont = \"\"\n",
+        "[editor]\nfont = \"   \"\n",
+        "[editor]\nfont = 42\n",
+        "[editor]\nmonospace_font = \"\"\n",
+        "[editor]\nmonospace_font = \"   \"\n",
+        "[editor]\nmonospace_font = 42\n",
+    ] {
+        assert_eq!(
+            parse_config(text).unwrap(),
+            Config::default(),
+            "empty and non-string font overrides are ignored: {text}"
+        );
+    }
 }
 
 #[test]
@@ -68,8 +99,7 @@ fn config_parsing() {
         Some("initialxy-text")
     );
 
-    let cfg = parse_config("[editor]\nruler = -5\nwrap = false\nfont_size = 16\n").unwrap();
-    assert_eq!(cfg.editor.font_size, Some(16.0));
+    let cfg = parse_config("[editor]\nruler = -5\nwrap = false\n").unwrap();
     assert_eq!(cfg.editor.ruler, 0, "negative ruler clamps to 0");
     let large_cfg = parse_config("[editor]\nruler = 4294967296\n").unwrap();
     assert_eq!(
@@ -79,11 +109,6 @@ fn config_parsing() {
     );
     assert!(!cfg.editor.wrap);
     assert_eq!(cfg.editor.completion_min_length, 3, "missing key defaults");
-    assert_eq!(cfg.editor.font_size, Some(16.0));
-    let cfg = parse_config("[editor]\nfont_size = 15.5\n").unwrap();
-    assert_eq!(cfg.editor.font_size, Some(15.5));
-    let cfg = parse_config("[editor]\nfont_size = -2\n").unwrap();
-    assert_eq!(cfg.editor.font_size, None, "invalid sizes follow GTK");
     let cfg = parse_config("[other]\nx = 1\n").unwrap();
     assert_eq!(cfg, Config::default(), "unknown sections are ignored");
     assert!(parse_config("not [valid toml").is_err());

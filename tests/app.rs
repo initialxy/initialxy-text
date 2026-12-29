@@ -739,7 +739,7 @@ fn zoom_reset_uses_configured_default() {
     app.borrow_mut().new_tab();
     {
         let mut app = app.borrow_mut();
-        app.config.editor.font_size = Some(18.0);
+        app.config.editor.monospace_font = Some("DejaVu Sans Mono 18".into());
         app.set_zoom(24.0);
         app.set_zoom(29.0);
         app.reset_zoom();
@@ -750,7 +750,7 @@ fn zoom_reset_uses_configured_default() {
     app.borrow_mut().new_tab();
     {
         let mut app = app.borrow_mut();
-        app.config.editor.font_size = Some(18.0);
+        app.config.editor.monospace_font = Some("DejaVu Sans Mono 18".into());
         app.set_zoom(24.0);
         app.set_zoom(29.0);
     }
@@ -765,7 +765,7 @@ fn zoom_reset_uses_configured_default() {
 }
 
 #[gtk::test]
-fn ruler_tracks_zoom_and_configured_font_size() {
+fn ruler_tracks_zoom_and_configured_font() {
     let app = test_app();
     app.borrow().window.set_default_size(1800, 640);
     app.borrow().window.present();
@@ -791,7 +791,7 @@ fn ruler_tracks_zoom_and_configured_font_size() {
     {
         let mut app = app.borrow_mut();
         // 15 pt = 20 px, preserving the geometry baseline.
-        app.config.editor.font_size = Some(15.0);
+        app.config.editor.monospace_font = Some("DejaVu Sans Mono 15".into());
         app.reset_zoom();
     }
     assert!(pump_until(|| {

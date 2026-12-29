@@ -95,7 +95,7 @@ testable without making `App` the owner of every widget operation.
 | Module | Technical responsibility |
 | --- | --- |
 | `src/appearance.rs` | Single owner for system dark-preference selection of the editor GtkSourceView scheme: drop-in `theme` scheme when installed, else built-in Adwaita/Adwaita-dark; owns the themes search-path install and rescan. |
-| `src/font.rs` | Single font boundary: owns GNOME/GTK settings access and change subscriptions, resolves immutable `FontModel` snapshots (including the optional config `font_size` override), and owns font roles, CSS/Pango conversion, tag/table application, and font-derived metrics. No other module reads live font settings. |
+| `src/font.rs` | Single font boundary: owns GNOME/GTK settings access and change subscriptions, resolves immutable `FontModel` snapshots (including optional config `font` and `monospace_font` overrides), and owns font roles, CSS/Pango conversion, tag/table application, and font-derived metrics. No other module reads live font settings. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |
@@ -118,7 +118,7 @@ testable without making `App` the owner of every widget operation.
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), lexical absolute/relative path helpers for Copy Path and Copy Relative Path, modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
-| `src/config.rs` | TOML parsing/loading for editor settings (including the optional base `font_size` and `theme` name); `themes_dir()` locates drop-in schemes. |
+| `src/config.rs` | TOML parsing/loading for editor settings (including optional `font` and `monospace_font` descriptions and `theme` name); `themes_dir()` locates drop-in schemes. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
 `RenderBatch` retains the flat `RenderOp` stream and the operation range

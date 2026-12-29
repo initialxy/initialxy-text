@@ -9,9 +9,15 @@ pub struct EditorSettings {
     pub ruler: u32,
     pub completion_min_length: usize,
     pub wrap: bool,
-    /// Base font size in points (pt). `None` follows GTK's monospace font,
-    /// then `gtk-font-name`.
-    pub font_size: Option<f64>,
+    /// Optional proportional font description used by Markdown Preview
+    /// prose, for example `"Noto Sans 10"`. Any size is in points (pt).
+    /// `None` follows GNOME's `font-name`, then the system fallback stack.
+    pub font: Option<String>,
+    /// Optional monospace font description used by the editor and preview
+    /// code, for example `"JetBrains Mono 10"`. Any size is in points (pt).
+    /// `None` follows GNOME's `monospace-font-name`, then the system
+    /// fallback stack.
+    pub monospace_font: Option<String>,
     /// Drop-in editor scheme name (`[editor] theme = "my_theme"`
     /// selects `themes/my_theme-light.xml` /
     /// `themes/my_theme-dark.xml`). `None` uses the built-in
@@ -24,7 +30,8 @@ impl Default for EditorSettings {
             ruler: 120,
             completion_min_length: 3,
             wrap: true,
-            font_size: None,
+            font: None,
+            monospace_font: None,
             theme: None,
         }
     }
@@ -83,12 +90,21 @@ pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
         if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) {
             cfg.editor.wrap = w;
         }
-        if let Some(size) = ed
-            .get("font_size")
-            .and_then(|x| x.as_float().or_else(|| x.as_integer().map(|v| v as f64)))
-            .filter(|size| size.is_finite() && *size > 0.0)
+        if let Some(font) = ed
+            .get("font")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|font| !font.is_empty())
         {
-            cfg.editor.font_size = Some(size);
+            cfg.editor.font = Some(font.to_string());
+        }
+        if let Some(font) = ed
+            .get("monospace_font")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|font| !font.is_empty())
+        {
+            cfg.editor.monospace_font = Some(font.to_string());
         }
         if let Some(theme) = ed
             .get("theme")
@@ -127,9 +143,12 @@ pub fn default_config_text() -> String {
         "# initialxy-text configuration — hand-edit, then save the file to apply.\n\
          # The editor follows the system GTK theme; only editor settings live here.\n\
          [editor]\n\
-         # Optional base font size in points (pt); omit to follow GTK's\n\
-         # monospace font.\n\
-         # font_size = 10\n\
+         # Optional proportional font for Markdown Preview, including its\n\
+         # size in points (pt); omit to follow GNOME's font-name.\n\
+         # font = \"Noto Sans 10\"\n\
+         # Optional monospace font for the editor and preview code, including\n\
+         # its size in points (pt); omit to follow GNOME's monospace-font-name.\n\
+         # monospace_font = \"JetBrains Mono 10\"\n\
          # Optional editor syntax-highlighting theme: drop-in GtkSourceView\n\
          # style-scheme files in ~/.config/initialxy-text/themes/, named\n\
          # <theme>-light.xml and/or <theme>-dark.xml. Use\n\

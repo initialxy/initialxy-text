@@ -27,27 +27,59 @@ fn assert_pango_size_close(actual: i32, expected: i32) {
 }
 
 #[test]
-fn configured_font_size_is_converted_from_points() {
+fn configured_fonts_override_system_defaults() {
     let mut config = Config::default();
-    config.editor.font_size = Some(18.0);
-    let model = FontModel::resolve(&config, &FontInputs::default(), None);
+    config.editor.font = Some("Config Sans 12".into());
+    config.editor.monospace_font = Some("Config Mono 18".into());
+    let inputs = FontInputs {
+        font_name: Some("System Sans 11".into()),
+        monospace_font_name: Some("System Mono 10".into()),
+        gtk_font_name: Some("Gtk Sans 9".into()),
+    };
+    let model = FontModel::resolve(&config, &inputs, None);
+
+    assert_eq!(
+        model.family(FontRole::Preview).pango_family(),
+        "Config Sans"
+    );
+    assert_eq!(model.family(FontRole::Editor).pango_family(), "Config Mono");
+    assert_eq!(model.family(FontRole::Code).pango_family(), "Config Mono");
+    // The configured monospace size is the primary shared default.
     assert!((model.default_base_px() - 24.0).abs() < 1e-9);
     assert!((model.base_px() - 24.0).abs() < 1e-9);
+    assert!(model.css().contains("\"Config Sans\""));
+    assert!(model.css().contains("\"Config Mono\""));
 
-    let zoomed = model.with_base_px(30.0);
-    assert!((zoomed.default_base_px() - 24.0).abs() < 1e-9);
-    assert!((zoomed.base_px() - 30.0).abs() < 1e-9);
+    // A proportional configured size is used when no monospace size is
+    // configured, without changing the existing shared-size model.
+    config.editor.monospace_font = None;
+    let model = FontModel::resolve(&config, &inputs, None);
+    assert_eq!(
+        model.family(FontRole::Preview).pango_family(),
+        "Config Sans"
+    );
+    assert_eq!(model.family(FontRole::Editor).pango_family(), "System Mono");
+    assert!((model.default_base_px() - 16.0).abs() < 1e-9);
+
+    config.editor.font = None;
+    config.editor.monospace_font = Some("Config Mono 18".into());
+    let model = FontModel::resolve(&config, &inputs, None);
+    assert_eq!(
+        model.family(FontRole::Preview).pango_family(),
+        "System Sans"
+    );
+    assert_eq!(model.family(FontRole::Editor).pango_family(), "Config Mono");
 }
 
 #[test]
 fn resolution_clamps_default_and_zoomed_sizes() {
     let mut config = Config::default();
-    config.editor.font_size = Some(1.0);
+    config.editor.monospace_font = Some("Mono 1".into());
     let model = FontModel::resolve(&config, &FontInputs::default(), None);
     assert_eq!(model.default_base_px(), 8.0);
     assert_eq!(model.base_px(), 8.0);
 
-    config.editor.font_size = Some(100.0);
+    config.editor.monospace_font = Some("Mono 100".into());
     let model = FontModel::resolve(&config, &FontInputs::default(), None);
     assert_eq!(model.default_base_px(), 32.0);
     assert_eq!(model.with_base_px(1.0).base_px(), 8.0);
@@ -102,7 +134,7 @@ fn resolution_falls_back_to_gtk_size_and_default_families() {
 #[gtk::test]
 fn provider_preserves_zoom_and_config_override_semantics() {
     let mut config = Config::default();
-    config.editor.font_size = Some(18.0);
+    config.editor.monospace_font = Some("DejaVu Sans Mono 18".into());
     let mut provider = FontProvider::new(&config);
     assert!((provider.model().default_base_px() - 24.0).abs() < 1e-9);
 

@@ -52,19 +52,17 @@ headless smoke test that the AppImage launches under Xvfb. Run the
 result with `./dist/initialxy-text-*.AppImage`.
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
-settings — optional base `font_size` in points (pt), ruler, auto-fill
-threshold, line wrap, and an optional `theme` name selecting
-drop-in editor style schemes from
+settings — optional `font` and `monospace_font` descriptions with family
+and optional size in points (pt), ruler, auto-fill threshold, line wrap, and an
+optional `theme` name selecting drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
-`examples/`). Omit `font_size` to follow the
-system GTK monospace font (then `gtk-font-name` as a fallback). The editor
-uses that family; the Markdown Preview follows GTK's `font-name` family
-(with a `system-ui` fallback); preview code uses `monospace-font-name`. The same
-base size scales both panes. Font resolution, family/size typography, and
-font-derived metrics are centralized in `font.rs` through a shared
-provider/model snapshot. Open it from the command palette: `Ctrl+Shift+P` →
-"Preferences: Open Config File". Saving the config file applies it
-immediately.
+`examples/`). For example, `font = "Noto Sans 10"` and
+`monospace_font = "JetBrains Mono 10"` override GNOME's `font-name` and
+`monospace-font-name`. The existing shared base size scales both panes.
+Font resolution, family/size typography, and font-derived metrics are
+centralized in `font.rs` through a shared provider/model snapshot. Open it
+from the command palette: `Ctrl+Shift+P` → "Preferences: Open Config File".
+Saving the config file applies it immediately.
 
 ## Usage
 

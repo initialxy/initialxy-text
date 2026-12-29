@@ -274,15 +274,17 @@ paned:hover { background: @accent_color; }
     }
 
     pub fn reload_config(&mut self) {
-        let old_font_size = self.config.editor.font_size;
+        let old_font = self.config.editor.font.clone();
+        let old_monospace_font = self.config.editor.monospace_font.clone();
         self.config = config::load();
         // A theme edit may add/change drop-in scheme files: rescan so
         // apply_editor_settings picks the new scheme up. Previews
         // resolve the scheme on their next render.
         crate::appearance::apply_theme(self.config.editor.theme.clone());
-        // A changed default establishes a new zoom baseline. Other config
-        // edits preserve a user's current zoom level.
-        let reset_base = old_font_size != self.config.editor.font_size;
+        // A font edit can change the configured size and establishes a new
+        // zoom baseline. Other config edits preserve the current zoom.
+        let reset_base = old_font != self.config.editor.font
+            || old_monospace_font != self.config.editor.monospace_font;
         let config = self.config.clone();
         self.fonts.config_changed(&config, reset_base);
         self.apply_css();
