@@ -274,34 +274,21 @@ paned:hover { background: @accent_color; }
     }
 
     pub fn reload_config(&mut self) {
-        let old_font = self.config.editor.font.clone();
-        let old_monospace_font = self.config.editor.monospace_font.clone();
         self.config = config::load();
         // A theme edit may add/change drop-in scheme files: rescan so
         // apply_editor_settings picks the new scheme up. Previews
         // resolve the scheme on their next render.
         crate::appearance::apply_theme(self.config.editor.theme.clone());
-        // A font edit can change the configured size and establishes a new
-        // zoom baseline. Other config edits preserve the current zoom.
-        let reset_base = old_font != self.config.editor.font
-            || old_monospace_font != self.config.editor.monospace_font;
         let config = self.config.clone();
-        self.fonts.config_changed(&config, reset_base);
+        self.fonts.config_changed(&config);
         self.apply_css();
         self.apply_editor_settings();
     }
 
-    fn default_font_size(&mut self) -> f64 {
-        // Config is public for host/tests; refresh the provider before using
-        // it as a reset baseline so direct config edits cannot go stale.
-        let config = self.config.clone();
-        self.fonts.config_changed(&config, true);
-        self.fonts.model().default_base_px()
-    }
-
-    /// Current shared editor/preview base size in pixels.
+    /// Current editor/code size in pixels. Preview zoom is proportional to
+    /// its own independent default.
     pub fn zoom(&self) -> f64 {
-        self.fonts.model().base_px()
+        self.fonts.zoom()
     }
 
     /// Return an immutable snapshot for constructing or updating a view.
@@ -309,9 +296,25 @@ paned:hover { background: @accent_color; }
         self.fonts.snapshot()
     }
 
+    fn apply_zoom_update(&self) {
+        self.apply_css();
+        self.apply_typography();
+    }
+
+    fn zoom_in(&mut self) {
+        self.fonts.zoom_in();
+        self.apply_zoom_update();
+    }
+
+    fn zoom_out(&mut self) {
+        self.fonts.zoom_out();
+        self.apply_zoom_update();
+    }
+
     pub fn reset_zoom(&mut self) {
-        let size = self.default_font_size();
-        self.set_zoom(size);
+        let config = self.config.clone();
+        self.fonts.reset_zoom(&config);
+        self.apply_zoom_update();
     }
 
     /// Re-apply editor settings after a config reload. Colors remain
@@ -1993,8 +1996,8 @@ paned:hover { background: @accent_color; }
             Action::CommandPalette => self.open_palette(PaletteMode::Commands),
             Action::QuickOpen => self.open_palette(PaletteMode::QuickOpen),
             Action::SetLanguage => self.open_palette(PaletteMode::SetLanguage),
-            Action::ZoomIn => self.set_zoom(self.zoom() + 1.0),
-            Action::ZoomOut => self.set_zoom(self.zoom() - 1.0),
+            Action::ZoomIn => self.zoom_in(),
+            Action::ZoomOut => self.zoom_out(),
             Action::ZoomReset => self.reset_zoom(),
             Action::Fullscreen => self.toggle_fullscreen(),
             Action::Undo => {
@@ -2060,9 +2063,7 @@ paned:hover { background: @accent_color; }
 
     pub fn set_zoom(&mut self, size: f64) {
         self.fonts.set_zoom(size);
-        self.apply_css();
-        // Editors and previews share the provider's current base size.
-        self.apply_typography();
+        self.apply_zoom_update();
     }
     pub(crate) fn toggle_fullscreen(&self) {
         if self.window.is_fullscreen() {

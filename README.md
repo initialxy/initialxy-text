@@ -58,9 +58,11 @@ optional `theme` name selecting drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). For example, `font = "Noto Sans 10"` and
 `monospace_font = "JetBrains Mono 10"` override GNOME's `font-name` and
-`monospace-font-name`. The existing shared base size scales both panes.
-Font resolution, family/size typography, and font-derived metrics are
-centralized in `font.rs` through a shared provider/model snapshot. Open it
+`monospace-font-name`. `font` controls only Markdown Preview prose;
+`monospace_font` controls the editor and inline/fenced preview code. Their
+family and size fallbacks are independent, while zoom scales both roles
+proportionally. Font resolution, family/size typography, and font-derived
+metrics are centralized in `font.rs` through a shared provider/model snapshot. Open it
 from the command palette: `Ctrl+Shift+P` → "Preferences: Open Config File".
 Saving the config file applies it immediately.
 

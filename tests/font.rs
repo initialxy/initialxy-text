@@ -26,11 +26,18 @@ fn assert_pango_size_close(actual: i32, expected: i32) {
     );
 }
 
+fn assert_size_close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() < 1e-9,
+        "font size {actual} should match {expected}"
+    );
+}
+
 #[test]
-fn configured_fonts_override_system_defaults() {
+fn configured_fonts_are_independent_by_role() {
     let mut config = Config::default();
-    config.editor.font = Some("Config Sans 12".into());
-    config.editor.monospace_font = Some("Config Mono 18".into());
+    config.editor.font = Some("IBM Plex Sans 12".into());
+    config.editor.monospace_font = Some("JetBrains Mono 18".into());
     let inputs = FontInputs {
         font_name: Some("System Sans 11".into()),
         monospace_font_name: Some("System Mono 10".into()),
@@ -40,50 +47,63 @@ fn configured_fonts_override_system_defaults() {
 
     assert_eq!(
         model.family(FontRole::Preview).pango_family(),
-        "Config Sans"
+        "IBM Plex Sans"
     );
-    assert_eq!(model.family(FontRole::Editor).pango_family(), "Config Mono");
-    assert_eq!(model.family(FontRole::Code).pango_family(), "Config Mono");
-    // The configured monospace size is the primary shared default.
-    assert!((model.default_base_px() - 24.0).abs() < 1e-9);
-    assert!((model.base_px() - 24.0).abs() < 1e-9);
-    assert!(model.css().contains("\"Config Sans\""));
-    assert!(model.css().contains("\"Config Mono\""));
+    assert_eq!(
+        model.family(FontRole::Editor).pango_family(),
+        "JetBrains Mono"
+    );
+    assert_eq!(
+        model.family(FontRole::Code).pango_family(),
+        "JetBrains Mono"
+    );
+    assert_size_close(model.default_base_px(FontRole::Preview), 16.0);
+    assert_size_close(model.default_base_px(FontRole::Editor), 24.0);
+    assert_size_close(model.default_base_px(FontRole::Code), 24.0);
+    assert_size_close(model.base_px(FontRole::Preview), 16.0);
+    assert_size_close(model.base_px(FontRole::Editor), 24.0);
+    assert!(model.css().contains("font-size: 16px"));
+    assert!(model.css().contains("font-size: 24px"));
 
-    // A proportional configured size is used when no monospace size is
-    // configured, without changing the existing shared-size model.
+    // Configuring only preview prose must not change editor/code sizing.
     config.editor.monospace_font = None;
     let model = FontModel::resolve(&config, &inputs, None);
-    assert_eq!(
-        model.family(FontRole::Preview).pango_family(),
-        "Config Sans"
-    );
+    assert_size_close(model.base_px(FontRole::Preview), 16.0);
+    assert_size_close(model.base_px(FontRole::Editor), 40.0 / 3.0);
     assert_eq!(model.family(FontRole::Editor).pango_family(), "System Mono");
-    assert!((model.default_base_px() - 16.0).abs() < 1e-9);
 
+    // Configuring only monospace must not change preview prose sizing.
     config.editor.font = None;
-    config.editor.monospace_font = Some("Config Mono 18".into());
+    config.editor.monospace_font = Some("JetBrains Mono 18".into());
     let model = FontModel::resolve(&config, &inputs, None);
+    assert_size_close(model.base_px(FontRole::Preview), 44.0 / 3.0);
+    assert_size_close(model.base_px(FontRole::Editor), 24.0);
     assert_eq!(
         model.family(FontRole::Preview).pango_family(),
         "System Sans"
     );
-    assert_eq!(model.family(FontRole::Editor).pango_family(), "Config Mono");
 }
 
 #[test]
 fn resolution_clamps_default_and_zoomed_sizes() {
     let mut config = Config::default();
-    config.editor.monospace_font = Some("Mono 1".into());
-    let model = FontModel::resolve(&config, &FontInputs::default(), None);
-    assert_eq!(model.default_base_px(), 8.0);
-    assert_eq!(model.base_px(), 8.0);
-
+    config.editor.font = Some("Sans 1".into());
     config.editor.monospace_font = Some("Mono 100".into());
     let model = FontModel::resolve(&config, &FontInputs::default(), None);
-    assert_eq!(model.default_base_px(), 32.0);
-    assert_eq!(model.with_base_px(1.0).base_px(), 8.0);
-    assert_eq!(model.with_base_px(100.0).base_px(), 32.0);
+    assert_eq!(model.default_base_px(FontRole::Preview), 8.0);
+    assert_eq!(model.default_base_px(FontRole::Editor), 32.0);
+    assert_eq!(model.base_px(FontRole::Preview), 8.0);
+    assert_eq!(model.base_px(FontRole::Editor), 32.0);
+    assert_eq!(model.with_base_px(1.0).base_px(FontRole::Editor), 8.0);
+    assert_eq!(model.with_base_px(100.0).base_px(FontRole::Editor), 32.0);
+
+    config.editor.font = Some("Sans 100".into());
+    config.editor.monospace_font = Some("Mono 1".into());
+    let model = FontModel::resolve(&config, &FontInputs::default(), None);
+    assert_eq!(model.default_base_px(FontRole::Preview), 32.0);
+    assert_eq!(model.default_base_px(FontRole::Editor), 8.0);
+    assert_eq!(model.with_base_px(100.0).base_px(FontRole::Preview), 32.0);
+    assert_eq!(model.with_base_px(100.0).base_px(FontRole::Editor), 32.0);
 }
 
 #[test]
@@ -95,8 +115,9 @@ fn resolution_uses_one_snapshot_for_all_font_roles() {
     };
     let model = FontModel::resolve(&Config::default(), &inputs, None);
 
-    // 10 pt at the editor's 96 DPI baseline is 13 1/3 px.
-    assert!((model.default_base_px() - 13.333333333333334).abs() < 1e-9);
+    // Each system font retains its own point-to-pixel size.
+    assert_size_close(model.default_base_px(FontRole::Editor), 40.0 / 3.0);
+    assert_size_close(model.default_base_px(FontRole::Preview), 44.0 / 3.0);
     assert_eq!(
         model.family(FontRole::Editor).pango_family(),
         "DejaVu Sans Mono"
@@ -110,7 +131,11 @@ fn resolution_uses_one_snapshot_for_all_font_roles() {
     let css = model.css();
     assert!(css.contains("\"DejaVu Sans Mono\""));
     assert!(css.contains("Cantarell"));
-    assert!(css.contains(&format!("font-size: {}px", model.base_px())));
+    assert!(css.contains(&format!("font-size: {}px", model.base_px(FontRole::Editor))));
+    assert!(css.contains(&format!(
+        "font-size: {}px",
+        model.base_px(FontRole::Preview)
+    )));
 }
 
 #[test]
@@ -121,7 +146,8 @@ fn resolution_falls_back_to_gtk_size_and_default_families() {
     };
     let model = FontModel::resolve(&Config::default(), &inputs, None);
 
-    assert!((model.default_base_px() - 12.0).abs() < 1e-9);
+    assert_size_close(model.default_base_px(FontRole::Editor), 12.0);
+    assert_size_close(model.default_base_px(FontRole::Preview), 12.0);
     assert_eq!(
         model.family(FontRole::Editor).pango_family(),
         "JetBrains Mono"
@@ -132,22 +158,30 @@ fn resolution_falls_back_to_gtk_size_and_default_families() {
 }
 
 #[gtk::test]
-fn provider_preserves_zoom_and_config_override_semantics() {
+fn provider_preserves_independent_defaults_during_zoom_and_reload() {
     let mut config = Config::default();
+    config.editor.font = Some("DejaVu Sans 12".into());
     config.editor.monospace_font = Some("DejaVu Sans Mono 18".into());
     let mut provider = FontProvider::new(&config);
-    assert!((provider.model().default_base_px() - 24.0).abs() < 1e-9);
+    assert_size_close(provider.model().default_base_px(FontRole::Editor), 24.0);
+    assert_size_close(provider.model().default_base_px(FontRole::Preview), 16.0);
 
     provider.set_zoom(30.0);
-    provider.config_changed(&config, false);
-    assert!((provider.model().base_px() - 30.0).abs() < 1e-9);
+    assert_size_close(provider.model().base_px(FontRole::Editor), 30.0);
+    assert_size_close(provider.model().base_px(FontRole::Preview), 20.0);
 
-    provider.config_changed(&config, true);
-    assert!((provider.model().base_px() - 24.0).abs() < 1e-9);
+    provider.config_changed(&config);
+    assert_size_close(provider.model().base_px(FontRole::Editor), 30.0);
+    assert_size_close(provider.model().base_px(FontRole::Preview), 20.0);
+
+    provider.reset_zoom(&config);
+    assert_size_close(provider.model().base_px(FontRole::Editor), 24.0);
+    assert_size_close(provider.model().base_px(FontRole::Preview), 16.0);
 
     provider.set_zoom(30.0);
     provider.system_changed(&config);
-    assert!((provider.model().base_px() - 30.0).abs() < 1e-9);
+    assert_size_close(provider.model().base_px(FontRole::Editor), 30.0);
+    assert_size_close(provider.model().base_px(FontRole::Preview), 20.0);
 }
 
 #[gtk::test]
@@ -242,11 +276,11 @@ fn app_applies_one_font_model_to_editor_and_preview() {
             model.family(FontRole::Code).pango_family()
         );
     }
-    for &(name, factor) in PREVIEW_SIZED_TAGS {
+    for &(name, role, factor) in PREVIEW_SIZED_TAGS {
         let tag = table
             .lookup(name)
             .unwrap_or_else(|| panic!("missing {name} tag"));
-        assert_eq!(tag.property::<i32>("size"), model.size_units(factor));
+        assert_eq!(tag.property::<i32>("size"), model.size_units(role, factor));
     }
 
     let _ = std::fs::remove_file(path);

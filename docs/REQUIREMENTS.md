@@ -143,22 +143,23 @@ layout and typography; there is no app-level theme or light/dark toggle.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
   matching). Monospace with the optional `monospace_font` config description
-  (family and size in points), overriding GNOME's `monospace-font-name`.
-  The existing shared base size and `Ctrl+=`/`-`/`0` zoom behavior are
-  retained; line spacing scales with the base size. The shared font provider
-  owns resolution and application. Ghost auto-fill text is dimmed only
-  (reduced opacity, no custom hue).
-- **Markdown preview** — base text uses the same effective base font size
-  as the editor. Its family priority is the optional `font` config value,
-  GNOME's `font-name`, then `system-ui`; the editor and inline/fenced code
-  use `monospace_font`, GNOME's `monospace-font-name`, then the generic
-  monospace fallback. Setting all applicable families to the same family
-  makes both panes share it. Body text and
-  fenced code share a 1.65× base-size line height, with font metrics compensating
-  for their different families. Headings scale at 1.9/1.5/1.3/1.1×,
-  code blocks use the base size, and table text uses the base size. Tables
-  use native `GtkGrid` cells with wrapping, scheme-derived header and
-  border styling, and padding proportional to the base size. Inline code
+  (family and optional size in points), overriding GNOME's
+  `monospace-font-name`. Editor and inline/fenced preview code share this
+  monospace role and its independent size. `Ctrl+=`/`-`/`0` zoom scales
+  each font role proportionally; line spacing scales with that role's size.
+  The shared font provider owns resolution and application. Ghost auto-fill
+  text is dimmed only (reduced opacity, no custom hue).
+- **Markdown preview** — prose uses the optional `font` config value,
+  GNOME's `font-name`, then `system-ui`, with its own independent size
+  fallback. The editor and inline/fenced code use `monospace_font`, GNOME's
+  `monospace-font-name`, then the generic monospace fallback, with a separate
+  size fallback. Neither configured family nor size affects the other role.
+  Body text and fenced code each use a 1.65× line height based on their own
+  role size, with font metrics compensating for their different families.
+  Headings scale at 1.9/1.5/1.3/1.1× of the prose size, while inline and
+  fenced code use the monospace size. Table text and padding use the prose
+  size. Tables use native `GtkGrid` cells with wrapping, scheme-derived header
+  and border styling, and padding proportional to the prose size. Inline code
   and code-panel backgrounds, table header backgrounds, and table borders
   use a 10% foreground tint; inline code text uses `def:statement`.
   Horizontal rules reserve symmetric layout spacing through a zoom-aware
@@ -209,15 +210,17 @@ wrap = true          # wrap long lines (WordChar); false = horizontal scroll
 Pango-style descriptions such as `font = "Noto Sans 10"` and
 `monospace_font = "JetBrains Mono 10"`. They directly override GNOME's
 `font-name` and `monospace-font-name`; sizes are in points (pt), converted
-to pixels using 1 pt = 96/72 px. The existing single shared base-size model
-is retained: configured monospace size is primary, then configured
-proportional size, followed by the system monospace size and GTK's fallback. Headings,
-line spacing, code, and table padding scale with that base size. `Ctrl+0`
-resets zoom to the configured/system default, with the existing 8–32 px
+to pixels using 1 pt = 96/72 px. The settings are independent: `font`
+controls only Markdown Preview prose, while `monospace_font` controls the
+editor and inline/fenced preview code. Each role uses configured size first,
+then its corresponding GNOME size, then GTK's size and the default. If a
+configured description omits its size, the corresponding system size remains
+the fallback. Zoom is one proportional factor applied to each role's own
+default, so it never makes either configured size override the other; `Ctrl+0`
+restores both role defaults. Each resolved role retains the existing 8–32 px
 clamp. `font.rs` resolves these inputs into one immutable font model;
 config reloads, system font changes, and zoom update the snapshot distributed
-to editors, previews, and tables. A font edit establishes a new zoom baseline;
-unrelated config edits preserve the current zoom.
+to editors, previews, and tables. Config reloads preserve proportional zoom.
 
 **Line wrap**: long lines wrap by default (`WrapMode::WordChar`);
 `[editor] wrap = false` switches to horizontal scrolling instead.

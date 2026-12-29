@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 fn test_model(size: f64) -> FontModel {
-    FontModel::resolve(&Config::default(), &FontInputs::default(), Some(size))
+    FontModel::resolve(&Config::default(), &FontInputs::default(), None).with_base_px(size)
 }
 
 #[allow(deprecated)]
@@ -28,7 +28,10 @@ fn preview_typography() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &model);
     let table = tab.buffer.tag_table();
     let body = table.lookup("body").expect("body tag");
-    assert_eq!(body.property::<i32>("size"), model.size_units(1.0));
+    assert_eq!(
+        body.property::<i32>("size"),
+        model.size_units(FontRole::Preview, 1.0)
+    );
     let code = table.lookup("code").expect("code tag");
     assert!(
         code.is_background_set(),
@@ -37,8 +40,13 @@ fn preview_typography() {
     let codeblock = table.lookup("codeblock").expect("codeblock tag");
     assert_eq!(
         codeblock.property::<i32>("size"),
-        body.property::<i32>("size"),
-        "codeblock must use the same base size as the editor"
+        model.size_units(FontRole::Code, 1.0),
+        "codeblock must use the monospace size"
+    );
+    assert_eq!(
+        code.property::<i32>("size"),
+        model.size_units(FontRole::Code, 1.0),
+        "inline code must use the monospace size"
     );
     assert_eq!(codeblock.property::<i32>("left-margin"), 48);
     assert!(
@@ -65,13 +73,13 @@ fn preview_typography() {
         let model = test_model(body_size);
         tab.set_typography(&model);
         let table = tab.buffer.tag_table();
-        for &(name, factor) in PREVIEW_SIZED_TAGS {
+        for &(name, role, factor) in PREVIEW_SIZED_TAGS {
             let tag = table
                 .lookup(name)
                 .unwrap_or_else(|| panic!("missing {name} tag"));
             assert_eq!(
                 tag.property::<i32>("size"),
-                model.size_units(factor),
+                model.size_units(role, factor),
                 "wrong size for {name} at {body_size}"
             );
         }
@@ -94,6 +102,33 @@ fn preview_typography() {
             (body_padding.0 + extra.0, body_padding.1 + extra.1)
         );
     }
+}
+
+#[gtk::test]
+fn preview_prose_and_code_sizes_are_independent() {
+    let mut config = Config::default();
+    config.editor.font = Some("IBM Plex Sans 12".into());
+    config.editor.monospace_font = Some("JetBrains Mono 18".into());
+    let model = FontModel::resolve(&config, &FontInputs::default(), None);
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &model);
+    let table = tab.buffer.tag_table();
+    let body = table.lookup("body").expect("body tag");
+    let code = table.lookup("code").expect("code tag");
+    let codeblock = table.lookup("codeblock").expect("codeblock tag");
+
+    assert_eq!(
+        body.property::<i32>("size"),
+        model.size_units(FontRole::Preview, 1.0)
+    );
+    assert_eq!(
+        code.property::<i32>("size"),
+        model.size_units(FontRole::Code, 1.0)
+    );
+    assert_eq!(
+        codeblock.property::<i32>("size"),
+        model.size_units(FontRole::Code, 1.0)
+    );
+    assert_ne!(body.property::<i32>("size"), code.property::<i32>("size"));
 }
 
 #[gtk::test]

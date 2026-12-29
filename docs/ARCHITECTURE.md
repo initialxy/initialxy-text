@@ -70,10 +70,11 @@ and installs the key, close, and external-change handlers. The `App` is
 shared as `Rc<RefCell<App>>`; each controller callback that needs the host
 captures a `Weak<RefCell<App>>` rather than a strong reference.
 `App::new` installs its weak self before `Composition::ensure_window` calls
-`wire_ui()` to install the remaining UI callbacks. Font resolution is delegated
-to `font.rs`: `App` owns one `FontProvider`, which owns the live settings handles
-and current immutable `FontModel`. Config reloads, system font changes, and zoom
-produce a new snapshot that is distributed to editors, previews, and tables.
+`wire_ui()` to install the remaining UI callbacks. Font resolution and zoom
+stepping/reset are delegated to `font.rs`: `App` owns one `FontProvider`, which
+owns the live settings handles and current immutable `FontModel`. Config reloads,
+system font changes, and zoom produce a new snapshot that `App` distributes to
+editors, previews, and tables without performing typography calculations.
 
 ### State and widget ownership
 
@@ -95,7 +96,7 @@ testable without making `App` the owner of every widget operation.
 | Module | Technical responsibility |
 | --- | --- |
 | `src/appearance.rs` | Single owner for system dark-preference selection of the editor GtkSourceView scheme: drop-in `theme` scheme when installed, else built-in Adwaita/Adwaita-dark; owns the themes search-path install and rescan. |
-| `src/font.rs` | Single font boundary: owns GNOME/GTK settings access and change subscriptions, resolves immutable `FontModel` snapshots (including optional config `font` and `monospace_font` overrides), and owns font roles, CSS/Pango conversion, tag/table application, and font-derived metrics. No other module reads live font settings. |
+| `src/font.rs` | Single font boundary: owns GNOME/GTK settings access and change subscriptions, resolves immutable `FontModel` snapshots with independent preview-prose and editor/code defaults (including optional config `font` and `monospace_font` overrides), and owns font roles, proportional zoom, CSS/Pango conversion, tag/table application, and font-derived metrics. No other module reads live font settings. |
 | `src/commands.rs` | Typed `Action`, `CommandDef` metadata, `COMMANDS`, and typed `PaletteTarget` destinations. |
 | `src/keys.rs` | Keyval-based hotkey/chord dispatch (matches the raw keyval, not the produced character, so hotkeys work on non-Latin layouts); `App::handle_key` delegates here. |
 | `src/workspace.rs` | Pure binary pane tree, leaf/tab identity, split/merge, focus, and navigation calculations. |

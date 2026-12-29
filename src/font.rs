@@ -15,6 +15,7 @@ const PX_PER_PT: f64 = 96.0 / 72.0;
 const DEFAULT_FONT_SIZE_PX: f64 = 13.0;
 const MIN_FONT_SIZE_PX: f64 = 8.0;
 const MAX_FONT_SIZE_PX: f64 = 32.0;
+const ZOOM_STEP_PX: f64 = 1.0;
 const GNOME_INTERFACE_SCHEMA: &str = "org.gnome.desktop.interface";
 const FONT_NAME_KEY: &str = "font-name";
 const MONOSPACE_FONT_KEY: &str = "monospace-font-name";
@@ -30,15 +31,17 @@ const RULE_SPACING_RATIO: f64 = 0.60;
 const TABLE_VERTICAL_PADDING_RATIO: f64 = 0.45;
 const TABLE_HORIZONTAL_PADDING_RATIO: f64 = 0.60;
 
-/// Size-bearing preview tags and their scale relative to the body size.
-pub const PREVIEW_SIZED_TAGS: &[(&str, f64)] = &[
-    ("body", 1.0),
-    ("rule", 1.0),
-    ("h1", 1.9),
-    ("h2", 1.5),
-    ("h3", 1.3),
-    ("h4", 1.1),
-    ("codeblock", 1.0),
+/// Size-bearing preview tags, their font role, and scale relative to that
+/// role's base size.
+pub const PREVIEW_SIZED_TAGS: &[(&str, FontRole, f64)] = &[
+    ("body", FontRole::Preview, 1.0),
+    ("rule", FontRole::Preview, 1.0),
+    ("h1", FontRole::Preview, 1.9),
+    ("h2", FontRole::Preview, 1.5),
+    ("h3", FontRole::Preview, 1.3),
+    ("h4", FontRole::Preview, 1.1),
+    ("code", FontRole::Code, 1.0),
+    ("codeblock", FontRole::Code, 1.0),
 ];
 
 /// Font roles understood by the shared model.
@@ -121,8 +124,11 @@ pub struct FontInputs {
 /// An immutable, complete typography snapshot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FontModel {
-    default_base_px: f64,
-    base_px: f64,
+    // Editor and preview code share the monospace role, but its size is
+    // completely independent of the preview prose size.
+    monospace_default_px: f64,
+    prose_default_px: f64,
+    zoom_factor: f64,
     editor: FontFamily,
     preview: FontFamily,
     code: FontFamily,
@@ -130,64 +136,85 @@ pub struct FontModel {
 
 impl FontModel {
     /// Resolve a snapshot from raw system font names and configuration.
-    /// `base_px` optionally preserves the current zoom; `None` selects the
-    /// newly resolved default base size.
-    pub fn resolve(config: &Config, inputs: &FontInputs, base_px: Option<f64>) -> Self {
-        // Config values are direct overrides for the corresponding GNOME
-        // font names. Keep parsing and typography policy in this module.
+    /// `zoom_factor` optionally preserves the current proportional zoom;
+    /// `None` selects both configured/system defaults.
+    pub fn resolve(config: &Config, inputs: &FontInputs, zoom_factor: Option<f64>) -> Self {
         let system_monospace = parse_optional_font(inputs.monospace_font_name.as_deref());
         let system_prose = parse_optional_font(inputs.font_name.as_deref());
         let gtk_font = parse_optional_font(inputs.gtk_font_name.as_deref());
         let configured_monospace = parse_optional_font(config.editor.monospace_font.as_deref());
         let configured_prose = parse_optional_font(config.editor.font.as_deref());
 
-        // The model retains one shared base size. Prefer configured sizes,
-        // then the existing system monospace/GTK fallback.
-        let default_base_px = configured_monospace
+        // Each role has its own family and size fallback chain. In
+        // particular, preview prose never participates in editor sizing.
+        let monospace_default_px = configured_monospace
             .as_ref()
             .and_then(|font| font.size_px)
-            .or_else(|| configured_prose.as_ref().and_then(|font| font.size_px))
             .or_else(|| system_monospace.as_ref().and_then(|font| font.size_px))
             .or_else(|| gtk_font.as_ref().and_then(|font| font.size_px))
             .unwrap_or(DEFAULT_FONT_SIZE_PX);
-        let default_base_px = clamp_font_size(default_base_px);
-        let base_px = base_px.map(clamp_font_size).unwrap_or(default_base_px);
+        let prose_default_px = configured_prose
+            .as_ref()
+            .and_then(|font| font.size_px)
+            .or_else(|| system_prose.as_ref().and_then(|font| font.size_px))
+            .or_else(|| gtk_font.as_ref().and_then(|font| font.size_px))
+            .unwrap_or(DEFAULT_FONT_SIZE_PX);
+        let zoom_factor = zoom_factor
+            .filter(|factor| factor.is_finite() && *factor > 0.0)
+            .unwrap_or(1.0);
 
-        let monospace = configured_monospace.or(system_monospace);
-        let prose = configured_prose.or(system_prose);
-        let monospace_family = monospace
+        let monospace_family = configured_monospace
             .as_ref()
             .and_then(|font| font.family.clone())
+            .or_else(|| {
+                system_monospace
+                    .as_ref()
+                    .and_then(|font| font.family.clone())
+            })
             .unwrap_or_else(|| "JetBrains Mono".to_string());
-        let prose_family = prose
+        let prose_family = configured_prose
             .as_ref()
             .and_then(|font| font.family.clone())
+            .or_else(|| system_prose.as_ref().and_then(|font| font.family.clone()))
             .unwrap_or_else(|| "system-ui".to_string());
-        let code_family = monospace
+        let code_family = configured_monospace
             .as_ref()
             .and_then(|font| font.family.clone())
+            .or_else(|| {
+                system_monospace
+                    .as_ref()
+                    .and_then(|font| font.family.clone())
+            })
             .unwrap_or_else(|| "monospace".to_string());
 
         Self {
-            default_base_px,
-            base_px,
+            monospace_default_px: clamp_font_size(monospace_default_px),
+            prose_default_px: clamp_font_size(prose_default_px),
+            zoom_factor,
             editor: FontFamily::new(monospace_family, EDITOR_FALLBACKS),
             preview: FontFamily::new(prose_family, PREVIEW_FALLBACKS),
             code: FontFamily::new(code_family, &[]),
         }
     }
 
-    pub fn default_base_px(&self) -> f64 {
-        self.default_base_px
+    pub fn default_base_px(&self, role: FontRole) -> f64 {
+        match role {
+            FontRole::Editor | FontRole::Code => self.monospace_default_px,
+            FontRole::Preview => self.prose_default_px,
+        }
     }
 
-    pub fn base_px(&self) -> f64 {
-        self.base_px
+    pub fn base_px(&self, role: FontRole) -> f64 {
+        clamp_font_size(self.default_base_px(role) * self.zoom_factor)
     }
 
+    /// Set the editor/code size, applying the same proportional zoom to
+    /// preview prose without making either configured default depend on the
+    /// other role.
     pub fn with_base_px(&self, base_px: f64) -> Self {
+        let base_px = clamp_font_size(base_px);
         let mut model = self.clone();
-        model.base_px = clamp_font_size(base_px);
+        model.zoom_factor = base_px / model.monospace_default_px;
         model
     }
 
@@ -206,42 +233,43 @@ impl FontModel {
             FontRole::Preview => &self.preview,
             FontRole::Code => &self.code,
         };
-        font_description(family, self.base_px * scale)
+        font_description(family, self.base_px(role) * scale)
     }
 
     /// Convert a scaled pixel size to the `size` property used by GtkTextTag.
     /// GTK text tags express this property in Pango points, unlike the
     /// absolute-pixel descriptions used for metrics and table labels.
-    pub fn size_units(&self, scale: f64) -> i32 {
-        (pango::SCALE as f64 * self.base_px * scale * 0.75) as i32
+    pub fn size_units(&self, role: FontRole, scale: f64) -> i32 {
+        (pango::SCALE as f64 * self.base_px(role) * scale * 0.75) as i32
     }
 
     pub fn editor_line_padding(&self) -> (i32, i32) {
-        let padding = (self.base_px * EDITOR_LINE_PADDING_FACTOR).round() as i32;
+        let padding = (self.base_px(FontRole::Editor) * EDITOR_LINE_PADDING_FACTOR).round() as i32;
         (padding, padding)
     }
 
     /// Calculate preview line padding from the resolved role's actual Pango
-    /// metrics, targeting the shared preview line height.
+    /// metrics, targeting that role's line height.
     pub fn line_padding(&self, context: &pango::Context, role: FontRole, scale: f64) -> (i32, i32) {
         let description = self.description(role, scale);
         let metrics = context.metrics(Some(&description), None);
         let natural = ((metrics.ascent() + metrics.descent()) as f64 / pango::SCALE as f64).round();
-        let target = (self.base_px * scale * PREVIEW_LINE_HEIGHT).round();
+        let target = (self.base_px(role) * scale * PREVIEW_LINE_HEIGHT).round();
         let extra = (target - natural).max(0.0) as i32;
         (extra / 2, extra - extra / 2)
     }
 
     pub fn rule_padding(&self) -> (i32, i32) {
-        let spacing = (self.base_px * RULE_SPACING_RATIO).round() as i32;
+        let spacing = (self.base_px(FontRole::Preview) * RULE_SPACING_RATIO).round() as i32;
         (spacing, spacing)
     }
 
-    /// Table cell padding derived from the shared base size.
+    /// Table cell padding derived from the preview prose size.
     pub fn table_padding(&self) -> (i32, i32) {
+        let base_px = self.base_px(FontRole::Preview);
         (
-            (self.base_px * TABLE_VERTICAL_PADDING_RATIO).round() as i32,
-            (self.base_px * TABLE_HORIZONTAL_PADDING_RATIO).round() as i32,
+            (base_px * TABLE_VERTICAL_PADDING_RATIO).round() as i32,
+            (base_px * TABLE_HORIZONTAL_PADDING_RATIO).round() as i32,
         )
     }
 
@@ -270,9 +298,9 @@ impl FontModel {
     pub fn apply_preview(&self, view: &gtk::TextView, table: &gtk::TextTagTable) {
         view.pango_context()
             .set_font_description(&self.description(FontRole::Preview, 1.0));
-        for &(name, factor) in PREVIEW_SIZED_TAGS {
+        for &(name, role, factor) in PREVIEW_SIZED_TAGS {
             if let Some(tag) = table.lookup(name) {
-                tag.set_property("size", self.size_units(factor));
+                tag.set_property("size", self.size_units(role, factor));
             }
         }
         if let Some(tag) = table.lookup("body") {
@@ -324,12 +352,13 @@ impl FontModel {
 .quick-start-label {{ font-size: 15px; }}
 .quick-start-key {{ font-size: 12px; }}
 .quick-start-plus {{ font-size: 11px; }}
-.editor-view {{ font-family: {editor}; font-size: {base}px; }}
-.preview-view {{ font-family: {preview}; font-size: {base}px; }}
+.editor-view {{ font-family: {editor}; font-size: {editor_size}px; }}
+.preview-view {{ font-family: {preview}; font-size: {preview_size}px; }}
 "#,
             editor = self.editor.css_stack(),
             preview = self.preview.css_stack(),
-            base = self.base_px,
+            editor_size = self.base_px(FontRole::Editor),
+            preview_size = self.base_px(FontRole::Preview),
         )
     }
 }
@@ -412,23 +441,46 @@ impl FontProvider {
         self.model.clone()
     }
 
+    /// Current editor/code size in pixels; preview zoom is proportional to
+    /// its own independent default.
+    pub fn zoom(&self) -> f64 {
+        self.model.base_px(FontRole::Editor)
+    }
+
     pub fn set_zoom(&mut self, size: f64) {
         self.model = self.model.with_base_px(size);
     }
 
-    /// Re-resolve after a config change. `reset_base` selects the new default;
-    /// otherwise the current zoom is preserved.
-    pub fn config_changed(&mut self, config: &Config, reset_base: bool) {
-        let base = (!reset_base).then(|| self.model.base_px());
-        let model = self.resolve(config, base);
-        self.model = model;
+    pub fn zoom_in(&mut self) {
+        self.adjust_zoom(ZOOM_STEP_PX);
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.adjust_zoom(-ZOOM_STEP_PX);
+    }
+
+    fn adjust_zoom(&mut self, delta: f64) {
+        self.set_zoom(self.zoom() + delta);
+    }
+
+    /// Re-resolve after a config change while preserving proportional zoom.
+    /// Each role's new default is resolved independently.
+    pub fn config_changed(&mut self, config: &Config) {
+        let zoom_factor = self.model.zoom_factor;
+        self.model = self.resolve(config, Some(zoom_factor));
+    }
+
+    /// Reset both roles to their own configured/system defaults.
+    pub fn reset_zoom(&mut self, config: &Config) {
+        self.model = self.resolve(config, None);
     }
 
     /// Preserve the existing policy: without a config override, a system font
-    /// change establishes a new default; with an override, preserve the size.
+    /// change establishes new defaults; with an override, preserve the zoom.
     pub fn system_changed(&mut self, config: &Config) {
-        let reset_base = config.editor.font.is_none() && config.editor.monospace_font.is_none();
-        self.config_changed(config, reset_base);
+        let reset_zoom = config.editor.font.is_none() && config.editor.monospace_font.is_none();
+        let zoom_factor = (!reset_zoom).then_some(self.model.zoom_factor);
+        self.model = self.resolve(config, zoom_factor);
     }
 
     /// Subscribe to both GNOME font keys and GTK's font fallback.
@@ -443,9 +495,9 @@ impl FontProvider {
         }
     }
 
-    fn resolve(&self, config: &Config, base_px: Option<f64>) -> FontModel {
+    fn resolve(&self, config: &Config, zoom_factor: Option<f64>) -> FontModel {
         let inputs = read_font_inputs(&self.system, &self.gtk);
-        FontModel::resolve(config, &inputs, base_px)
+        FontModel::resolve(config, &inputs, zoom_factor)
     }
 }
 

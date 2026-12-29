@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn test_model(size: f64) -> FontModel {
-    FontModel::resolve(&Config::default(), &FontInputs::default(), Some(size))
+    FontModel::resolve(&Config::default(), &FontInputs::default(), None).with_base_px(size)
 }
 
 #[gtk::test]

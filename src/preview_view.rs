@@ -981,8 +981,8 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 // from the editor's style scheme (never hardcoded). FontModel applies
 // family, size, and line metrics separately to GTK's tag table.
 // `body` first: tags added later have higher priority, so headings and
-// inline styles must come after it. Inline `code` sets no size on
-// purpose: it inherits the enclosing heading/body size.
+// inline styles must come after it. FontModel gives inline code its own
+// monospace size instead of inheriting the surrounding prose size.
 fn make_tags(buffer: &gtk::TextBuffer) {
     let mk = |name: &str, props: &[(&str, &dyn glib::value::ToValue)]| {
         buffer
@@ -1008,7 +1008,7 @@ fn make_tags(buffer: &gtk::TextBuffer) {
     m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
     let panel_hex = palette.panel_background.as_ref().map(hex_color);
     // Inline code uses the code-panel tint and statement foreground;
-    // FontModel supplies its monospace family and inherited size.
+    // FontModel supplies its monospace family and independent size.
     let code_fg = palette.inline_code_foreground.as_ref().map(hex_color);
     let code = match (&panel_hex, &code_fg) {
         (Some(bg), Some(fg)) => mk(

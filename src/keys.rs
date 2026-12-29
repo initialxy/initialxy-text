@@ -292,17 +292,17 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             return true;
         }
         if keyval == gtk::gdk::Key::equal || keyval == gtk::gdk::Key::plus {
-            app.set_zoom(app.zoom() + 1.0);
+            app.run_action(Action::ZoomIn);
             return true;
         }
         if keyval == gtk::gdk::Key::minus {
-            app.set_zoom(app.zoom() - 1.0);
+            app.run_action(Action::ZoomOut);
             return true;
         }
         // Numpad 0 is an alias for top-row 0; KP_1..KP_9 keep their
         // current (unbound) behavior instead of switching tabs.
         if digit(keyval) == Some(0) || keyval == gtk::gdk::Key::KP_0 {
-            app.reset_zoom();
+            app.run_action(Action::ZoomReset);
             return true;
         }
         if let Some(n) = digit(keyval).filter(|n| (1..=9).contains(n)) {

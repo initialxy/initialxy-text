@@ -20,16 +20,17 @@
 
 [editor]
 
-# Proportional font for Markdown Preview body text, including its
+# Proportional font for Markdown Preview body text only, including its
 # optional size in points (pt), for example "Noto Sans 10".
-# This overrides GNOME's `font-name` when set.
+# This overrides GNOME's `font-name` when set and never changes editor/code
+# sizing.
 # font = "Noto Sans 10"
 
-# Monospace font for the editor and Markdown Preview code, including its
-# optional size in points (pt), for example "JetBrains Mono 10".
-# This overrides GNOME's `monospace-font-name` when set. The existing
-# shared base size scales both panes; Ctrl+= / Ctrl+- zoom and Ctrl+0
-# resets to the configured default.
+# Monospace font for the editor and inline/fenced Markdown Preview code,
+# including its optional size in points (pt), for example "JetBrains Mono 10".
+# This overrides GNOME's `monospace-font-name` when set and never changes
+# preview prose sizing. Ctrl+= / Ctrl+- zoom scales both roles
+# proportionally; Ctrl+0 resets each role to its own configured default.
 # monospace_font = "JetBrains Mono 10"
 
 # Editor syntax-highlighting theme (drop-in GtkSourceView scheme).
