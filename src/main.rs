@@ -8,6 +8,8 @@ use initialxy_text::app::App;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+const APP_ID: &str = "org.initialxy.Text";
+
 /// Explicit application composition root. GTK callbacks share this value;
 /// there is no process-global app or feature registry.
 #[derive(Clone, Default)]
@@ -23,6 +25,7 @@ impl Composition {
         }
         let window = gtk::Window::builder()
             .application(app)
+            .icon_name(APP_ID)
             .title("initialxy-text")
             // Leave room for the default 120-column ruler at the default
             // font size; the guide would otherwise start just off-screen.
@@ -42,7 +45,7 @@ fn main() {
     // by Application::run — LanguageManager must not be touched before
     // that, or GtkSourceView panics.
     let app = gtk::Application::builder()
-        .application_id("org.initialxy.Text")
+        .application_id(APP_ID)
         .flags(gtk::gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     let composition = Composition::default();

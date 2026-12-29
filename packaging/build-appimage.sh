@@ -78,14 +78,14 @@ cp packaging/AppRun "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
 cp packaging/org.initialxy.Text.desktop "$APPDIR/"
 cp packaging/org.initialxy.Text.desktop "$APPDIR/usr/share/applications/"
-cp packaging/org.initialxy.Text.svg "$APPDIR/usr/share/icons/hicolor/512x512/apps/org.initialxy.Text.svg"
+cp assets/icon.svg "$APPDIR/usr/share/icons/hicolor/512x512/apps/org.initialxy.Text.svg"
 if command -v rsvg-convert >/dev/null 2>&1; then
-    rsvg-convert -w 512 -h 512 packaging/org.initialxy.Text.svg \
+    rsvg-convert -w 512 -h 512 assets/icon.svg \
         -o "$APPDIR/org.initialxy.Text.png"
     cp "$APPDIR/org.initialxy.Text.png" \
        "$APPDIR/usr/share/icons/hicolor/512x512/apps/org.initialxy.Text.png"
 else
-    cp packaging/org.initialxy.Text.svg "$APPDIR/org.initialxy.Text.svg"
+    cp assets/icon.svg "$APPDIR/org.initialxy.Text.svg"
     echo "note: rsvg-convert not found; shipping SVG icon only" >&2
 fi
 

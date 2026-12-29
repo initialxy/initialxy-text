@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="512" height="512" viewBox="0 0 512 512"
+     role="img" aria-labelledby="icon-title icon-description">
+  <title id="icon-title">initialxy-text</title>
+  <desc id="icon-description">A mint-dotted lowercase i beside three golden-ratio text lines on a deep indigo squircle.</desc>
+
+  <defs>
+    <!-- Deep indigo-navy, lit from the top-left like the proposal. -->
+    <linearGradient id="background" x1="96" y1="48" x2="416" y2="464"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#30386B"/>
+      <stop offset="0.45" stop-color="#1A2138"/>
+      <stop offset="1" stop-color="#0A101F"/>
+    </linearGradient>
+    <radialGradient id="ambient-light" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"
+                    gradientTransform="translate(128 96) rotate(48) scale(380)">
+      <stop offset="0" stop-color="#8B93FF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#8B93FF" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Soft top sheen, fading out by 45% of the tile. -->
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.10"/>
+      <stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <!-- Mint dot: pale highlight to saturated teal, lit from above. -->
+    <linearGradient id="mint-dot" x1="120" y1="140" x2="168" y2="190"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#D9FBEC"/>
+      <stop offset="0.55" stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="mint-line" x1="208" y1="0" x2="278" y2="0"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="1" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <clipPath id="squircle">
+      <rect width="512" height="512" rx="115"/>
+    </clipPath>
+    <filter id="mark-shadow" x="-30%" y="-30%" width="160%" height="170%"
+            color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="7" stdDeviation="9"
+                    flood-color="#04070F" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <!--
+    Construction (φ = 1.618…):
+    · Squircle radius 115 ≈ 512 × 0.225, the modern app-tile proportion.
+    · The mark spans x 117–392, optically centred: (117 + 392) / 2 = 254.5 ≈ 256.
+    · Text lines are successive divisions by φ: 184 → 113.7 → 69.8,
+      rounded to 184, 113, 70. Each line is a 30px pill on a 62px pitch.
+    · The i shares the lines' top (y 216) and bottom (y 370) edges, so
+      dot, stem, and lines read as one baseline-locked glyph.
+    · All mark geometry is paths/rects/circles — identical on every system.
+  -->
+  <g clip-path="url(#squircle)">
+    <rect width="512" height="512" fill="url(#background)"/>
+    <rect width="512" height="512" fill="url(#ambient-light)"/>
+    <rect width="512" height="512" fill="url(#sheen)"/>
+  </g>
+  <rect x="1" y="1" width="510" height="510" rx="114" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="2"/>
+
+  <g filter="url(#mark-shadow)">
+    <!-- The i: a mint dot over a white pill stem. -->
+    <circle cx="144" cy="164" r="27" fill="url(#mint-dot)"/>
+    <ellipse cx="134" cy="153" rx="10" ry="7" fill="#FFFFFF" fill-opacity="0.38"
+             transform="rotate(-28 134 153)"/>
+    <rect x="125" y="216" width="38" height="154" rx="19" fill="#F8FAFF"/>
+
+    <!-- Text lines, each ÷ φ from the last. -->
+    <rect x="208" y="216" width="184" height="30" rx="15" fill="#F8FAFF"/>
+    <rect x="208" y="278" width="113" height="30" rx="15"
+          fill="#C7D2FE" fill-opacity="0.85"/>
+    <rect x="208" y="340" width="70" height="30" rx="15" fill="url(#mint-line)"/>
+  </g>
+</svg>

@@ -2,6 +2,10 @@
 
 [![CI](https://github.com/initialxy/initialxy-text/actions/workflows/ci.yml/badge.svg)](https://github.com/initialxy/initialxy-text/actions/workflows/ci.yml)
 
+<p align="center">
+  <img src="assets/icon.svg" alt="initialxy-text app icon" width="128" height="128">
+</p>
+
 Extremely light, fast, minimal plain-text editor for Arch Linux.
 Hotkeys + command palette only. No menus, no sidebar, no LSP, no
 status bar. GTK chrome follows the system theme; editor syntax uses the
