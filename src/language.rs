@@ -172,7 +172,6 @@ impl LexicalSpec {
 }
 
 pub static GENERIC_LEXICAL: LexicalSpec = LexicalSpec::GENERIC;
-pub static PLAIN_LEXICAL: LexicalSpec = LexicalSpec::PLAIN;
 
 const fn lang(name: &'static str, id: &'static str, exts: &'static [&'static str]) -> Lang {
     Lang {
@@ -528,7 +527,30 @@ const LANGS: &[Lang] = &[
     lang("Protobuf", "proto", &["proto"]),
 ];
 
-/// Every registered language, in registry order. The lexical rules
+/// Plain Text is a picker choice rather than a visible `LANGS` entry, but
+/// it participates in ID and Markdown-fence resolution like other languages.
+static PLAIN_TEXT_LANG: Lang = Lang {
+    name: "Plain Text",
+    id: "",
+    exts: &[],
+    lexical: LexicalSpec::PLAIN,
+    markdown_aliases: &[
+        "text",
+        "txt",
+        "plain",
+        "plaintext",
+        "plain-text",
+        "plain text",
+    ],
+    filenames: &[],
+    shebangs: &[],
+};
+
+fn registry_langs() -> impl Iterator<Item = &'static Lang> {
+    LANGS.iter().chain(std::iter::once(&PLAIN_TEXT_LANG))
+}
+
+/// Every non-plain editor language, in registry order. The lexical rules
 /// stay internal; use `lexical_for_language` for those.
 pub fn languages() -> &'static [Lang] {
     LANGS
@@ -581,13 +603,12 @@ pub fn language_names() -> Vec<(&'static str, &'static str)> {
 }
 
 fn language_by_id(language_id: &str) -> Option<&'static Lang> {
-    LANGS.iter().find(|lang| lang.id == language_id)
+    registry_langs().find(|lang| lang.id == language_id)
 }
 
 fn markdown_lang(lang: &str) -> Option<&'static Lang> {
     let normalized = lang.trim().to_ascii_lowercase();
-    LANGS
-        .iter()
+    registry_langs()
         .find(|candidate| {
             candidate.id.eq_ignore_ascii_case(&normalized)
                 || candidate.name.eq_ignore_ascii_case(&normalized)
@@ -597,7 +618,7 @@ fn markdown_lang(lang: &str) -> Option<&'static Lang> {
                     .any(|extension| extension.eq_ignore_ascii_case(&normalized))
         })
         .or_else(|| {
-            LANGS.iter().find(|candidate| {
+            registry_langs().find(|candidate| {
                 candidate
                     .markdown_aliases
                     .iter()
@@ -607,12 +628,8 @@ fn markdown_lang(lang: &str) -> Option<&'static Lang> {
 }
 
 /// Resolve a Markdown fence info string through the same registry used
-/// for filenames, shebangs, keywords, and lexical metadata. Plain-text
-/// aliases map to the registry's empty Plain Text id.
+/// for filenames, shebangs, keywords, and lexical metadata.
 pub fn markdown_language_id(lang: &str) -> Option<&'static str> {
-    if is_plain_text_markdown(lang) {
-        return Some("");
-    }
     markdown_lang(lang).map(|lang| lang.id)
 }
 
@@ -624,31 +641,12 @@ pub fn markdown_keywords(lang: &str) -> &'static [&'static str] {
         .unwrap_or(&[])
 }
 
-/// Lexical metadata for an editor language id. The empty id is Plain
-/// Text; unknown non-empty ids use the generic fallback so the lightweight
-/// preview scanner remains useful.
+/// Lexical metadata for an editor language id. Unknown ids use the
+/// generic fallback so the lightweight preview scanner remains useful.
 pub fn lexical_for_language(language_id: &str) -> &'static LexicalSpec {
-    if language_id.is_empty() {
-        return &PLAIN_LEXICAL;
-    }
     language_by_id(language_id)
         .map(|lang| &lang.lexical)
         .unwrap_or(&GENERIC_LEXICAL)
-}
-
-pub(crate) fn is_plain_text_markdown(language: &str) -> bool {
-    let normalized = language.trim();
-    normalized.is_empty()
-        || [
-            "text",
-            "txt",
-            "plain",
-            "plaintext",
-            "plain-text",
-            "plain text",
-        ]
-        .iter()
-        .any(|alias| normalized.eq_ignore_ascii_case(alias))
 }
 
 /// Resolve a Markdown fence alias before reading its lexical rules.

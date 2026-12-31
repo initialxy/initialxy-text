@@ -144,8 +144,7 @@ impl<'a> DocumentBuilder<'a> {
         });
     }
 
-    fn push_generated(&mut self, text: String, tags: Vec<String>) {
-        let point = self.current_range.end;
+    fn push_generated_at(&mut self, text: String, tags: Vec<String>, point: usize) {
         self.push_inline(
             text,
             tags,
@@ -155,6 +154,11 @@ impl<'a> DocumentBuilder<'a> {
                 end: point,
             },
         );
+    }
+
+    fn push_generated(&mut self, text: String, tags: Vec<String>) {
+        let point = self.current_range.end;
+        self.push_generated_at(text, tags, point);
     }
 
     fn finish_flow(&mut self) {
@@ -230,7 +234,16 @@ pub fn render_batch(document: &Document) -> RenderBatch {
                         tags: vec!["codeblock".into()],
                     });
                 } else {
-                    ops.extend(highlight_code(&code.language, &code.text));
+                    let lexical = if code.fenced {
+                        crate::language::lexical_for_markdown(&code.language)
+                    } else {
+                        &crate::language::GENERIC_LEXICAL
+                    };
+                    ops.extend(highlight_code_with_lexical(
+                        &code.language,
+                        &code.text,
+                        lexical,
+                    ));
                 }
             }
             BlockKind::Rule => ops.push(RenderOp::Rule),
@@ -292,6 +305,7 @@ pub fn parse_document(markdown: &str) -> Document {
     // syntax-highlighted on End instead of streaming plain text ops.
     let mut in_code_block = false;
     let mut code_lang = String::new();
+    let mut code_fenced = false;
     let mut code_buf = String::new();
 
     macro_rules! push_text {
@@ -343,6 +357,7 @@ pub fn parse_document(markdown: &str) -> Document {
                     builder.finish_flow();
                     code_start = builder.current_range.start;
                     in_code_block = true;
+                    code_fenced = matches!(&kind, pulldown_cmark::CodeBlockKind::Fenced(_));
                     code_lang = match &kind {
                         pulldown_cmark::CodeBlockKind::Fenced(info) => {
                             info.split_whitespace().next().unwrap_or("").to_string()
@@ -359,7 +374,8 @@ pub fn parse_document(markdown: &str) -> Document {
                 }
                 Tag::Item => {
                     if let Some(list) = lists.last_mut() {
-                        push_generated!(list.next_marker(), vec!["body".into()]);
+                        let point = builder.current_range.start;
+                        builder.push_generated_at(list.next_marker(), vec!["body".into()], point);
                     }
                 }
                 Tag::BlockQuote(_) => {
@@ -430,8 +446,10 @@ pub fn parse_document(markdown: &str) -> Document {
                         BlockKind::Code(CodeBlock {
                             language,
                             text: code,
+                            fenced: code_fenced,
                         }),
                     );
+                    code_fenced = false;
                     // One newline: the code text already ends with
                     // its own trailing newline, so this yields a
                     // single blank line below the box, matching the
@@ -808,7 +826,14 @@ fn push_styled_code(ops: &mut Vec<RenderOp>, plain: &mut String, text: String, t
 /// lexical metadata. The scanner is single-pass and bounded by the block
 /// size; unknown languages use the generic fallback rules.
 pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
-    let lexical = crate::language::lexical_for_markdown(lang);
+    highlight_code_with_lexical(lang, code, crate::language::lexical_for_markdown(lang))
+}
+
+fn highlight_code_with_lexical(
+    lang: &str,
+    code: &str,
+    lexical: &'static crate::language::LexicalSpec,
+) -> Vec<RenderOp> {
     if !lexical.tokenize {
         return if code.is_empty() {
             Vec::new()

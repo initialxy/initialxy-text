@@ -29,6 +29,9 @@ pub struct Inline {
 pub struct CodeBlock {
     pub language: String,
     pub text: String,
+    /// Whether this block came from a fenced code block. Indented blocks
+    /// retain the generic fallback because they have no fence info string.
+    pub fenced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +115,7 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
             1u8.hash(&mut hasher);
             code.language.hash(&mut hasher);
             code.text.hash(&mut hasher);
+            // Fence style affects rendering, not content identity.
         }
         BlockKind::Rule => 2u8.hash(&mut hasher),
         BlockKind::Table(table) => {

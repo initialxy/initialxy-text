@@ -1,5 +1,5 @@
 use initialxy_text::document::{Block, BlockId, BlockKind, CodeBlock, Document};
-use initialxy_text::preview::{parse, parse_document, render_document, RenderOp};
+use initialxy_text::preview::{highlight_code, parse, parse_document, render_document, RenderOp};
 
 // Pure parse() tests: no GTK needed, so they run without a display.
 fn texts(ops: &[RenderOp]) -> Vec<(&str, &[String])> {
@@ -166,17 +166,39 @@ fn list_markers_preserve_order_and_start() {
         "ordered list start was not preserved: {joined:?}"
     );
 
-    let ops = parse("1. parent\n   1. child\n   2. child two\n2. next\n");
+    let ops = parse("1. parent\n\n   3. child\n   4. child two\n2. next\n");
     let markers: Vec<&str> = texts(&ops)
         .into_iter()
         .filter_map(|(text, _)| text.ends_with(". ").then_some(text))
         .collect();
-    assert_eq!(markers, ["1. ", "1. ", "2. ", "2. "]);
+    assert_eq!(markers, ["1. ", "3. ", "4. ", "2. "]);
+
+    let markdown = "1. hello\n2. world\n";
+    let document = parse_document(markdown);
+    let markers: Vec<_> = document
+        .blocks
+        .iter()
+        .flat_map(|block| match &block.kind {
+            BlockKind::Text { inlines } => inlines.as_slice(),
+            _ => &[],
+        })
+        .filter(|inline| inline.text.ends_with(". "))
+        .collect();
+    assert_eq!(markers.len(), 2);
+    assert_eq!(
+        (markers[0].source_range.start, markers[0].source_range.end),
+        (0, 0)
+    );
+    let second_start = markdown[..markdown.find("2.").unwrap()].chars().count();
+    assert_eq!(
+        (markers[1].source_range.start, markers[1].source_range.end),
+        (second_start, second_start)
+    );
 }
 
 #[test]
 fn plain_text_code_blocks_do_not_treat_apostrophes_as_strings() {
-    for fence in ["", "text", "txt", "plain", "plaintext"] {
+    for fence in ["", "text", "txt", "plain", "plaintext", "plain-text"] {
         let markdown = format!(
             "```{fence}\nIt's pretty good\nbut has a highlighting issue after apostrophe\n123 # plain\n```\n"
         );
@@ -197,6 +219,25 @@ fn plain_text_code_blocks_do_not_treat_apostrophes_as_strings() {
             "It's pretty good\nbut has a highlighting issue after apostrophe\n123 # plain\n"
         );
     }
+
+    let ops = highlight_code("plain text", "It's plain\n123 # plain\n");
+    for tag in ["hl-string", "hl-comment", "hl-number", "hl-keyword"] {
+        assert!(tagged_text(&ops, tag).is_empty());
+    }
+}
+
+#[test]
+fn indented_code_keeps_generic_highlighting() {
+    let ops = parse("    # comment\n    \"text\"\n    42\n");
+    assert!(tagged_text(&ops, "hl-comment")
+        .iter()
+        .any(|text| text == "# comment"));
+    assert!(tagged_text(&ops, "hl-string")
+        .iter()
+        .any(|text| text == "\"text\""));
+    assert!(tagged_text(&ops, "hl-number")
+        .iter()
+        .any(|text| text == "42"));
 }
 
 #[test]

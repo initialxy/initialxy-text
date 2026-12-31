@@ -205,7 +205,16 @@ fn markdown_registry() {
 
 #[test]
 fn plain_text_markdown_uses_the_plain_registry_entry() {
-    for alias in ["", "text", "txt", "plain", "plaintext", "plain text"] {
+    for alias in [
+        "",
+        "text",
+        "txt",
+        "plain",
+        "plaintext",
+        "plain-text",
+        "plain text",
+        "Plain Text",
+    ] {
         assert_eq!(markdown_language_id(alias), Some(""));
         assert!(markdown_keywords(alias).is_empty());
         assert!(!lexical_for_markdown(alias).tokenize);
