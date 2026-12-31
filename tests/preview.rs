@@ -147,6 +147,59 @@ fn parse_blocks_and_inlines() {
 }
 
 #[test]
+fn list_markers_preserve_order_and_start() {
+    let ops = parse("1. hello\n2. world\n\n- bullet\n");
+    let joined: String = texts(&ops).iter().map(|(text, _)| *text).collect();
+    assert!(
+        joined.starts_with("1. hello\n2. world\n"),
+        "ordered markers missing: {joined:?}"
+    );
+    assert!(
+        joined.contains("• bullet\n"),
+        "unordered marker changed: {joined:?}"
+    );
+
+    let ops = parse("3. third\n4. fourth\n");
+    let joined: String = texts(&ops).iter().map(|(text, _)| *text).collect();
+    assert!(
+        joined.starts_with("3. third\n4. fourth\n"),
+        "ordered list start was not preserved: {joined:?}"
+    );
+
+    let ops = parse("1. parent\n   1. child\n   2. child two\n2. next\n");
+    let markers: Vec<&str> = texts(&ops)
+        .into_iter()
+        .filter_map(|(text, _)| text.ends_with(". ").then_some(text))
+        .collect();
+    assert_eq!(markers, ["1. ", "1. ", "2. ", "2. "]);
+}
+
+#[test]
+fn plain_text_code_blocks_do_not_treat_apostrophes_as_strings() {
+    for fence in ["", "text", "txt", "plain", "plaintext"] {
+        let markdown = format!(
+            "```{fence}\nIt's pretty good\nbut has a highlighting issue after apostrophe\n123 # plain\n```\n"
+        );
+        let ops = parse(&markdown);
+        for tag in ["hl-string", "hl-comment", "hl-number", "hl-keyword"] {
+            assert!(
+                tagged_text(&ops, tag).is_empty(),
+                "plain-text fence {fence:?} produced {tag}: {ops:?}"
+            );
+        }
+        let code: String = texts(&ops)
+            .into_iter()
+            .filter(|(_, tags)| tags.iter().any(|tag| tag == "codeblock"))
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(
+            code,
+            "It's pretty good\nbut has a highlighting issue after apostrophe\n123 # plain\n"
+        );
+    }
+}
+
+#[test]
 fn image_alt_is_metadata_not_visible_prose() {
     let ops = parse("Before\n\n![**Demo**](pic.png)\n\nAfter\n");
     assert!(ops.contains(&RenderOp::Image {

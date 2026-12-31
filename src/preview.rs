@@ -77,6 +77,23 @@ struct Flow {
     end: usize,
 }
 
+struct ListContext {
+    /// `Some(next)` is an ordered list; `None` is unordered.
+    next_ordered: Option<u64>,
+}
+
+impl ListContext {
+    fn next_marker(&mut self) -> String {
+        match self.next_ordered {
+            Some(next) => {
+                self.next_ordered = Some(next.saturating_add(1));
+                format!("{next}. ")
+            }
+            None => "• ".into(),
+        }
+    }
+}
+
 /// Builds the pure document while retaining the existing event-driven
 /// inline behavior. Structural blocks are flushed in source order.
 struct DocumentBuilder<'a> {
@@ -264,13 +281,13 @@ pub fn parse_document(markdown: &str) -> Document {
     let mut table_start = 0;
     // Stack of active tag names (innermost last) plus list context.
     let mut active: Vec<String> = vec!["body".into()];
-    let mut list_depth: usize = 0;
+    // A stack keeps independent counters for nested lists.
+    let mut lists: Vec<ListContext> = Vec::new();
     let mut in_table = false;
     let mut table_cells: Vec<String> = Vec::new();
     let mut table_rows: Vec<Vec<String>> = Vec::new();
     let mut link_url: Option<String> = None;
     let mut current_image: Option<ImageBlock> = None;
-    let mut at_line_start = true;
     // Code blocks accumulate raw text so the whole block can be
     // syntax-highlighted on End instead of streaming plain text ops.
     let mut in_code_block = false;
@@ -281,7 +298,6 @@ pub fn parse_document(markdown: &str) -> Document {
         ($text:expr, $tags:expr) => {{
             let t: String = $text.to_string();
             if !t.is_empty() {
-                at_line_start = t.ends_with('\n');
                 let range = builder.current_range;
                 builder.push_inline(t, $tags, None, range);
             }
@@ -291,7 +307,6 @@ pub fn parse_document(markdown: &str) -> Document {
         ($text:expr, $tags:expr) => {{
             let t: String = $text.to_string();
             if !t.is_empty() {
-                at_line_start = t.ends_with('\n');
                 builder.push_generated(t, $tags);
             }
         }};
@@ -300,7 +315,6 @@ pub fn parse_document(markdown: &str) -> Document {
         ($text:expr) => {{
             let t: String = $text.to_string();
             if !t.is_empty() {
-                at_line_start = t.ends_with('\n');
                 let range = builder.current_range;
                 builder.push_inline(t, active.clone(), link_url.clone(), range);
             }
@@ -338,8 +352,15 @@ pub fn parse_document(markdown: &str) -> Document {
                     code_buf.clear();
                     active.push("codeblock".into());
                 }
-                Tag::List(_) => {
-                    list_depth += 1;
+                Tag::List(start) => {
+                    lists.push(ListContext {
+                        next_ordered: start,
+                    });
+                }
+                Tag::Item => {
+                    if let Some(list) = lists.last_mut() {
+                        push_generated!(list.next_marker(), vec!["body".into()]);
+                    }
                 }
                 Tag::BlockQuote(_) => {
                     active.push("quote".into());
@@ -351,7 +372,7 @@ pub fn parse_document(markdown: &str) -> Document {
                 Tag::Image { dest_url, .. } => {
                     // Collect alt text for accessibility and placeholders,
                     // but do not turn it into visible preview prose. The
-                    // event branches below retain line-start bookkeeping.
+                    // event branches below retain alt-text bookkeeping.
                     current_image = Some(ImageBlock {
                         url: dest_url.to_string(),
                         alt: String::new(),
@@ -418,7 +439,7 @@ pub fn parse_document(markdown: &str) -> Document {
                     push_generated!("\n", vec!["body".into()]);
                 }
                 TagEnd::List(_) => {
-                    list_depth = list_depth.saturating_sub(1);
+                    lists.pop();
                     push_generated!("\n", vec!["body".into()]);
                 }
                 TagEnd::Item => {
@@ -467,15 +488,8 @@ pub fn parse_document(markdown: &str) -> Document {
                 } else if in_table {
                     append_table_cell(&mut table_cells, &text);
                 } else if let Some(image) = current_image.as_mut() {
-                    if !text.is_empty() {
-                        at_line_start = text.ends_with('\n');
-                    }
                     image.alt.push_str(&text);
                 } else {
-                    if list_depth > 0 && at_line_start && !text.trim_start().is_empty() {
-                        // Bullet prefix on the first text of an item.
-                        push_generated!("• ", vec!["body".into()]);
-                    }
                     push_active!(&text);
                 }
             }
@@ -483,9 +497,6 @@ pub fn parse_document(markdown: &str) -> Document {
                 if in_table {
                     append_table_cell(&mut table_cells, &text);
                 } else if let Some(image) = current_image.as_mut() {
-                    if link_url.is_none() && !text.is_empty() {
-                        at_line_start = text.ends_with('\n');
-                    }
                     image.alt.push_str(&text);
                 } else {
                     // Keep the enclosing tags (heading/bold/...) so inline
@@ -495,9 +506,6 @@ pub fn parse_document(markdown: &str) -> Document {
                     tags.push("code".into());
                     let range = builder.current_range;
                     let link = link_url.clone();
-                    if link.is_none() && !text.is_empty() {
-                        at_line_start = text.ends_with('\n');
-                    }
                     builder.push_inline(text.to_string(), tags, link, range);
                 }
             }
@@ -505,9 +513,6 @@ pub fn parse_document(markdown: &str) -> Document {
                 if in_table {
                     append_table_cell(&mut table_cells, &html);
                 } else if let Some(image) = current_image.as_mut() {
-                    if !html.is_empty() {
-                        at_line_start = html.ends_with('\n');
-                    }
                     image.alt.push_str(&html);
                 } else {
                     push_text!(&html, vec!["body".into(), "muted".into()]);
@@ -517,7 +522,6 @@ pub fn parse_document(markdown: &str) -> Document {
                 if in_table {
                     append_table_cell(&mut table_cells, " ");
                 } else if let Some(image) = current_image.as_mut() {
-                    at_line_start = false;
                     image.alt.push(' ');
                 } else {
                     push_active!(" ");
@@ -527,7 +531,6 @@ pub fn parse_document(markdown: &str) -> Document {
                 if in_table {
                     append_table_cell(&mut table_cells, "\n");
                 } else if let Some(image) = current_image.as_mut() {
-                    at_line_start = true;
                     image.alt.push(' ');
                 } else {
                     push_active!("\n");
@@ -806,6 +809,16 @@ fn push_styled_code(ops: &mut Vec<RenderOp>, plain: &mut String, text: String, t
 /// size; unknown languages use the generic fallback rules.
 pub fn highlight_code(lang: &str, code: &str) -> Vec<RenderOp> {
     let lexical = crate::language::lexical_for_markdown(lang);
+    if !lexical.tokenize {
+        return if code.is_empty() {
+            Vec::new()
+        } else {
+            vec![RenderOp::Text {
+                text: code.to_string(),
+                tags: vec!["codeblock".into()],
+            }]
+        };
+    }
     let keywords = keywords_for(lang);
     let chars: Vec<char> = code.chars().collect();
     let mut ops = Vec::new();

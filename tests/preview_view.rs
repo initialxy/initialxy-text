@@ -305,8 +305,8 @@ fn rendered_content() {
     );
     let t = rendered_text(&tab);
     assert!(
-        t.contains("first") && t.contains("second"),
-        "ordered list missing: {t}"
+        t.contains("1. first") && t.contains("2. second"),
+        "ordered list markers missing: {t}"
     );
     let grids = tab.table_grids.borrow().clone();
     assert_eq!(grids.len(), 1);

@@ -54,6 +54,8 @@ pub struct LexicalSpec {
     pub doubled_quote_escapes: bool,
     pub keywords_case_sensitive: bool,
     pub number_mode: NumberMode,
+    /// Whether the lightweight preview tokenizer should process this spec.
+    pub tokenize: bool,
 }
 
 impl LexicalSpec {
@@ -71,6 +73,16 @@ impl LexicalSpec {
         doubled_quote_escapes: false,
         keywords_case_sensitive: false,
         number_mode: NumberMode::CDlike,
+        tokenize: true,
+    };
+    /// Plain-text fences preserve their contents without inventing
+    /// comment, string, number, or keyword tokens.
+    pub const PLAIN: Self = Self {
+        line_comments: &[],
+        block_comments: &[],
+        string_quotes: &[],
+        tokenize: false,
+        ..Self::GENERIC
     };
     pub const C_LIKE: Self = Self {
         line_comments: &["//"],
@@ -86,6 +98,7 @@ impl LexicalSpec {
         doubled_quote_escapes: false,
         keywords_case_sensitive: true,
         number_mode: NumberMode::CDlike,
+        tokenize: true,
     };
     pub const CSHARP: Self = Self {
         verbatim_string_prefixes: &["$@", "@$", "@"],
@@ -159,6 +172,7 @@ impl LexicalSpec {
 }
 
 pub static GENERIC_LEXICAL: LexicalSpec = LexicalSpec::GENERIC;
+pub static PLAIN_LEXICAL: LexicalSpec = LexicalSpec::PLAIN;
 
 const fn lang(name: &'static str, id: &'static str, exts: &'static [&'static str]) -> Lang {
     Lang {
@@ -593,8 +607,12 @@ fn markdown_lang(lang: &str) -> Option<&'static Lang> {
 }
 
 /// Resolve a Markdown fence info string through the same registry used
-/// for filenames, shebangs, keywords, and lexical metadata.
+/// for filenames, shebangs, keywords, and lexical metadata. Plain-text
+/// aliases map to the registry's empty Plain Text id.
 pub fn markdown_language_id(lang: &str) -> Option<&'static str> {
+    if is_plain_text_markdown(lang) {
+        return Some("");
+    }
     markdown_lang(lang).map(|lang| lang.id)
 }
 
@@ -606,12 +624,31 @@ pub fn markdown_keywords(lang: &str) -> &'static [&'static str] {
         .unwrap_or(&[])
 }
 
-/// Lexical metadata for an editor language id. Unknown ids use the
-/// generic fallback so the lightweight preview scanner remains useful.
+/// Lexical metadata for an editor language id. The empty id is Plain
+/// Text; unknown non-empty ids use the generic fallback so the lightweight
+/// preview scanner remains useful.
 pub fn lexical_for_language(language_id: &str) -> &'static LexicalSpec {
+    if language_id.is_empty() {
+        return &PLAIN_LEXICAL;
+    }
     language_by_id(language_id)
         .map(|lang| &lang.lexical)
         .unwrap_or(&GENERIC_LEXICAL)
+}
+
+pub(crate) fn is_plain_text_markdown(language: &str) -> bool {
+    let normalized = language.trim();
+    normalized.is_empty()
+        || [
+            "text",
+            "txt",
+            "plain",
+            "plaintext",
+            "plain-text",
+            "plain text",
+        ]
+        .iter()
+        .any(|alias| normalized.eq_ignore_ascii_case(alias))
 }
 
 /// Resolve a Markdown fence alias before reading its lexical rules.
