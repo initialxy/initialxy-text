@@ -5,11 +5,12 @@ fast, minimal UI. No release targets beyond "works on this box".
 
 Status: **implemented and working** — tabs/splits, independent per-pane
 find & replace, read-only preview find, auto-fill, Markdown preview with
-native links, command palette, JSON formatting, join/sort lines,
-set-language, line wrap, system GTK theme, and worker-thread offloading
-(find, replace-all, auto-fill, initial/live preview parsing, file
-open, and external-change checks). ReplaceAll results are guarded against stale document snapshots,
-and initial previews use a loading state. 128 tests passing; pre-commit
+native links, command palette, external file drag-and-drop, JSON formatting,
+join/sort lines, set-language, line wrap, system GTK theme, and worker-thread
+offloading (find, replace-all, auto-fill, initial/live preview parsing, file
+open, and external-change checks). ReplaceAll results are guarded against
+stale document snapshots, and initial previews use a loading state. 128 tests
+passing; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -266,6 +267,10 @@ current text layout.
   native dialog. `Ctrl+Q` / closing the window prompts for each
   dirty tab in turn; Cancel aborts the quit.
 - No drag-and-drop tab reordering in v1 (hotkeys only).
+- **External file drops**: dragging local file(s) anywhere in the window opens
+  them through the same worker-backed load path as Ctrl+O. Multiple files are
+  supported; directories and non-local URIs are ignored. This is separate from
+  the deferred tab-reordering drag behavior above.
 - **External changes**: mtimes are statted on the worker (2 s poll);
   if a file changes on disk while open, prompt
   and confirm — "Reload" (discards unsaved changes if the buffer is

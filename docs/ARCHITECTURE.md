@@ -66,9 +66,9 @@ also owns the single `Worker`, pending close/quit/save-as state, and timer
 generations.
 
 `App::new` constructs the widget overlay, starts the worker result receiver,
-and installs the key, close, and external-change handlers. The `App` is
-shared as `Rc<RefCell<App>>`; each controller callback that needs the host
-captures a `Weak<RefCell<App>>` rather than a strong reference.
+and installs the key, file-drop, close, and external-change handlers. The
+`App` is shared as `Rc<RefCell<App>>`; each controller callback that needs
+the host captures a `Weak<RefCell<App>>` rather than a strong reference.
 `App::new` installs its weak self before `Composition::ensure_window` calls
 `wire_ui()` to install the remaining UI callbacks. Font resolution and zoom
 stepping/reset are delegated to `font.rs`: `App` owns one `FontProvider`, which
@@ -150,6 +150,13 @@ delegates), matching letters/digits on the raw keyval so hotkeys are
 layout-independent; high-level commands go through the typed
 `Action`/`COMMANDS` definitions rather than parallel string command
 languages.
+
+A capture-phase `GtkDropTarget` accepts `GdkFileList` and single-`GFile`
+drops across the whole window, including editor and preview widgets.
+`App::open_files` filters to local regular files and delegates each path to
+`open_path`, so dropped files use the existing tab deduplication and
+worker-backed loading. Other drag payloads, directories, and non-local URIs
+are ignored; tab reordering remains keyboard/palette-driven.
 
 The palette owns rows, filtering, selection, and Quick Open's current
 one-directory location. It emits a `PaletteTarget`:

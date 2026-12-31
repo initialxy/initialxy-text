@@ -266,6 +266,12 @@ fn tag_names_at(editor: &EditorTab, offset: i32) -> Vec<String> {
         .collect()
 }
 
+fn emit_file_drop(target: &gtk::DropTarget, value: glib::Value) -> bool {
+    // GtkDropTarget::drop declares a GValue parameter; BoxedValue wraps
+    // the concrete FileList/GFile value for a safe synthetic emission.
+    target.emit_by_name("drop", &[&glib::BoxedValue(value), &0.0_f64, &0.0_f64])
+}
+
 fn pump() {
     let context = glib::MainContext::default();
     for _ in 0..20 {
@@ -731,6 +737,92 @@ fn open_path() {
     );
     let _ = std::fs::remove_file(file);
     let _ = std::fs::remove_file(second);
+}
+
+#[gtk::test]
+fn file_drop_opens_local_files() {
+    let app = test_app();
+    app.borrow_mut().new_tab();
+    let first = tmp_file("drop-a.rs", "fn dropped_a() {}\n");
+    let second = tmp_file("drop-b.rs", "fn dropped_b() {}\n");
+    let third = tmp_file("drop-c.rs", "fn dropped_c() {}\n");
+    let drop_target = {
+        let app = app.borrow();
+        app.window
+            .observe_controllers()
+            .snapshot()
+            .into_iter()
+            .filter_map(|object| object.downcast::<gtk::EventController>().ok())
+            .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
+            .expect("window file drop target")
+    };
+    assert_eq!(
+        drop_target.propagation_phase(),
+        gtk::PropagationPhase::Capture
+    );
+    assert_eq!(
+        drop_target.types().as_slice(),
+        &[
+            gtk::gdk::FileList::static_type(),
+            gtk::gio::File::static_type(),
+        ]
+    );
+
+    let files = gtk::gdk::FileList::from_array(&[
+        gtk::gio::File::for_path(&first),
+        gtk::gio::File::for_path(&second),
+        gtk::gio::File::for_path(std::env::temp_dir()),
+        gtk::gio::File::for_uri("https://example.com/ignored.txt"),
+    ]);
+    let ignored = gtk::gdk::FileList::from_array(&[
+        gtk::gio::File::for_path(std::env::temp_dir()),
+        gtk::gio::File::for_uri("https://example.com/ignored.txt"),
+    ]);
+    assert!(!emit_file_drop(&drop_target, ignored.to_value()));
+    assert_eq!(tab_counts(&app.borrow()), vec![1]);
+
+    assert!(emit_file_drop(&drop_target, files.to_value()));
+    assert_eq!(tab_counts(&app.borrow()), vec![2]);
+
+    let third_file = gtk::gio::File::for_path(&third);
+    assert!(emit_file_drop(&drop_target, third_file.to_value()));
+    assert_eq!(tab_counts(&app.borrow()), vec![3]);
+
+    let mut paths: Vec<PathBuf> = app
+        .borrow()
+        .tabs
+        .values()
+        .filter_map(|tab| match &tab.kind {
+            TabKind::Editor(editor) => editor.borrow().path.clone(),
+            TabKind::Preview(_) => None,
+        })
+        .collect();
+    paths.sort();
+    let mut expected = vec![first.clone(), second.clone(), third.clone()];
+    expected.sort();
+    assert_eq!(paths, expected);
+    assert!(pump_until(|| {
+        let app = app.borrow();
+        let mut editors: Vec<String> = app
+            .tabs
+            .values()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Editor(editor) => Some(editor.borrow().text()),
+                TabKind::Preview(_) => None,
+            })
+            .collect();
+        editors.sort();
+        editors
+            == vec![
+                "fn dropped_a() {}\n".to_string(),
+                "fn dropped_b() {}\n".to_string(),
+                "fn dropped_c() {}\n".to_string(),
+            ]
+    }));
+
+    let _ = std::fs::remove_file(first);
+    let _ = std::fs::remove_file(second);
+    let _ = std::fs::remove_file(third);
 }
 
 #[gtk::test]

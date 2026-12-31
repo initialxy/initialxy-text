@@ -185,6 +185,7 @@ impl App {
             }
         });
         window_for_signals.add_controller(controller);
+        app.borrow().wire_file_drop();
         // Window close -> dirty check.
         let app_close = app.clone();
         window_for_signals.connect_close_request(move |_| {
@@ -719,6 +720,56 @@ paned:hover { background: @accent_color; }
         if let Some(display) = gtk::gdk::Display::default() {
             display.clipboard().set_text(&path.to_string_lossy());
         }
+    }
+
+    fn wire_file_drop(&self) {
+        // Capture phase keeps external files from being consumed by an
+        // editor or preview text view first. Other drag payloads retain
+        // their normal widget behavior.
+        let drop_target = gtk::DropTarget::new(glib::Type::INVALID, gtk::gdk::DragAction::COPY);
+        drop_target.set_types(&[
+            gtk::gdk::FileList::static_type(),
+            gtk::gio::File::static_type(),
+        ]);
+        drop_target.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let app_drop = self.self_rc();
+        drop_target.connect_drop(move |_, value, _, _| {
+            let Some(app) = app_drop.upgrade() else {
+                return false;
+            };
+            let Ok(mut app) = app.try_borrow_mut() else {
+                return false;
+            };
+            app.open_dropped_value(value)
+        });
+        self.window.add_controller(drop_target);
+    }
+
+    fn open_dropped_value(&mut self, value: &glib::Value) -> bool {
+        if let Ok(files) = value.get::<gtk::gdk::FileList>() {
+            self.open_files(&files.files())
+        } else if let Ok(file) = value.get::<gtk::gio::File>() {
+            self.open_files(std::slice::from_ref(&file))
+        } else {
+            false
+        }
+    }
+
+    /// Open every local regular file, ignoring directories and non-local
+    /// URIs. Returns whether at least one file was accepted.
+    pub fn open_files(&mut self, files: &[gtk::gio::File]) -> bool {
+        let mut opened = false;
+        for file in files {
+            let Some(path) = file.path() else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            self.open_path(path);
+            opened = true;
+        }
+        opened
     }
 
     pub fn open_path(&mut self, path: PathBuf) {

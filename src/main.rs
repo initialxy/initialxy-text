@@ -57,13 +57,7 @@ fn main() {
     let open_composition = composition.clone();
     app.connect_open(move |app, files, _hint| {
         let editor_app = open_composition.ensure_window(app);
-        for file in files {
-            if let Some(path) = file.path() {
-                if path.is_file() {
-                    editor_app.borrow_mut().open_path(path);
-                }
-            }
-        }
+        editor_app.borrow_mut().open_files(files);
     });
     app.run();
 }

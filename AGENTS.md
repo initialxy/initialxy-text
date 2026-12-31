@@ -15,11 +15,11 @@ it away — do not chunk or prioritize it.
 ## Current state
 
 The editor and internal modularization are implemented: tabs/splits,
-find & replace, auto-fill, Markdown preview, palette, JSON formatting,
-join/sort lines, set-language, line wrap, system GTK theme, pre-commit
-hook, GitHub Actions CI, and worker-thread offloading. Find, replace-all,
-auto-fill, initial/live preview parsing, file open, and external-change
-stats use the single worker thread; saves remain atomic temp-file +
+external file drag-and-drop, find & replace, auto-fill, Markdown preview,
+palette, JSON formatting, join/sort lines, set-language, line wrap, system
+GTK theme, pre-commit hook, GitHub Actions CI, and worker-thread offloading.
+Find, replace-all, auto-fill, initial/live preview parsing, file open, and
+external-change stats use the single worker thread; saves remain atomic temp-file +
 rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
