@@ -119,7 +119,7 @@ JSON formatting, join lines, and sort lines.
 
 Markdown source editors use en_US spell checking by default. Checks run
 on the existing worker after loads and debounced edits, excluding code,
-URLs, and link destinations. The dotted underline uses the active syntax
+URLs, and link destinations. The solid underline uses the active syntax
 scheme's error color without changing the text foreground. Set
 `[editor] use_spell_check = false` to disable checking and clear markers.
 Indentation defaults are

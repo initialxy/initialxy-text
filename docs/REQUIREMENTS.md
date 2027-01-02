@@ -271,9 +271,10 @@ and is the only global off switch. Markdown source editors check en_US prose
 on open/load and after a 300 ms edit debounce on the existing worker. Fenced
 and inline code, HTML, image alt metadata, URLs/email addresses, autolinks,
 and link destinations are excluded; ordinary link labels remain prose.
-Results are character ranges applied as native underline tags on the main
-thread. GtkTextTag's independent `underline-rgba` color comes from the active
-syntax scheme: `def:error`, then `def:warning`, `def:statement`, and `text`
+Results are character ranges applied as native solid underline tags on the main
+thread. The tag uses `Pango.Underline.Single` rather than a renderer-dependent
+error underline. GtkTextTag's independent `underline-rgba` color comes from the
+active syntax scheme: `def:error`, then `def:warning`, `def:statement`, and `text`
 foregrounds (error/warning may also use their background). The text foreground
 is not overridden, and a scheme/config reload updates the underline color. A
 missing dictionary clears markers without a modal error. Setting

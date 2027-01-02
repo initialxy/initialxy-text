@@ -403,7 +403,8 @@ ordinary link labels.
 
 The controller clears old markers when a new snapshot is pending, rejects
 stale results by tab ID plus worker/document generations, and applies native
-underline tags only on the main thread. The tag's independent `underline-rgba`
+solid underline tags only on the main thread. The tag uses
+`Pango.Underline.Single`; its independent `underline-rgba`
 color is resolved from the active scheme (`def:error` first, with warning,
 statement, and text fallbacks), never from a new app palette, and is refreshed
 by `EditorTab::set_style_scheme`. `use_spell_check = false` or a

@@ -135,7 +135,7 @@ impl EditorTab {
             .create_tag(
                 Some("spellcheck"),
                 &[
-                    ("underline", &pango::Underline::ErrorLine),
+                    ("underline", &pango::Underline::Single),
                     ("underline-set", &true),
                 ],
             )

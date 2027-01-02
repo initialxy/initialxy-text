@@ -628,6 +628,15 @@ fn accepting_ghost_advances_the_document_revision() {
 }
 
 #[gtk::test]
+fn spellcheck_underline_is_solid() {
+    let tab = EditorTab::new(&Config::default(), None);
+    assert_eq!(
+        tab.spellcheck_tag.property::<pango::Underline>("underline"),
+        pango::Underline::Single
+    );
+}
+
+#[gtk::test]
 fn spellcheck_underline_uses_an_independent_scheme_color() {
     let dir = std::env::temp_dir().join(format!("editor-spellcheck-scheme-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
