@@ -57,6 +57,10 @@ pub fn install_theme_search_path(dir: &Path) {
 pub(crate) fn apply_theme(name: Option<String>) {
     set_theme_name(name);
     sourceview5::StyleSchemeManager::default().force_rescan();
+    // Rescanning can change a scheme's contents under the same id
+    // (edited drop-in file), so the derived palette must be
+    // re-resolved on the next render.
+    crate::preview_style::PreviewPalette::invalidate_cache();
 }
 
 /// Resolve the editor scheme for a dark preference and an optional

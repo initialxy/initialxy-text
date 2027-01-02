@@ -274,3 +274,67 @@ fn apply_case_ops(value: &str, ops: &[char]) -> String {
     }
     out
 }
+
+/// Append `re`'s matches in `haystack` to `matches` as char offsets,
+/// rebased by `char_base` (the haystack's char offset in the document).
+/// Byte offsets are converted incrementally, never rescanned per match.
+fn collect_matches(
+    matches: &mut Vec<(usize, usize)>,
+    re: &regex::Regex,
+    haystack: &str,
+    char_base: usize,
+) {
+    let mut last_byte = 0usize;
+    let mut char_off = char_base;
+    for m in re.find_iter(haystack) {
+        char_off += haystack[last_byte..m.start()].chars().count();
+        let start = char_off;
+        char_off += haystack[m.start()..m.end()].chars().count();
+        matches.push((start, char_off));
+        last_byte = m.end();
+    }
+}
+
+/// Scan `text` for `search`, returning char-offset matches.
+///
+/// Multiline searches (see `find::is_multiline`) run over the whole
+/// document, so `\n` matches line breaks and `^`/`$` anchor to line
+/// boundaries via the `(?m)` flag. All other searches run line by line,
+/// as VS Code does: `^`/`$` anchor to the line, and `.`, `\s`,
+/// `[^...]` and `\W` cannot match the line break itself.
+/// `text.split('\n')` keeps a final empty line after a trailing
+/// newline, so `^` also matches there.
+pub fn compute_find(text: &str, search: &Search) -> Result<Vec<(usize, usize)>, String> {
+    let (re, multiline) = search.compile()?;
+    let mut matches = Vec::new();
+    if multiline {
+        collect_matches(&mut matches, &re, text, 0);
+    } else {
+        let mut line_char_start = 0usize;
+        for line in text.split('\n') {
+            collect_matches(&mut matches, &re, line, line_char_start);
+            line_char_start += line.chars().count() + 1; // + the '\n'
+        }
+    }
+    Ok(matches)
+}
+
+/// Replace every match of `search` in `text` with `template`,
+/// returning the whole new document. Regex-mode templates expand
+/// `\n`/`\t`/`\\`, case ops and `$n`/`$&`; plain-mode templates are
+/// inserted literally (see `find::expand_template`). Non-multiline
+/// searches replace per line (so `^`/`$` hit every line and no match
+/// crosses a line break); multiline searches replace over the whole
+/// document.
+pub fn compute_replace_all(text: &str, search: &Search, template: &str) -> Result<String, String> {
+    let (re, multiline) = search.compile()?;
+    let expand = |caps: &regex::Captures| expand_template(template, caps, search.use_regex);
+    if multiline {
+        return Ok(re.replace_all(text, expand).into_owned());
+    }
+    let replaced: Vec<String> = text
+        .split('\n')
+        .map(|line| re.replace_all(line, &expand).into_owned())
+        .collect();
+    Ok(replaced.join("\n"))
+}

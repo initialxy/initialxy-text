@@ -6,7 +6,7 @@
 //! buffers rather than UTF-8 byte offsets.
 
 use crate::document::SourceMap;
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
 use regex::Regex;
 use std::ops::Range;
 
@@ -33,14 +33,12 @@ pub trait SpellDictionary {
 /// Link labels remain prose, but link destinations, code, HTML, image alt
 /// metadata, autolinks, raw URLs, and email addresses do not.
 pub fn prose_words(markdown: &str) -> Vec<ProseWord> {
-    // Smart punctuation is intentionally not enabled here: ordinary text
-    // events then retain their exact source ranges. Synthesized events are
+    // Smart punctuation is intentionally NOT enabled here (the one
+    // deliberate difference from the preview parser, which starts
+    // from the same `parser_base_options`): ordinary text events
+    // then retain their exact source ranges. Synthesized events are
     // still handled conservatively by the fallback mapper below.
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES;
+    let options = crate::document::parser_base_options();
     let non_prose = Regex::new(
         r#"(?i)(?:[a-z][a-z0-9+.-]*://|mailto:|www\.)[^\s<>()\[\]{}\"']+|[^\s@]+@[^\s@]+\.[^\s@]+"#,
     )

@@ -210,7 +210,10 @@ fn bump_user_scroll_epoch(epoch: &Rc<Cell<u64>>) {
 }
 
 impl PreviewTab {
-    /// Construct a preview from the shared resolved typography model.
+    /// Standalone construction (tests and ad-hoc use): builds and
+    /// installs its own CSS providers. Production previews go through
+    /// `PreviewController`, which shares one provider pair across
+    /// tabs via `new_with_css_provider`.
     pub fn new(source_path: PathBuf, model: &FontModel) -> Self {
         let provider = new_preview_css_provider();
         let table_provider = gtk::CssProvider::new();
@@ -1154,7 +1157,7 @@ fn draw_backing(
     width: i32,
     height: i32,
 ) {
-    let palette = PreviewPalette::current();
+    let palette = PreviewPalette::cached();
     let Some(bg) = &palette.background else {
         return;
     };
@@ -2021,7 +2024,7 @@ fn table_cell_attributes(
     attributes.insert(pango::AttrFontDesc::new(
         &model.description(FontRole::Preview, 1.0),
     ));
-    let palette = PreviewPalette::current();
+    let palette = PreviewPalette::cached();
     let mut links = Vec::new();
     for inline in &cell.inlines {
         let start = text.len();

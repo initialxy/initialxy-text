@@ -7,6 +7,7 @@
 //! point (see `AGENTS.md`, "Testing conventions").
 
 pub mod app;
+pub mod app_css;
 pub mod appearance;
 pub mod commands;
 pub mod config;

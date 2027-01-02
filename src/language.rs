@@ -660,9 +660,12 @@ pub fn is_markdown(path: Option<&Path>) -> bool {
     matches!(path.and_then(language_for_path), Some("markdown"))
 }
 
-/// Effective source-language check for features such as spell checking.
-/// An explicit set-language choice (including Plain Text) wins over the
-/// filename, just as it does for syntax highlighting.
+/// The single Markdown-source question for every feature (preview,
+/// spell checking, highlighting): an explicit set-language choice
+/// (including Plain Text) wins over the filename. Preview and
+/// spellcheck must use this, not the extension-only `is_markdown`:
+/// a `.txt` overridden to Markdown is previewable and spellchecked,
+/// and a `.md` overridden to Plain Text is neither.
 pub fn is_markdown_source(path: Option<&Path>, language_override: Option<&str>) -> bool {
     match language_override {
         Some(id) => markdown_language_id(id) == Some("markdown"),

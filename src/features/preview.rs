@@ -146,7 +146,10 @@ impl PreviewController {
         let Some(source_path) = editor.path.clone() else {
             return;
         };
-        if !crate::language::is_markdown(Some(&source_path)) {
+        if !crate::language::is_markdown_source(
+            Some(&source_path),
+            editor.language_override.as_deref(),
+        ) {
             return;
         }
         let (counter, generation) = self.next_generation(&source_path);

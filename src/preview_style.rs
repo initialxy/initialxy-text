@@ -9,6 +9,14 @@
 use crate::appearance::system_scheme;
 use gtk4 as gtk;
 use sourceview5::StyleScheme;
+use std::cell::RefCell;
+
+// One cache, shared by `PreviewPalette::cached` and its
+// invalidation: a second `thread_local!` block would create a
+// distinct static and invalidation would clear the wrong one.
+thread_local! {
+    static PALETTE_CACHE: RefCell<Option<(String, PreviewPalette)>> = const { RefCell::new(None) };
+}
 
 #[derive(Clone, Debug)]
 pub struct RuleColor {
@@ -94,6 +102,36 @@ impl PreviewPalette {
     pub fn current() -> Self {
         let scheme = system_scheme();
         Self::from_scheme(scheme.as_ref())
+    }
+
+    /// Cached `current()`: the palette is re-derived only when the
+    /// active scheme identity changes (light/dark and drop-in name
+    /// are encoded in the scheme id). Backing redraws and per-cell
+    /// table styling read this instead of re-resolving the scheme
+    /// every frame. `appearance::apply_theme` invalidates the cache
+    /// so an edited drop-in scheme is picked up on the next render.
+    pub fn cached() -> Self {
+        let scheme = system_scheme();
+        let key = scheme
+            .as_ref()
+            .map_or_else(String::new, |s| s.id().to_string());
+        PALETTE_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache
+                .as_ref()
+                .is_some_and(|(cached_key, _)| *cached_key == key)
+            {
+                return cache.as_ref().unwrap().1.clone();
+            }
+            let palette = Self::from_scheme(scheme.as_ref());
+            *cache = Some((key, palette.clone()));
+            palette
+        })
+    }
+
+    /// Drop the cached palette (scheme files were rescanned).
+    pub(crate) fn invalidate_cache() {
+        PALETTE_CACHE.with(|cache| *cache.borrow_mut() = None);
     }
 
     pub fn from_scheme(scheme: Option<&StyleScheme>) -> Self {

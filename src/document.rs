@@ -3,10 +3,24 @@
 //! Source ranges use character offsets, matching GTK text-buffer offsets.
 //! Generated inline markers have a zero-width range at their insertion point.
 
+use pulldown_cmark::Options;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+
+/// Parser options shared by the preview and spellcheck walks. The
+/// two parsers deliberately differ only in smart punctuation: the
+/// preview enables it for display, spellcheck must keep exact source
+/// ranges (see `spellcheck::prose_words`). Starting both from this
+/// base keeps every other extension in lock-step.
+pub fn parser_base_options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_HEADING_ATTRIBUTES
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BlockId(pub u64);

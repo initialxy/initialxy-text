@@ -406,12 +406,7 @@ pub fn parse(markdown: &str) -> Vec<RenderOp> {
 
 /// Parse markdown into the pure typed document model.
 pub fn parse_document(markdown: &str) -> Document {
-    let opts = Options::ENABLE_TABLES
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION;
+    let opts = crate::document::parser_base_options() | Options::ENABLE_SMART_PUNCTUATION;
     let parser = Parser::new_ext(markdown, opts).into_offset_iter();
     let mut builder = DocumentBuilder::new(markdown);
     let mut code_start = 0;

@@ -231,36 +231,8 @@ impl App {
     // ---------- appearance ----------
 
     fn apply_css(&self) {
-        // Layout and colors stay here; FontModel::css owns every font
-        // family and font-size declaration.
-        let mut css = r#"
-.tabbar { border-bottom: 1px solid @borders; min-height: 36px; background: @window_bg_color; }
-.tabbar .tab { border-right: 1px solid @borders; }
-.tabbar .tab.active { box-shadow: inset 0 2px 0 @accent_color; }
-.tabbar .tab button { background: transparent; border: none; border-radius: 0; padding: 0 14px; box-shadow: none; }
-.tabbar .tab button.tab-close { padding: 0 8px; }
-.tabbar .dirty-dot { background: @warning_color; border-radius: 50%; min-width: 8px; min-height: 8px; margin: 0 8px 0 2px; }
-paned { background: @borders; }
-paned:hover { background: @accent_color; }
-.findbar { background: @popover_bg_color; border: 1px solid @borders; border-radius: 8px; padding: 8px; }
-.findbar .toggle { border-radius: 5px; border: 1px solid @borders; background: transparent; }
-.findbar .icon-btn { min-width: 30px; min-height: 30px; padding: 0; }
-.findbar .toggle.on { border-color: @accent_color; }
-.error { color: @error_color; }
-.palette { background: @popover_bg_color; border: 1px solid @borders; border-radius: 10px; padding: 6px; }
-.palette entry { background: transparent; border: none; border-bottom: 1px solid @borders; border-radius: 0; padding: 13px 16px; box-shadow: none; }
-.palette-blocker { background: @shade_color; }
-.palette-row { background: transparent; border: none; border-radius: 6px; padding: 8px 10px; box-shadow: none; }
-.palette-row:hover { background: @shade_color; }
-.palette-row.active { background: @accent_color; color: @accent_fg_color; }
-.palette-group { padding: 8px 10px 2px; }
-.quick-start { margin: 24px; }
-.quick-start-shortcut { margin-left: 12px; }
-.quick-start-key { background: @shade_color; border: 1px solid @borders; border-radius: 5px; padding: 3px 7px; }
-"#
-        .to_string();
-        css.push_str(&self.fonts.snapshot().css());
-        self.css_provider.load_from_string(&css);
+        self.css_provider
+            .load_from_string(&crate::app_css::chrome_css(&self.fonts.snapshot()));
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(
                 &display,
@@ -530,6 +502,19 @@ paned:hover { background: @accent_color; }
         self.focus_active_view(leaf_id);
         self.refresh_loading_preview(leaf_id);
         self.request_find_refresh(leaf_id, FindRefreshReason::TabActivated);
+    }
+
+    /// Settle after a tab moves from `source` to `target`: the source
+    /// only gets a tab-bar refresh and a find re-run (it must not
+    /// steal focus or re-submit previews), while the target gets the
+    /// full settle. The asymmetry is deliberate; both `move_tab`
+    /// branches share this sequence.
+    fn settle_moved_tab(&mut self, source: LeafId, target: LeafId) {
+        // `refresh_leaf_by_id` no-ops when the move emptied and
+        // removed the source leaf.
+        self.refresh_leaf_by_id(source);
+        self.settle_leaf(target);
+        self.request_find_refresh(source, FindRefreshReason::TabActivated);
     }
 
     fn refresh_all_leaves(&mut self) {
@@ -865,18 +850,24 @@ paned:hover { background: @accent_color; }
             .collect()
     }
 
-    pub fn open_path(&mut self, path: PathBuf) {
-        let existing = self.all_leaves().into_iter().find_map(|leaf_id| {
+    /// Locate an already-open editor tab for `path`, if any. The one
+    /// traversal for "editor by path"; `PreviewController::locate` is
+    /// the equivalent query for preview tabs.
+    fn existing_editor_location(&self, path: &Path) -> Option<(LeafId, usize)> {
+        self.all_leaves().into_iter().find_map(|leaf_id| {
             let leaf = self.workspace.leaf(leaf_id)?;
             leaf.tabs.iter().enumerate().find_map(|(index, tab_id)| {
                 let tab = self.tabs.get(tab_id)?;
                 let TabKind::Editor(editor) = &tab.kind else {
                     return None;
                 };
-                (editor.borrow().path.as_deref() == Some(path.as_path()))
-                    .then_some((leaf_id, index))
+                (editor.borrow().path.as_deref() == Some(path)).then_some((leaf_id, index))
             })
-        });
+        })
+    }
+
+    pub fn open_path(&mut self, path: PathBuf) {
+        let existing = self.existing_editor_location(&path);
         if let Some((leaf_id, index)) = existing {
             self.activate_tab(leaf_id, index);
             return;
@@ -1265,8 +1256,7 @@ paned:hover { background: @accent_color; }
             }
             self.add_tab_to_leaf(target_id, tab);
             self.workspace.focused_leaf = Some(target_id);
-            self.settle_leaf(target_id);
-            self.request_find_refresh(actual_source, FindRefreshReason::TabActivated);
+            self.settle_moved_tab(actual_source, target_id);
         } else {
             // A sole tab cannot be moved into a new split.
             if self
@@ -1286,9 +1276,7 @@ paned:hover { background: @accent_color; }
             self.add_tab_to_leaf(new_leaf, tab);
             self.workspace.focused_leaf = Some(new_leaf);
             self.rebuild_root();
-            self.refresh_leaf(source_id);
-            self.settle_leaf(new_leaf);
-            self.request_find_refresh(source_id, FindRefreshReason::TabActivated);
+            self.settle_moved_tab(source_id, new_leaf);
         }
     }
 
@@ -1316,7 +1304,10 @@ paned:hover { background: @accent_color; }
         let Some(editor) = self.focused_editor() else {
             return;
         };
-        let path = editor.borrow().path.clone();
+        let (path, language_override) = {
+            let editor = editor.borrow();
+            (editor.path.clone(), editor.language_override.clone())
+        };
         let Some(path) = path else {
             let app = self.self_rc();
             let ed = editor.clone();
@@ -1338,7 +1329,7 @@ paned:hover { background: @accent_color; }
             );
             return;
         };
-        if !language::is_markdown(Some(&path)) {
+        if !language::is_markdown_source(Some(&path), language_override.as_deref()) {
             return;
         }
         let existing = self.preview.locate(&self.tabs, &self.workspace, &path);
@@ -2470,7 +2461,7 @@ pub fn schedule_find_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>
 
 fn preview_source_for_editor(app: &App, editor: &EditorTab) -> Option<PathBuf> {
     let path = editor.path.clone()?;
-    if !language::is_markdown(Some(&path)) {
+    if !language::is_markdown_source(Some(&path), editor.language_override.as_deref()) {
         return None;
     }
     app.preview

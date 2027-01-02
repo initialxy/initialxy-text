@@ -657,7 +657,7 @@ fn preview_find_highlights_and_navigates_rendered_text() {
             let end = preview.buffer.end_iter();
             preview.buffer.text(&start, &end, false).to_string()
         };
-        let matches = initialxy_text::worker::compute_find(
+        let matches = initialxy_text::find::compute_find(
             &text,
             &initialxy_text::find::Search {
                 pattern: "Hello".into(),
@@ -1319,6 +1319,45 @@ fn preview_request_gating() {
         assert!(app.try_submit_preview_for(&editor));
         assert_eq!(app.preview.generation_value(&rust), 0);
     }
+    // The preview gate is override-aware, like spellcheck and
+    // highlighting: a .txt set to Markdown opens a preview, a .md
+    // set to Plain Text does not. Re-activate the editor first:
+    // the previous open_preview left a preview tab active.
+    let activate_editor = |app: &Rc<RefCell<App>>| {
+        let mut app = app.borrow_mut();
+        for leaf_id in app.all_leaves() {
+            let Some(leaf) = app.workspace.leaf(leaf_id) else {
+                continue;
+            };
+            for (index, tab_id) in leaf.tabs.iter().enumerate() {
+                if let Some(TabKind::Editor(candidate)) = app.tabs.get(tab_id).map(|t| &t.kind) {
+                    if Rc::ptr_eq(candidate, &editor) {
+                        app.activate_tab(leaf_id, index);
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    let txt = tmp_file("preview-gate-override.txt", "# Hello\n");
+    {
+        let mut editor = editor.borrow_mut();
+        editor.path = Some(txt.clone());
+        editor.language_override = Some("Markdown".to_string());
+    }
+    activate_editor(&app);
+    app.borrow_mut().open_preview(false);
+    assert!(app.borrow().preview.generation_value(&txt) > 0);
+    {
+        let mut editor = editor.borrow_mut();
+        editor.path = Some(markdown.clone());
+        editor.language_override = Some("Plain Text".to_string());
+    }
+    activate_editor(&app);
+    let before = app.borrow().preview.generation_value(&markdown);
+    app.borrow_mut().open_preview(false);
+    assert_eq!(app.borrow().preview.generation_value(&markdown), before);
+    let _ = std::fs::remove_file(txt);
     let _ = std::fs::remove_file(markdown);
     let _ = std::fs::remove_file(rust);
 
