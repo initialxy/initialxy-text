@@ -60,6 +60,58 @@ pub enum PendingKind {
 /// Interval between external-change poll snapshots.
 pub const EXTERNAL_POLL_SECS: u32 = 2;
 
+/// The one owner of external-change prompt bookkeeping: which paths
+/// are awaiting a user response, and the poll generation that makes
+/// only the latest snapshot prompt. Per-editor `last_mtime` stays
+/// on the editor (it is updated on save/load); everything about
+/// "was the user asked?" goes through here, so the cleanup points
+/// (prompt answered, tab closed) cannot drift apart.
+struct ExternalChangeState {
+    prompted: HashSet<PathBuf>,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl ExternalChangeState {
+    fn new() -> Self {
+        Self {
+            prompted: HashSet::new(),
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
+    }
+
+    fn is_prompted(&self, path: &Path) -> bool {
+        self.prompted.contains(path)
+    }
+
+    fn mark_prompted(&mut self, path: &Path) {
+        self.prompted.insert(path.to_path_buf());
+    }
+
+    /// The user answered a prompt for `path`.
+    fn respond(&mut self, path: &Path) {
+        self.prompted.remove(path);
+    }
+
+    /// A tab for `path` closed: forget any pending prompt.
+    fn forget(&mut self, path: &Path) {
+        self.prompted.remove(path);
+    }
+
+    fn next_generation(&mut self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    fn generation_counter(&self) -> std::sync::Arc<std::sync::atomic::AtomicU64> {
+        self.generation.clone()
+    }
+
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
+    }
+}
+
 pub struct App {
     self_weak: Weak<RefCell<App>>,
     pub window: gtk::Window,
@@ -96,10 +148,8 @@ pub struct App {
     /// close-request, and the handler must not re-enter begin_quit.
     pub quitting: bool,
     pub close_all_queue: Vec<TabEntry>,
-    pub external_prompted: HashSet<PathBuf>,
-    /// Generation for the external-change poll jobs: only the
-    /// latest submitted snapshot may prompt.
-    external_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Prompt bookkeeping + poll generation for external changes.
+    external: ExternalChangeState,
 }
 
 impl App {
@@ -151,8 +201,7 @@ impl App {
             quit_queue: Vec::new(),
             close_all_queue: Vec::new(),
             quitting: false,
-            external_prompted: HashSet::new(),
-            external_gen: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            external: ExternalChangeState::new(),
         }));
         app.borrow_mut().set_self(&app);
         let weak_app = app.borrow().self_rc();
@@ -1149,7 +1198,7 @@ impl App {
         editor_path: &Option<PathBuf>,
     ) {
         if let Some(path) = editor_path {
-            self.external_prompted.remove(path);
+            self.external.forget(path);
         }
         if let Some(source) = preview_source {
             let still_previewed = self.tabs.values().any(|tab| match &tab.kind {
@@ -1502,22 +1551,19 @@ impl App {
                 (b.path.clone(), b.last_mtime)
             };
             if let (Some(path), Some(last)) = (path, last) {
-                if !self.external_prompted.contains(&path) {
+                if !self.external.is_prompted(&path) {
                     entries.push((path, last));
                 }
             }
         });
         // Invalidate an older in-flight poll even when this snapshot has
         // no candidates; an empty poll still supersedes the previous one.
-        let generation = self
-            .external_gen
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
+        let generation = self.external.next_generation();
         if entries.is_empty() {
             return;
         }
         self.worker.submit(crate::worker::Job::ExternalCheck {
-            gen: crate::worker::Generation::new(self.external_gen.clone(), generation),
+            gen: crate::worker::Generation::new(self.external.generation_counter(), generation),
             entries,
         });
     }
@@ -1549,7 +1595,7 @@ impl App {
             1,
             move |idx| {
                 let Some(app) = app.upgrade() else { return };
-                app.borrow_mut().external_prompted.remove(&path);
+                app.borrow_mut().external.respond(&path);
                 if idx == 0 {
                     // Reload off-thread; preview refresh follows
                     // from the Load result.
@@ -1798,17 +1844,17 @@ impl App {
                     entries,
                 },
             ) => {
-                if generation != self.external_gen.load(std::sync::atomic::Ordering::SeqCst) {
+                if !self.external.is_current(generation) {
                     return;
                 }
                 for (path, mtime) in entries {
-                    if self.external_prompted.contains(&path) {
+                    if self.external.is_prompted(&path) {
                         continue;
                     }
                     let Some(ed) = self.editor_for_path(&path) else {
                         continue;
                     };
-                    self.external_prompted.insert(path.clone());
+                    self.external.mark_prompted(&path);
                     self.prompt_external_change(&ed, path, mtime);
                 }
             }

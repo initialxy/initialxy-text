@@ -98,6 +98,55 @@ pub fn hex_color(color: &gtk::gdk::RGBA) -> String {
     )
 }
 
+/// The visual decision for one semantic role (a parser tag name),
+/// derived from the scheme palette. This is the single owner of
+/// "which style does this role get": prose `GtkTextTag`s and
+/// table-cell Pango attributes both render from it, so adding a
+/// semantic style edits one place (the representation differs
+/// because a `GtkTextTag` cannot style a `GtkLabel`). Sizes stay
+/// with `FontModel` / `PREVIEW_SIZED_TAGS`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SemanticStyle {
+    pub foreground: Option<gtk::gdk::RGBA>,
+    pub background: Option<gtk::gdk::RGBA>,
+    pub bold: bool,
+    pub italic: bool,
+    pub strike: bool,
+    pub underline: bool,
+}
+
+/// Resolve a parser tag name (`code`, `link`, `h1`…, `hl-keyword`, …)
+/// to its style. Unknown / layout-only roles (`body`, `quote`,
+/// `codeblock`, `rule`) resolve to the default (unstyled).
+pub fn semantic_style(role: &str, palette: &PreviewPalette) -> SemanticStyle {
+    let mut style = SemanticStyle::default();
+    match role {
+        "code" => {
+            style.background = palette.panel_background;
+            style.foreground = palette.inline_code_foreground;
+        }
+        "link" => {
+            style.foreground = palette.link_foreground;
+            style.underline = true;
+        }
+        "muted" => style.foreground = palette.muted_foreground,
+        "bold" | "h1" | "h2" | "h3" | "h4" => style.bold = true,
+        "italic" => style.italic = true,
+        "strike" => style.strike = true,
+        "hl-keyword" => apply_syntax(&mut style, &palette.keyword),
+        "hl-string" => apply_syntax(&mut style, &palette.string),
+        "hl-comment" => apply_syntax(&mut style, &palette.comment),
+        "hl-number" => apply_syntax(&mut style, &palette.number),
+        _ => {}
+    }
+    style
+}
+
+fn apply_syntax(style: &mut SemanticStyle, syntax: &SyntaxStyle) {
+    style.foreground = syntax.foreground;
+    style.bold = syntax.bold;
+}
+
 impl PreviewPalette {
     pub fn current() -> Self {
         let scheme = system_scheme();

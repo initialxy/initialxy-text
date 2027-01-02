@@ -5,7 +5,7 @@
 use crate::document::{BlockId, Inline, TableCell};
 use crate::font::{FontModel, FontRole, PREVIEW_SIZED_TAGS};
 use crate::preview::{RenderBatch, RenderOp};
-use crate::preview_style::{hex_color, PreviewPalette};
+use crate::preview_style::{hex_color, semantic_style, PreviewPalette};
 use gtk::prelude::*;
 
 const PREVIEW_TEXT_MARGIN: i32 = 36;
@@ -1313,30 +1313,38 @@ fn make_tags(buffer: &gtk::TextBuffer) {
     // that newline when it is inserted so GTK gives the rule its own
     // deliberate layout height while retaining the flat text stream.
     m.insert("rule".into(), mk("rule", &[]));
-    m.insert("h1".into(), mk("h1", &[("weight", &700)]));
-    m.insert("h2".into(), mk("h2", &[("weight", &700)]));
-    m.insert("h3".into(), mk("h3", &[("weight", &700)]));
-    m.insert("h4".into(), mk("h4", &[("weight", &700)]));
-    m.insert("bold".into(), mk("bold", &[("weight", &700)]));
-    m.insert(
-        "italic".into(),
-        mk("italic", &[("style", &pango::Style::Italic)]),
-    );
-    m.insert("strike".into(), mk("strike", &[("strikethrough", &true)]));
-    let panel_hex = palette.panel_background.as_ref().map(hex_color);
-    // Inline code uses the code-panel tint and statement foreground;
-    // FontModel supplies its monospace family and independent size.
-    let code_fg = palette.inline_code_foreground.as_ref().map(hex_color);
-    let code = match (&panel_hex, &code_fg) {
-        (Some(bg), Some(fg)) => mk(
-            "code",
-            &[("background", &bg.as_str()), ("foreground", &fg.as_str())],
-        ),
-        (Some(bg), None) => mk("code", &[("background", &bg.as_str())]),
-        (None, Some(fg)) => mk("code", &[("foreground", &fg.as_str())]),
-        (None, None) => mk("code", &[]),
+    // Semantic decisions come from `semantic_style`; only the
+    // `GtkTextTag` representation lives here.
+    let styled = |name: &str| {
+        let style = semantic_style(name, &palette);
+        let mut props: Vec<(&str, Box<dyn glib::value::ToValue>)> = Vec::new();
+        if let Some(bg) = style.background.as_ref().map(hex_color) {
+            props.push(("background", Box::new(bg)));
+        }
+        if let Some(fg) = style.foreground.as_ref().map(hex_color) {
+            props.push(("foreground", Box::new(fg)));
+        }
+        if style.bold {
+            props.push(("weight", Box::new(700)));
+        }
+        if style.italic {
+            props.push(("style", Box::new(pango::Style::Italic)));
+        }
+        if style.strike {
+            props.push(("strikethrough", Box::new(true)));
+        }
+        if style.underline {
+            props.push(("underline", Box::new(pango::Underline::Single)));
+        }
+        let refs: Vec<(&str, &dyn glib::value::ToValue)> = props
+            .iter()
+            .map(|(k, v)| (*k, v.as_ref() as &dyn glib::value::ToValue))
+            .collect();
+        mk(name, &refs)
     };
-    m.insert("code".into(), code);
+    for name in ["h1", "h2", "h3", "h4", "bold", "italic", "strike", "code"] {
+        m.insert(name.into(), styled(name));
+    }
     // Code blocks carry no background or foreground: the panel box is
     // painted by the backing drawing area (a tag background only
     // covers the text runs), and plain code text uses the view's
@@ -1348,45 +1356,16 @@ fn make_tags(buffer: &gtk::TextBuffer) {
         "codeblock".into(),
         mk("codeblock", &[("left_margin", &48), ("right_margin", &48)]),
     );
-    let link_hex = palette.link_foreground.as_ref().map(hex_color);
-    let link = match &link_hex {
-        Some(hex) => mk(
-            "link",
-            &[
-                ("underline", &pango::Underline::Single),
-                ("foreground", &hex.as_str()),
-            ],
-        ),
-        None => mk("link", &[("underline", &pango::Underline::Single)]),
-    };
-    m.insert("link".into(), link);
+    m.insert("link".into(), styled("link"));
     // Quote layout is depth-aware and installed by `ensure_quote_tag`;
     // the common tag deliberately has no italic or fixed-margin style.
     m.insert("quote".into(), mk("quote", &[]));
-    let muted_hex = palette.muted_foreground.as_ref().map(hex_color);
-    let muted = match &muted_hex {
-        Some(hex) => mk("muted", &[("foreground", &hex.as_str())]),
-        None => mk("muted", &[]),
-    };
-    m.insert("muted".into(), muted);
+    m.insert("muted".into(), styled("muted"));
     // PreviewPalette owns the scheme fallback order, including the
-    // Adwaita keyword-to-statement fallback and bold flag.
-    let syntax_styles = [
-        ("hl-keyword", &palette.keyword),
-        ("hl-string", &palette.string),
-        ("hl-comment", &palette.comment),
-        ("hl-number", &palette.number),
-    ];
-    for (name, style) in syntax_styles {
-        let color = style.foreground.as_ref().map(hex_color);
-        let bold = style.bold;
-        let tag = match &color {
-            Some(hex) if bold => mk(name, &[("foreground", &hex.as_str()), ("weight", &700)]),
-            Some(hex) => mk(name, &[("foreground", &hex.as_str())]),
-            None if bold => mk(name, &[("weight", &700)]),
-            None => mk(name, &[]),
-        };
-        m.insert(name.into(), tag);
+    // Adwaita keyword-to-statement fallback and bold flag; the
+    // resolver turns each `hl-*` role into its SemanticStyle.
+    for name in ["hl-keyword", "hl-string", "hl-comment", "hl-number"] {
+        m.insert(name.into(), styled(name));
     }
 }
 
@@ -2060,20 +2039,18 @@ fn add_table_inline_attributes(
         }};
     }
 
+    // Semantic decisions come from `semantic_style` (shared with
+    // the prose tags); only the Pango representation lives here.
+    // Font sizes still come from `PREVIEW_SIZED_TAGS` / FontModel.
     if has("code") {
         span_attr!(pango::AttrFontDesc::new(
             &model.description(FontRole::Code, 1.0)
         ));
+        let code_style = semantic_style("code", palette);
+        add_table_color(attributes, code_style.background.as_ref(), true, start, end);
         add_table_color(
             attributes,
-            palette.panel_background.as_ref(),
-            true,
-            start,
-            end,
-        );
-        add_table_color(
-            attributes,
-            palette.inline_code_foreground.as_ref(),
+            code_style.foreground.as_ref(),
             false,
             start,
             end,
@@ -2085,20 +2062,24 @@ fn add_table_inline_attributes(
         span_attr!(pango::AttrFontDesc::new(&model.description(*role, *scale)));
     }
 
-    if has("bold") || ["h1", "h2", "h3", "h4"].iter().any(|name| has(name)) {
+    let styled = |name: &str| semantic_style(name, palette);
+    if inline.tags.iter().any(|tag| styled(tag).bold) {
         span_attr!(pango::AttrInt::new_weight(pango::Weight::Bold));
     }
-    if has("italic") {
+    if inline.tags.iter().any(|tag| styled(tag).italic) {
         span_attr!(pango::AttrInt::new_style(pango::Style::Italic));
     }
-    if has("strike") {
+    if inline.tags.iter().any(|tag| styled(tag).strike) {
         span_attr!(pango::AttrInt::new_strikethrough(true));
     }
     if has("link") {
-        span_attr!(pango::AttrInt::new_underline(pango::Underline::Single));
+        let link_style = styled("link");
+        if link_style.underline {
+            span_attr!(pango::AttrInt::new_underline(pango::Underline::Single));
+        }
         add_table_color(
             attributes,
-            palette.link_foreground.as_ref(),
+            link_style.foreground.as_ref(),
             false,
             start,
             end,
@@ -2107,7 +2088,7 @@ fn add_table_inline_attributes(
     if has("muted") {
         add_table_color(
             attributes,
-            palette.muted_foreground.as_ref(),
+            styled("muted").foreground.as_ref(),
             false,
             start,
             end,

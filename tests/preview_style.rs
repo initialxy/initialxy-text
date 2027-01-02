@@ -1,5 +1,5 @@
 use gtk4 as gtk;
-use initialxy_text::preview_style::{hex_color, PreviewPalette};
+use initialxy_text::preview_style::{hex_color, semantic_style, PreviewPalette};
 
 /// Read a scheme style's color through GtkSourceView's public API,
 /// independently of the palette's own resolution helpers.
@@ -57,6 +57,38 @@ fn palette_uses_scheme_surface_and_statement_colors() {
         assert!(palette.rule.is_some(), "{name}");
         assert!(palette.quote_bar.is_some(), "{name} quote bar");
     }
+}
+
+#[gtk::test]
+fn semantic_style_resolves_roles_from_palette() {
+    let scheme = sourceview5::StyleSchemeManager::default()
+        .scheme("Adwaita")
+        .expect("Adwaita");
+    let palette = PreviewPalette::from_scheme(Some(&scheme));
+    // Code carries the panel tint and statement foreground.
+    let code = semantic_style("code", &palette);
+    assert_eq!(code.background, palette.panel_background);
+    assert_eq!(code.foreground, palette.inline_code_foreground);
+    // Links underline and use the link color; muted only recolors.
+    let link = semantic_style("link", &palette);
+    assert!(link.underline);
+    assert_eq!(link.foreground, palette.link_foreground);
+    assert_eq!(
+        semantic_style("muted", &palette).foreground,
+        palette.muted_foreground
+    );
+    // Headings and bold share the weight decision; italic/strike
+    // are independent flags; layout-only roles stay unstyled.
+    assert!(semantic_style("h2", &palette).bold);
+    assert!(semantic_style("bold", &palette).bold);
+    assert!(semantic_style("italic", &palette).italic);
+    assert!(semantic_style("strike", &palette).strike);
+    assert_eq!(semantic_style("quote", &palette), Default::default());
+    assert_eq!(semantic_style("unknown", &palette), Default::default());
+    // Syntax roles mirror the palette's resolved syntax styles.
+    let keyword = semantic_style("hl-keyword", &palette);
+    assert_eq!(keyword.foreground, palette.keyword.foreground);
+    assert_eq!(keyword.bold, palette.keyword.bold);
 }
 
 #[gtk::test]
