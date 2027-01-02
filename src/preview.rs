@@ -2,8 +2,8 @@
 //! GTK rendering and image decoding live in `preview_view.rs`.
 
 use crate::document::{
-    assign_stable_ids, Block, BlockId, BlockKind, CodeBlock, Document, ImageBlock, Inline,
-    SourceMap, SourceRange, TableBlock,
+    assign_stable_ids, Block, BlockId, BlockKind, CodeBlock, Document, HeadingBlock, HeadingLevel,
+    ImageBlock, Inline, SourceMap, SourceRange, TableBlock, TableCell,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -31,7 +31,7 @@ pub enum RenderOp {
     },
     /// A complete GFM table, ready for native GTK grid rendering.
     Table {
-        rows: Vec<Vec<String>>,
+        rows: Vec<Vec<TableCell>>,
     },
     /// A horizontal rule, painted full-width by the native backing
     /// decoration layer rather than a fixed run of dashes.
@@ -46,6 +46,7 @@ pub struct RenderedBlock {
     pub id: BlockId,
     pub op_start: usize,
     pub op_end: usize,
+    pub heading_slug: Option<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,6 +65,7 @@ impl RenderBatch {
                 id: BlockId(0),
                 op_start: 0,
                 op_end,
+                heading_slug: None,
             })
             .into_iter()
             .collect();
@@ -102,6 +104,10 @@ struct DocumentBuilder<'a> {
     next_id: u64,
     flow: Option<Flow>,
     current_range: SourceRange,
+    heading_level: Option<HeadingLevel>,
+    /// While `Some`, inline events belong to the current table cell rather
+    /// than to a document-level text block.
+    table_cell: Option<Vec<Inline>>,
 }
 
 impl<'a> DocumentBuilder<'a> {
@@ -112,6 +118,8 @@ impl<'a> DocumentBuilder<'a> {
             next_id: 1,
             flow: None,
             current_range: SourceRange::default(),
+            heading_level: None,
+            table_cell: None,
         }
     }
 
@@ -129,6 +137,16 @@ impl<'a> DocumentBuilder<'a> {
         if text.is_empty() {
             return;
         }
+        let inline = Inline {
+            text,
+            tags,
+            link,
+            source_range,
+        };
+        if let Some(inlines) = self.table_cell.as_mut() {
+            inlines.push(inline);
+            return;
+        }
         let flow = self.flow.get_or_insert_with(|| Flow {
             inlines: Vec::new(),
             start: source_range.start,
@@ -136,12 +154,7 @@ impl<'a> DocumentBuilder<'a> {
         });
         flow.start = flow.start.min(source_range.start);
         flow.end = flow.end.max(source_range.end);
-        flow.inlines.push(Inline {
-            text,
-            tags,
-            link,
-            source_range,
-        });
+        flow.inlines.push(inline);
     }
 
     fn push_generated_at(&mut self, text: String, tags: Vec<String>, point: usize) {
@@ -170,15 +183,23 @@ impl<'a> DocumentBuilder<'a> {
         }
         let id = BlockId(self.next_id);
         self.next_id += 1;
+        let kind = match self.heading_level {
+            Some(level) => BlockKind::Heading(HeadingBlock {
+                level,
+                inlines: flow.inlines,
+                slug: String::new(),
+            }),
+            None => BlockKind::Text {
+                inlines: flow.inlines,
+            },
+        };
         self.document.blocks.push(Block {
             id,
             source_range: SourceRange {
                 start: flow.start,
                 end: flow.end,
             },
-            kind: BlockKind::Text {
-                inlines: flow.inlines,
-            },
+            kind,
         });
     }
 
@@ -209,7 +230,7 @@ pub fn render_batch(document: &Document) -> RenderBatch {
     for block in &document.blocks {
         let op_start = ops.len();
         match &block.kind {
-            BlockKind::Text { inlines } => {
+            BlockKind::Text { inlines } | BlockKind::Heading(HeadingBlock { inlines, .. }) => {
                 for inline in inlines {
                     if let Some(url) = &inline.link {
                         ops.push(RenderOp::Link {
@@ -263,6 +284,10 @@ pub fn render_batch(document: &Document) -> RenderBatch {
             id: block.id,
             op_start,
             op_end: ops.len(),
+            heading_slug: match &block.kind {
+                BlockKind::Heading(heading) => Some(heading.slug.clone()),
+                _ => None,
+            },
         });
     }
     RenderBatch { ops, blocks }
@@ -297,8 +322,8 @@ pub fn parse_document(markdown: &str) -> Document {
     // A stack keeps independent counters for nested lists.
     let mut lists: Vec<ListContext> = Vec::new();
     let mut in_table = false;
-    let mut table_cells: Vec<String> = Vec::new();
-    let mut table_rows: Vec<Vec<String>> = Vec::new();
+    let mut table_cells: Vec<TableCell> = Vec::new();
+    let mut table_rows: Vec<Vec<TableCell>> = Vec::new();
     let mut link_url: Option<String> = None;
     let mut current_image: Option<ImageBlock> = None;
     // Code blocks accumulate raw text so the whole block can be
@@ -340,15 +365,14 @@ pub fn parse_document(markdown: &str) -> Document {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Heading { level, .. } => {
-                    active.push(
-                        match level {
-                            pulldown_cmark::HeadingLevel::H1 => "h1",
-                            pulldown_cmark::HeadingLevel::H2 => "h2",
-                            pulldown_cmark::HeadingLevel::H3 => "h3",
-                            _ => "h4",
-                        }
-                        .into(),
-                    );
+                    let (tag, heading_level) = match level {
+                        pulldown_cmark::HeadingLevel::H1 => ("h1", HeadingLevel::H1),
+                        pulldown_cmark::HeadingLevel::H2 => ("h2", HeadingLevel::H2),
+                        pulldown_cmark::HeadingLevel::H3 => ("h3", HeadingLevel::H3),
+                        _ => ("h4", HeadingLevel::H4),
+                    };
+                    builder.heading_level = Some(heading_level);
+                    active.push(tag.into());
                 }
                 Tag::Emphasis => active.push("italic".into()),
                 Tag::Strong => active.push("bold".into()),
@@ -404,7 +428,7 @@ pub fn parse_document(markdown: &str) -> Document {
                 Tag::TableHead => {}
                 Tag::TableRow => {}
                 Tag::TableCell => {
-                    table_cells.push(String::new());
+                    builder.table_cell = Some(Vec::new());
                 }
                 Tag::FootnoteDefinition(..) => {}
                 Tag::HtmlBlock => {}
@@ -416,6 +440,7 @@ pub fn parse_document(markdown: &str) -> Document {
                     active.pop();
                     push_generated!("\n\n", vec!["body".into()]);
                     builder.finish_flow();
+                    builder.heading_level = None;
                 }
                 TagEnd::Paragraph => {
                     if !in_table {
@@ -494,7 +519,11 @@ pub fn parse_document(markdown: &str) -> Document {
                 TagEnd::TableHead | TagEnd::TableRow => {
                     flush_table_row(&mut table_rows, &mut table_cells);
                 }
-                TagEnd::TableCell => {}
+                TagEnd::TableCell => {
+                    if let Some(inlines) = builder.table_cell.take() {
+                        table_cells.push(TableCell { inlines });
+                    }
+                }
                 TagEnd::FootnoteDefinition => {}
                 TagEnd::HtmlBlock => {}
                 TagEnd::MetadataBlock(_) => {}
@@ -504,7 +533,7 @@ pub fn parse_document(markdown: &str) -> Document {
                 if in_code_block {
                     code_buf.push_str(&text);
                 } else if in_table {
-                    append_table_cell(&mut table_cells, &text);
+                    push_active!(&text);
                 } else if let Some(image) = current_image.as_mut() {
                     image.alt.push_str(&text);
                 } else {
@@ -513,7 +542,11 @@ pub fn parse_document(markdown: &str) -> Document {
             }
             Event::Code(text) => {
                 if in_table {
-                    append_table_cell(&mut table_cells, &text);
+                    let mut tags = active.clone();
+                    tags.push("code".into());
+                    let range = builder.current_range;
+                    let link = link_url.clone();
+                    builder.push_inline(text.to_string(), tags, link, range);
                 } else if let Some(image) = current_image.as_mut() {
                     image.alt.push_str(&text);
                 } else {
@@ -529,7 +562,7 @@ pub fn parse_document(markdown: &str) -> Document {
             }
             Event::Html(html) | Event::InlineHtml(html) => {
                 if in_table {
-                    append_table_cell(&mut table_cells, &html);
+                    push_text!(&html, vec!["body".into(), "muted".into()]);
                 } else if let Some(image) = current_image.as_mut() {
                     image.alt.push_str(&html);
                 } else {
@@ -538,7 +571,7 @@ pub fn parse_document(markdown: &str) -> Document {
             }
             Event::SoftBreak => {
                 if in_table {
-                    append_table_cell(&mut table_cells, " ");
+                    push_active!(" ");
                 } else if let Some(image) = current_image.as_mut() {
                     image.alt.push(' ');
                 } else {
@@ -547,7 +580,7 @@ pub fn parse_document(markdown: &str) -> Document {
             }
             Event::HardBreak => {
                 if in_table {
-                    append_table_cell(&mut table_cells, "\n");
+                    push_active!("\n");
                 } else if let Some(image) = current_image.as_mut() {
                     image.alt.push(' ');
                 } else {
@@ -566,11 +599,7 @@ pub fn parse_document(markdown: &str) -> Document {
             }
             Event::TaskListMarker(checked) => {
                 let marker = if checked { "[x] " } else { "[ ] " };
-                if in_table {
-                    append_table_cell(&mut table_cells, marker);
-                } else {
-                    push_generated!(marker, vec!["body".into()]);
-                }
+                push_generated!(marker, vec!["body".into()]);
             }
             Event::FootnoteReference(_) => {}
             _ => {}
@@ -1023,14 +1052,7 @@ fn highlight_code_with_lexical(
     ops
 }
 
-fn append_table_cell(cells: &mut Vec<String>, text: &str) {
-    if cells.last().is_none() {
-        cells.push(String::new());
-    }
-    cells.last_mut().unwrap().push_str(text);
-}
-
-fn flush_table_row(rows: &mut Vec<Vec<String>>, cells: &mut Vec<String>) {
+fn flush_table_row(rows: &mut Vec<Vec<TableCell>>, cells: &mut Vec<TableCell>) {
     if !cells.is_empty() {
         rows.push(std::mem::take(cells));
     }

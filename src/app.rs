@@ -1278,14 +1278,15 @@ paned:hover { background: @accent_color; }
     }
 
     /// Route preview link clicks: web URLs go to the default browser
-    /// via the system launcher, while internal file paths open as
-    /// editor tabs in the app. Same-document anchors do nothing.
+    /// via the system launcher, internal file paths open as editor tabs,
+    /// and same-document fragments stay within the preview's navigator.
     fn wire_preview_link(&self, entry: &TabEntry) {
         use crate::preview_view::{open_preview_link, PreviewLinkHandler, PreviewLinkTarget};
         let TabKind::Preview(preview) = &entry.kind else {
             return;
         };
         let app = self.self_rc();
+        let preview_for_anchor = preview.clone();
         let handler: PreviewLinkHandler = Rc::new(move |target| match target {
             PreviewLinkTarget::External(url) => open_preview_link(&url),
             PreviewLinkTarget::Internal(path) => {
@@ -1295,7 +1296,9 @@ paned:hover { background: @accent_color; }
                     }
                 }
             }
-            PreviewLinkTarget::Anchor => {}
+            PreviewLinkTarget::Anchor(fragment) => {
+                preview_for_anchor.borrow().navigate_anchor(&fragment);
+            }
         });
         preview.borrow().set_link_handler(handler);
     }

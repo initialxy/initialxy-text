@@ -2,8 +2,8 @@
 //! No WebKit. Proportional prose, monospace code, native decorations, and
 //! native table grids.
 
-use crate::document::BlockId;
-use crate::font::FontModel;
+use crate::document::{BlockId, Inline, TableCell};
+use crate::font::{FontModel, FontRole, PREVIEW_SIZED_TAGS};
 use crate::preview::{RenderBatch, RenderOp};
 use crate::preview_style::{hex_color, PreviewPalette};
 use gtk::prelude::*;
@@ -43,11 +43,57 @@ pub fn insert_image_cache(
 }
 pub type LinkRange = (i32, i32, String);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct RenderedBlockOffset {
     id: BlockId,
     start: i32,
     end: i32,
+    heading_slug: Option<String>,
+}
+
+#[derive(Clone)]
+struct TableCellLabel {
+    label: gtk::Label,
+    cell: TableCell,
+}
+
+/// Shared navigation state for prose and native table links. Deferred
+/// retries use weak view/scrolled references so they cannot keep a closed
+/// preview's widgets alive.
+struct PreviewAnchorState {
+    view: glib::WeakRef<gtk::TextView>,
+    scrolled: glib::WeakRef<gtk::ScrolledWindow>,
+    buffer: gtk::TextBuffer,
+    offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
+    scroll_guard: Rc<ScrollGuard>,
+    render_generation: Rc<Cell<u64>>,
+    user_scroll_epoch: Rc<Cell<u64>>,
+}
+
+impl PreviewAnchorState {
+    fn navigate(self: &Rc<Self>, fragment: &str) {
+        let fragment = fragment.strip_prefix('#').unwrap_or(fragment);
+        let offset = self
+            .offsets
+            .borrow()
+            .iter()
+            .find(|block| block.heading_slug.as_deref() == Some(fragment))
+            .map(|block| block.start);
+        let Some(offset) = offset else {
+            return;
+        };
+        self.scroll_guard.cancel();
+        if let (Some(view), Some(scrolled)) = (self.view.upgrade(), self.scrolled.upgrade()) {
+            scroll_preview_to_offset(&view, &scrolled, &self.buffer, offset);
+        }
+
+        // A click can arrive before GTK has finished the latest layout.
+        // Retry once without allowing an old render or a newer user scroll
+        // to be overridden.
+        let generation = self.render_generation.get();
+        let user_epoch = self.user_scroll_epoch.get();
+        schedule_anchor_scroll_retry(self.clone(), generation, user_epoch, offset, 0);
+    }
 }
 
 pub struct PreviewTab {
@@ -83,6 +129,9 @@ pub struct PreviewTab {
     /// explicitly before each refresh so old cells cannot leak into the
     /// next document snapshot.
     pub table_grids: Rc<RefCell<Vec<gtk::Grid>>>,
+    /// Typed cells retained with their native labels so typography updates
+    /// can rebuild semantic spans without losing links or inline styles.
+    table_cell_labels: Rc<RefCell<Vec<TableCellLabel>>>,
     /// Shared preview stylesheet provider, retained for the tab's lifetime.
     _preview_css_provider: gtk::CssProvider,
     /// Shared table-padding provider; controller-created tabs use one
@@ -95,6 +144,7 @@ pub struct PreviewTab {
     /// (standalone tabs), external links still open via the system
     /// launcher and internal links are ignored.
     link_handler: Rc<RefCell<Option<PreviewLinkHandler>>>,
+    anchor_handler: Rc<dyn Fn(&str)>,
     /// Buffer ranges for the most recently applied typed blocks. These
     /// are derived render state, replaced together on every refresh.
     rendered_block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
@@ -286,6 +336,19 @@ impl PreviewTab {
                 backing.queue_draw();
             }
         });
+        let anchor_state = Rc::new(PreviewAnchorState {
+            view: view.downgrade(),
+            scrolled: scrolled.downgrade(),
+            buffer: buffer.clone(),
+            offsets: rendered_block_offsets.clone(),
+            scroll_guard: scroll_guard.clone(),
+            render_generation: render_generation.clone(),
+            user_scroll_epoch: user_scroll_epoch.clone(),
+        });
+        let anchor_handler: Rc<dyn Fn(&str)> = {
+            let state = anchor_state.clone();
+            Rc::new(move |fragment| state.navigate(fragment))
+        };
         let tab = Self {
             view,
             scrolled,
@@ -302,8 +365,10 @@ impl PreviewTab {
             rule_offsets,
             backing,
             table_grids: Rc::new(RefCell::new(Vec::new())),
+            table_cell_labels: Rc::new(RefCell::new(Vec::new())),
             table_css_provider,
             link_handler: Rc::new(RefCell::new(None)),
+            anchor_handler,
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             rendered_block_offsets,
             table_sync_generation: Rc::new(Cell::new(0)),
@@ -380,7 +445,18 @@ impl PreviewTab {
     /// through the installed link handler (or the default external-only
     /// fallback). This is the entry point the click gesture uses.
     pub fn activate_link(&self, dest: &str) {
-        dispatch_preview_link(&self.link_handler, &self.source_path, dest);
+        dispatch_preview_link(
+            &self.link_handler,
+            &self.source_path,
+            dest,
+            &self.anchor_handler,
+        );
+    }
+
+    /// Scroll to a same-document heading fragment. The rendered block
+    /// offsets are view state, so anchor navigation stays out of `App`.
+    pub fn navigate_anchor(&self, fragment: &str) {
+        (self.anchor_handler)(fragment);
     }
 
     fn install_link_handler(&self) {
@@ -394,6 +470,7 @@ impl PreviewTab {
         let container = self.container.downgrade();
         let ranges = self.link_ranges.clone();
         let handler = self.link_handler.clone();
+        let anchor_handler = self.anchor_handler.clone();
         let source_path = self.source_path.clone();
         gesture.connect_pressed(move |_, n_press, x, y| {
             if n_press != 1 {
@@ -403,7 +480,7 @@ impl PreviewTab {
                 return;
             };
             if let Some(url) = link_at_offset(&ranges.borrow(), offset) {
-                dispatch_preview_link(&handler, &source_path, &url);
+                dispatch_preview_link(&handler, &source_path, &url, &anchor_handler);
             }
         });
         // Capture at the outer container: GtkTextView installs its own
@@ -447,16 +524,14 @@ impl PreviewTab {
         model.apply_preview(&self.view, &self.buffer.tag_table());
         self.table_css_provider
             .load_from_string(&model.table_padding_css());
+        let cell_labels = self.table_cell_labels.borrow().clone();
+        for cell_label in cell_labels {
+            let (_, attributes, _) = table_cell_attributes(&cell_label.cell, model);
+            cell_label.label.set_attributes(Some(&attributes));
+            cell_label.label.queue_resize();
+        }
         let grids = self.table_grids.borrow().clone();
         for grid in grids {
-            let mut child = grid.first_child();
-            while let Some(widget) = child {
-                if let Some(label) = widget.downcast_ref::<gtk::Label>() {
-                    model.apply_table_label(label);
-                    label.queue_resize();
-                }
-                child = widget.next_sibling();
-            }
             grid.queue_resize();
         }
         self.backing.queue_draw();
@@ -557,9 +632,10 @@ pub enum PreviewLinkTarget {
     /// with any `#fragment`/`?query` stripped and `.`/`..`
     /// normalized lexically. Open inside the app.
     Internal(PathBuf),
-    /// A bare `#fragment`/`?query` (or empty) destination: it only
-    /// refers to the current document, so there is nothing to open.
-    Anchor,
+    /// A bare `#fragment`/`?query` (or empty) destination referring to
+    /// the current document. The payload is the decoded fragment without
+    /// the leading `#`.
+    Anchor(String),
 }
 
 /// Handler invoked with a classified link destination.
@@ -571,8 +647,18 @@ pub type PreviewLinkHandler = Rc<dyn Fn(PreviewLinkTarget)>;
 /// relative to the source file's directory (or absolute).
 pub fn classify_preview_link(dest: &str, source_path: &Path) -> PreviewLinkTarget {
     let dest = dest.trim();
-    if dest.is_empty() || dest.starts_with('#') || dest.starts_with('?') {
-        return PreviewLinkTarget::Anchor;
+    if dest.is_empty() {
+        return PreviewLinkTarget::Anchor(String::new());
+    }
+    if dest.starts_with('?') {
+        let fragment = dest
+            .split_once('#')
+            .map(|(_, fragment)| fragment)
+            .unwrap_or("");
+        return PreviewLinkTarget::Anchor(percent_decode(fragment));
+    }
+    if let Some(fragment) = dest.strip_prefix('#') {
+        return PreviewLinkTarget::Anchor(percent_decode(fragment));
     }
     if dest.starts_with("//") {
         return PreviewLinkTarget::External(dest.to_string());
@@ -587,7 +673,7 @@ pub fn classify_preview_link(dest: &str, source_path: &Path) -> PreviewLinkTarge
                 .unwrap_or_else(|| rest.to_string());
             let decoded = percent_decode(&rest);
             return if decoded.is_empty() {
-                PreviewLinkTarget::Anchor
+                PreviewLinkTarget::Anchor(String::new())
             } else {
                 PreviewLinkTarget::Internal(resolve_internal(&decoded, source_path))
             };
@@ -596,7 +682,11 @@ pub fn classify_preview_link(dest: &str, source_path: &Path) -> PreviewLinkTarge
     }
     let path_part = dest.split(['#', '?']).next().unwrap_or("");
     if path_part.is_empty() {
-        return PreviewLinkTarget::Anchor;
+        let fragment = dest
+            .split_once('#')
+            .map(|(_, fragment)| fragment)
+            .unwrap_or("");
+        return PreviewLinkTarget::Anchor(percent_decode(fragment));
     }
     PreviewLinkTarget::Internal(resolve_internal(&percent_decode(path_part), source_path))
 }
@@ -677,14 +767,68 @@ fn percent_decode(input: &str) -> String {
 }
 
 /// Classify `dest` and hand it to the installed handler. With no
-/// handler installed, external links still go to the system launcher
-/// and internal/anchor links are ignored.
+/// handler installed, external links still go to the system launcher,
+/// internal links are ignored, and same-document anchors navigate locally.
 fn dispatch_preview_link(
     handler: &RefCell<Option<PreviewLinkHandler>>,
     source_path: &Path,
     dest: &str,
+    anchor_handler: &Rc<dyn Fn(&str)>,
 ) {
     let target = classify_preview_link(dest, source_path);
+    let has_handler = handler.borrow().is_some();
+    if !has_handler {
+        if let PreviewLinkTarget::Anchor(fragment) = &target {
+            anchor_handler(fragment);
+            return;
+        }
+    }
+    dispatch_preview_target(handler, target);
+}
+
+fn schedule_anchor_scroll_retry(
+    state: Rc<PreviewAnchorState>,
+    generation: u64,
+    user_epoch: u64,
+    offset: i32,
+    attempt: u8,
+) {
+    const MAX_ATTEMPTS: u8 = 12;
+    glib::idle_add_local_once(move || {
+        if state.render_generation.get() != generation
+            || state.user_scroll_epoch.get() != user_epoch
+        {
+            return;
+        }
+        if let (Some(view), Some(scrolled)) = (state.view.upgrade(), state.scrolled.upgrade()) {
+            scroll_preview_to_offset(&view, &scrolled, &state.buffer, offset);
+        }
+        if attempt + 1 < MAX_ATTEMPTS {
+            schedule_anchor_scroll_retry(state, generation, user_epoch, offset, attempt + 1);
+        }
+    });
+}
+
+fn scroll_preview_to_offset(
+    view: &gtk::TextView,
+    scrolled: &gtk::ScrolledWindow,
+    buffer: &gtk::TextBuffer,
+    offset: i32,
+) {
+    let iter = buffer.iter_at_offset(offset);
+    // `iter_location` is in buffer coordinates, unlike `visible_rect`.
+    // Setting the adjustment directly is deterministic even before GTK's
+    // asynchronous `scroll_to_iter` layout pass has settled.
+    let target_y = view.iter_location(&iter).y();
+    let adjustment = scrolled.vadjustment();
+    let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
+    adjustment.set_value((target_y as f64).clamp(adjustment.lower(), upper));
+}
+
+fn dispatch_preview_target(
+    handler: &RefCell<Option<PreviewLinkHandler>>,
+    target: PreviewLinkTarget,
+) {
     // Clone the handler out before calling it: the handler may
     // re-enter the preview (e.g. opening a tab) while we dispatch.
     let installed = handler.borrow().clone();
@@ -1394,6 +1538,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     tab.codeblock_ranges.borrow_mut().clear();
     tab.rule_offsets.borrow_mut().clear();
     tab.link_ranges.borrow_mut().clear();
+    tab.table_cell_labels.borrow_mut().clear();
     tab.rendered_block_offsets.borrow_mut().clear();
     let base_dir = tab
         .source_path
@@ -1440,6 +1585,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
             id: block.id,
             start: block_start,
             end: buf.end_iter().offset(),
+            heading_slug: block.heading_slug.clone(),
         });
     }
     let new_len = buf.char_count() - old_len;
@@ -1574,7 +1720,7 @@ fn sync_table_widths_impl(view: &gtk::TextView, grids: &Rc<RefCell<Vec<gtk::Grid
 /// child of the text view at a buffer anchor, so it scrolls with the
 /// document while the surrounding prose keeps its existing tags and
 /// selection behavior.
-fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
+fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<TableCell>]) {
     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
     if columns == 0 {
         return;
@@ -1593,15 +1739,16 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
     grid.set_row_spacing(0);
     for (row_index, row) in rows.iter().enumerate() {
         for column_index in 0..columns {
-            let text = row.get(column_index).map(String::as_str).unwrap_or("");
-            let label = gtk::Label::new(Some(text));
+            let cell = row.get(column_index).cloned().unwrap_or_default();
+            let (text, attributes, links) = table_cell_attributes(&cell, &model);
+            let label = gtk::Label::new(Some(&text));
+            label.set_attributes(Some(&attributes));
             label.set_xalign(0.0);
             label.set_halign(gtk::Align::Fill);
             label.set_hexpand(true);
             label.set_wrap(true);
             label.set_wrap_mode(pango::WrapMode::WordChar);
             label.set_selectable(true);
-            model.apply_table_label(&label);
             // Keep the minimum small so a multi-column table does not
             // inflate the text view beyond a narrow pane. The grid still
             // receives the full allocated width and labels wrap.
@@ -1626,6 +1773,11 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
             }
             install_table_padding(&label, &tab.table_css_provider);
             grid.attach(&label, column_index as i32, row_index as i32, 1, 1);
+            tab.table_cell_labels.borrow_mut().push(TableCellLabel {
+                label: label.clone(),
+                cell,
+            });
+            install_table_link_handler(&label, links, tab);
         }
     }
     let mut iter = buf.end_iter();
@@ -1645,6 +1797,186 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<String>]) {
         }
     });
     tab.table_grids.borrow_mut().push(grid);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableLinkRange {
+    /// UTF-8 byte offsets in the cell label, matching Pango layout indices.
+    pub start: usize,
+    pub end: usize,
+    pub url: String,
+}
+
+fn table_cell_attributes(
+    cell: &TableCell,
+    model: &FontModel,
+) -> (String, pango::AttrList, Vec<TableLinkRange>) {
+    let mut text = String::new();
+    let mut attributes = pango::AttrList::new();
+    attributes.insert(pango::AttrFontDesc::new(
+        &model.description(FontRole::Preview, 1.0),
+    ));
+    let palette = PreviewPalette::current();
+    let mut links = Vec::new();
+    for inline in &cell.inlines {
+        let start = text.len();
+        text.push_str(&inline.text);
+        let end = text.len();
+        add_table_inline_attributes(&mut attributes, inline, start, end, model, &palette);
+        if let Some(url) = &inline.link {
+            links.push(TableLinkRange {
+                start,
+                end,
+                url: url.clone(),
+            });
+        }
+    }
+    (text, attributes, links)
+}
+
+fn add_table_inline_attributes(
+    attributes: &mut pango::AttrList,
+    inline: &Inline,
+    start: usize,
+    end: usize,
+    model: &FontModel,
+    palette: &PreviewPalette,
+) {
+    let has = |name: &str| inline.tags.iter().any(|tag| tag == name);
+    macro_rules! span_attr {
+        ($attr:expr) => {{
+            let mut attr = $attr;
+            attr.set_start_index(start as u32);
+            attr.set_end_index(end as u32);
+            attributes.insert(attr);
+        }};
+    }
+
+    if has("code") {
+        span_attr!(pango::AttrFontDesc::new(
+            &model.description(FontRole::Code, 1.0)
+        ));
+        add_table_color(
+            attributes,
+            palette.panel_background.as_ref(),
+            true,
+            start,
+            end,
+        );
+        add_table_color(
+            attributes,
+            palette.inline_code_foreground.as_ref(),
+            false,
+            start,
+            end,
+        );
+    } else if let Some((_, role, scale)) = PREVIEW_SIZED_TAGS
+        .iter()
+        .find(|(name, _, _)| *name != "body" && *name != "rule" && has(name))
+    {
+        span_attr!(pango::AttrFontDesc::new(&model.description(*role, *scale)));
+    }
+
+    if has("bold") || ["h1", "h2", "h3", "h4"].iter().any(|name| has(name)) {
+        span_attr!(pango::AttrInt::new_weight(pango::Weight::Bold));
+    }
+    if has("italic") || has("quote") {
+        span_attr!(pango::AttrInt::new_style(pango::Style::Italic));
+    }
+    if has("strike") {
+        span_attr!(pango::AttrInt::new_strikethrough(true));
+    }
+    if has("link") {
+        span_attr!(pango::AttrInt::new_underline(pango::Underline::Single));
+        add_table_color(
+            attributes,
+            palette.link_foreground.as_ref(),
+            false,
+            start,
+            end,
+        );
+    }
+    if has("muted") {
+        add_table_color(
+            attributes,
+            palette.muted_foreground.as_ref(),
+            false,
+            start,
+            end,
+        );
+    }
+}
+
+fn add_table_color(
+    attributes: &mut pango::AttrList,
+    color: Option<&gtk::gdk::RGBA>,
+    background: bool,
+    start: usize,
+    end: usize,
+) {
+    let Some(color) = color else {
+        return;
+    };
+    let component = |value: f32| (value.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let (red, green, blue) = (
+        component(color.red()),
+        component(color.green()),
+        component(color.blue()),
+    );
+    let mut attr = if background {
+        pango::AttrColor::new_background(red, green, blue)
+    } else {
+        pango::AttrColor::new_foreground(red, green, blue)
+    };
+    attr.set_start_index(start as u32);
+    attr.set_end_index(end as u32);
+    attributes.insert(attr);
+}
+
+/// Resolve a click in a table label to its link destination. Pango uses
+/// UTF-8 byte indices, so the ranges produced by `table_cell_attributes`
+/// can be used directly without character/byte conversions.
+pub fn table_link_at(
+    label: &gtk::Label,
+    ranges: &[TableLinkRange],
+    x: i32,
+    y: i32,
+) -> Option<String> {
+    let (valid, index, _) = label.layout().xy_to_index(x, y);
+    if !valid {
+        return None;
+    }
+    let index = index.max(0) as usize;
+    ranges
+        .iter()
+        .find(|range| index >= range.start && index < range.end)
+        .map(|range| range.url.clone())
+}
+
+fn install_table_link_handler(label: &gtk::Label, ranges: Vec<TableLinkRange>, tab: &PreviewTab) {
+    if ranges.is_empty() {
+        return;
+    }
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(1);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let label_ref = label.downgrade();
+    let handler = tab.link_handler.clone();
+    let anchor_handler = tab.anchor_handler.clone();
+    let source_path = tab.source_path.clone();
+    gesture.connect_pressed(move |_, n_press, x, y| {
+        if n_press != 1 {
+            return;
+        }
+        let Some(label) = label_ref.upgrade() else {
+            return;
+        };
+        let Some(url) = table_link_at(&label, &ranges, x as i32, y as i32) else {
+            return;
+        };
+        dispatch_preview_link(&handler, &source_path, &url, &anchor_handler);
+    });
+    label.add_controller(gesture);
 }
 
 /// Record a horizontal rule's own newline and give that newline the

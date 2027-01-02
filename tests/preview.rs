@@ -50,6 +50,49 @@ fn heading_and_inline_tags() {
 }
 
 #[test]
+fn table_cells_preserve_inline_links_and_styles() {
+    let document = parse_document(
+        "| A | B |\n|---|---|\n| [link **bold**](https://example.com/#target) | `code` |\n",
+    );
+    let table = document
+        .blocks
+        .iter()
+        .find_map(|block| match &block.kind {
+            BlockKind::Table(table) => Some(table),
+            _ => None,
+        })
+        .expect("table block");
+    let linked = &table.rows[1][0];
+    assert_eq!(linked.text(), "link bold");
+    assert!(linked.inlines.iter().any(|inline| {
+        inline.link.as_deref() == Some("https://example.com/#target")
+            && inline.tags.iter().any(|tag| tag == "bold")
+    }));
+    assert!(table.rows[1][1]
+        .inlines
+        .iter()
+        .any(|inline| inline.tags.iter().any(|tag| tag == "code")));
+}
+
+#[test]
+fn heading_slugs_are_stable_and_deduplicated() {
+    let document = parse_document("# Hello, World!\n\n# Hello, World!\n\n## Crème brûlée\n");
+    let slugs: Vec<&str> = document
+        .blocks
+        .iter()
+        .filter_map(|block| match &block.kind {
+            BlockKind::Heading(heading) => Some(heading.slug.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(slugs, ["hello-world", "hello-world-1", "crème-brûlée"]);
+    assert_eq!(
+        initialxy_text::document::github_slug("Hello, World!"),
+        "hello-world"
+    );
+}
+
+#[test]
 fn parse_blocks_and_inlines() {
     let ops = parse(include_str!("../docs/REQUIREMENTS.md"));
     let rows = ops
@@ -58,7 +101,7 @@ fn parse_blocks_and_inlines() {
             RenderOp::Table { rows }
                 if rows
                     .first()
-                    .is_some_and(|row| row.first().map(String::as_str) == Some("Layer")) =>
+                    .is_some_and(|row| row.first().is_some_and(|cell| cell.text() == "Layer")) =>
             {
                 Some(rows)
             }
@@ -68,12 +111,12 @@ fn parse_blocks_and_inlines() {
     assert!(rows.len() >= 6);
     assert!(rows.iter().all(|row| row.len() == 3));
     assert_eq!(
-        rows[0].iter().map(String::as_str).collect::<Vec<_>>(),
-        ["Layer", "Choice", "Why"]
+        rows[0].iter().map(|cell| cell.text()).collect::<Vec<_>>(),
+        ["Layer".to_string(), "Choice".to_string(), "Why".to_string()]
     );
     assert!(rows
         .iter()
-        .any(|row| row.first().map(String::as_str) == Some("Language")));
+        .any(|row| row.first().is_some_and(|cell| cell.text() == "Language")));
 
     let ops = parse("[Example **bold**](https://example.com/a?b=1)\n");
     assert!(ops.iter().any(|op| matches!(
@@ -103,11 +146,21 @@ fn parse_blocks_and_inlines() {
     let ops = parse("- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n![alt](pic.png)\n");
     let joined: String = texts(&ops).iter().map(|(t, _)| *t).collect();
     assert!(joined.contains("one") && joined.contains("two"), "{joined}");
-    assert!(
-        ops.contains(&RenderOp::Table {
-            rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "2".into()],],
-        }),
-        "ops: {ops:?}"
+    let table = ops
+        .iter()
+        .find_map(|op| match op {
+            RenderOp::Table { rows } => Some(rows),
+            _ => None,
+        })
+        .expect("table op");
+    assert_eq!(table.len(), 2);
+    assert_eq!(
+        table[0].iter().map(|cell| cell.text()).collect::<Vec<_>>(),
+        ["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(
+        table[1].iter().map(|cell| cell.text()).collect::<Vec<_>>(),
+        ["1".to_string(), "2".to_string()]
     );
     assert!(ops
         .iter()

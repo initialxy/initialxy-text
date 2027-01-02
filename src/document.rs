@@ -34,9 +34,61 @@ pub struct CodeBlock {
     pub fenced: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableCell {
+    pub inlines: Vec<Inline>,
+}
+
+impl From<&str> for TableCell {
+    fn from(text: &str) -> Self {
+        Self::from_text(text)
+    }
+}
+
+impl TableCell {
+    /// Plain text is retained for compatibility with simple table clients.
+    /// Renderers should use `inlines` to preserve links and semantic styles.
+    pub fn text(&self) -> String {
+        self.inlines
+            .iter()
+            .map(|inline| inline.text.as_str())
+            .collect()
+    }
+
+    pub fn from_text(text: &str) -> Self {
+        let inlines = (!text.is_empty())
+            .then(|| Inline {
+                text: text.to_string(),
+                tags: vec!["body".into()],
+                link: None,
+                source_range: SourceRange::default(),
+            })
+            .into_iter()
+            .collect();
+        Self { inlines }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableBlock {
-    pub rows: Vec<Vec<String>>,
+    pub rows: Vec<Vec<TableCell>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HeadingLevel {
+    H1,
+    H2,
+    H3,
+    H4,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadingBlock {
+    pub level: HeadingLevel,
+    pub inlines: Vec<Inline>,
+    /// GitHub/VS Code-style fragment, assigned after parsing so duplicate
+    /// headings receive deterministic suffixes.
+    pub slug: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +106,7 @@ pub enum BlockKind {
     Text {
         inlines: Vec<Inline>,
     },
+    Heading(HeadingBlock),
     Code(CodeBlock),
     Rule,
     Table(TableBlock),
@@ -95,6 +148,7 @@ pub(crate) fn assign_stable_ids(document: &mut Document) {
         *occurrence += 1;
         block.id = BlockId(candidate);
     }
+    assign_heading_slugs(document);
 }
 
 fn stable_block_hash(kind: &BlockKind) -> u64 {
@@ -102,14 +156,12 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
     match kind {
         BlockKind::Text { inlines } => {
             0u8.hash(&mut hasher);
-            inlines.len().hash(&mut hasher);
-            for inline in inlines {
-                // Inline source ranges move with edits and are not
-                // part of the block's identity.
-                inline.text.hash(&mut hasher);
-                inline.tags.hash(&mut hasher);
-                inline.link.hash(&mut hasher);
-            }
+            hash_inlines(inlines, &mut hasher);
+        }
+        BlockKind::Heading(heading) => {
+            5u8.hash(&mut hasher);
+            heading.level.hash(&mut hasher);
+            hash_inlines(&heading.inlines, &mut hasher);
         }
         BlockKind::Code(code) => {
             1u8.hash(&mut hasher);
@@ -120,7 +172,13 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
         BlockKind::Rule => 2u8.hash(&mut hasher),
         BlockKind::Table(table) => {
             3u8.hash(&mut hasher);
-            table.rows.hash(&mut hasher);
+            table.rows.len().hash(&mut hasher);
+            for row in &table.rows {
+                row.len().hash(&mut hasher);
+                for cell in row {
+                    hash_inlines(&cell.inlines, &mut hasher);
+                }
+            }
         }
         BlockKind::Image(image) => {
             4u8.hash(&mut hasher);
@@ -130,6 +188,68 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
         }
     }
     hasher.finish()
+}
+
+fn hash_inlines<H: Hasher>(inlines: &[Inline], hasher: &mut H) {
+    inlines.len().hash(hasher);
+    for inline in inlines {
+        // Inline source ranges move with edits and are not part of the
+        // block's identity.
+        inline.text.hash(hasher);
+        inline.tags.hash(hasher);
+        inline.link.hash(hasher);
+    }
+}
+
+/// Produce a GitHub/VS Code-style heading fragment. GitHub lowercases
+/// headings, removes punctuation (while retaining letters, numbers,
+/// underscores, and hyphens), and turns spaces into hyphens.
+pub fn github_slug(text: &str) -> String {
+    let mut slug = String::new();
+    for ch in text.chars().flat_map(char::to_lowercase) {
+        if ch == ' ' {
+            slug.push('-');
+        } else if ch.is_control()
+            || (ch.is_ascii() && ch.is_ascii_punctuation() && ch != '-' && ch != '_')
+        {
+            continue;
+        } else {
+            slug.push(ch);
+        }
+    }
+    slug
+}
+
+fn assign_heading_slugs(document: &mut Document) {
+    let mut used = BTreeSet::<String>::new();
+    let mut occurrences = BTreeMap::<String, usize>::new();
+    for block in &mut document.blocks {
+        let BlockKind::Heading(heading) = &mut block.kind else {
+            continue;
+        };
+        // Generated newlines/list markers have zero-width source ranges;
+        // they are layout, not heading text.
+        let text: String = heading
+            .inlines
+            .iter()
+            .filter(|inline| inline.source_range.start != inline.source_range.end)
+            .map(|inline| inline.text.as_str())
+            .collect();
+        let base = github_slug(&text);
+        let occurrence = occurrences.entry(base.clone()).or_insert(0);
+        let mut candidate = if *occurrence == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{}", *occurrence)
+        };
+        while used.contains(&candidate) {
+            *occurrence += 1;
+            candidate = format!("{base}-{}", *occurrence);
+        }
+        *occurrence += 1;
+        used.insert(candidate.clone());
+        heading.slug = candidate;
+    }
 }
 
 /// Convert pulldown-cmark's UTF-8 byte ranges to character ranges.

@@ -1461,8 +1461,8 @@ fn classify_preview_link() {
             PreviewLinkTarget::Internal(PathBuf::from("/abs/x.md")),
         ),
         // Bare fragments and empty destinations are same-document anchors.
-        ("#heading", PreviewLinkTarget::Anchor),
-        ("", PreviewLinkTarget::Anchor),
+        ("#heading", PreviewLinkTarget::Anchor("heading".into())),
+        ("", PreviewLinkTarget::Anchor(String::new())),
     ] {
         assert_eq!(
             classify_preview_link(dest, &source),
@@ -1491,7 +1491,7 @@ fn link_interactions() {
         vec![
             PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md")),
             PreviewLinkTarget::External("https://google.com".to_string()),
-            PreviewLinkTarget::Anchor,
+            PreviewLinkTarget::Anchor("heading".into()),
         ]
     );
 
@@ -1529,4 +1529,70 @@ fn link_interactions() {
     update_link_hover_cursor(&tab.view, &[], &hovering, None);
     assert!(!hovering.get());
     assert!(tab.view.cursor().is_none());
+}
+
+#[gtk::test]
+fn table_links_have_pango_spans_and_hit_testing() {
+    use glib::translate::IntoGlib;
+    use initialxy_text::preview_view::{table_link_at, TableLinkRange};
+
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
+    render(&tab, "| H |\n|---|\n| [target](#target-heading) |\n");
+    let grids = tab.table_grids.borrow().clone();
+    let labels = grid_labels(&grids[0]);
+    let label = labels
+        .iter()
+        .find(|label| label.text().contains("target"))
+        .expect("linked table cell");
+    let attributes = label.attributes().expect("cell attributes");
+    let underline = attributes
+        .iterator()
+        .get(pango::AttrType::Underline)
+        .and_then(|attr| {
+            attr.downcast_ref::<pango::AttrInt>()
+                .map(|attr| attr.value())
+        });
+    assert_eq!(underline, Some(pango::Underline::Single.into_glib()));
+
+    let window = gtk::Window::new();
+    window.set_child(Some(&tab.container));
+    window.present();
+    let context = glib::MainContext::default();
+    for _ in 0..20 {
+        context.iteration(false);
+    }
+    let ranges = vec![TableLinkRange {
+        start: 0,
+        end: label.text().len(),
+        url: "#target-heading".into(),
+    }];
+    let position = label.layout().index_to_pos(2);
+    assert_eq!(
+        table_link_at(label, &ranges, position.x(), position.y()),
+        Some("#target-heading".into())
+    );
+}
+
+#[gtk::test]
+fn same_document_anchor_scrolls_to_heading() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
+    let markdown = format!(
+        "# First\n\n{}\n# Target Heading\n\nTail\n",
+        "paragraph\n\n".repeat(40)
+    );
+    render(&tab, &markdown);
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 500, 300), -1);
+    let context = glib::MainContext::default();
+    for _ in 0..40 {
+        context.iteration(false);
+    }
+    tab.activate_link("#target-heading");
+    for _ in 0..40 {
+        context.iteration(false);
+    }
+    assert!(
+        tab.scrolled.vadjustment().value() > 0.0,
+        "anchor did not scroll the preview"
+    );
 }
