@@ -174,6 +174,21 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
         }
     }
 
+    // Editor indentation owns unmodified Tab/Shift+Tab. This is after
+    // ghost acceptance and palette navigation, but before global tab
+    // cycling; Ctrl+Tab and other modified bindings keep their behavior.
+    if !ctrl
+        && !alt
+        && editor_has_focus(app)
+        && matches!(keyval, gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab)
+    {
+        let previous = shift || keyval == gtk::gdk::Key::ISO_Left_Tab;
+        if let Some(editor) = app.focused_editor() {
+            editor.borrow_mut().tab(previous);
+            return true;
+        }
+    }
+
     // Let the editor handle word selection instead of treating these
     // keys as tab movement. The operation uses the same word boundaries
     // as Gtk's normal Ctrl+Left/Right navigation.

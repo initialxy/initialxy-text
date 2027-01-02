@@ -84,3 +84,11 @@ completion_min_length = 3
 #
 # Default: true.
 wrap = true
+
+# Default indentation unit and width. `false` uses literal tab characters;
+# `true` inserts/removes `default_tab_size` spaces per level. Tab size only
+# changes rendered tab stops in Tabs mode.
+#
+# Default: false (tabs), 2 columns.
+default_indent_with_space = false
+default_tab_size = 2

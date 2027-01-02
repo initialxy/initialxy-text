@@ -2042,6 +2042,30 @@ paned:hover { background: @accent_color; }
             Action::MoveLineUp => self.move_line(-1),
             Action::MoveLineDown => self.move_line(1),
             Action::ToggleComment => self.toggle_comment(),
+            Action::IndentWithTabs => {
+                if let Some(editor) = self.focused_editor() {
+                    editor
+                        .borrow_mut()
+                        .set_indent_unit(crate::indent::IndentUnit::Tabs);
+                }
+            }
+            Action::IndentWithSpaces => {
+                if let Some(editor) = self.focused_editor() {
+                    editor
+                        .borrow_mut()
+                        .set_indent_unit(crate::indent::IndentUnit::Spaces);
+                }
+            }
+            Action::SetTabSize2 => {
+                if let Some(editor) = self.focused_editor() {
+                    editor.borrow_mut().set_tab_size(2);
+                }
+            }
+            Action::SetTabSize4 => {
+                if let Some(editor) = self.focused_editor() {
+                    editor.borrow_mut().set_tab_size(4);
+                }
+            }
             Action::SelectNext => self.select_next_occurrence(),
             Action::Preview => self.open_preview(false),
             Action::PreviewSide => self.open_preview(true),

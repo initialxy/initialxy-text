@@ -9,6 +9,10 @@ pub struct EditorSettings {
     pub ruler: u32,
     pub completion_min_length: usize,
     pub wrap: bool,
+    /// Default indentation unit: `false` means tabs, `true` means spaces.
+    pub default_indent_with_space: bool,
+    /// Default rendered tab width / Spaces-mode indentation width.
+    pub default_tab_size: u32,
     /// Optional proportional font description used by Markdown Preview
     /// prose, for example `"Noto Sans 10"`. Any size is in points (pt).
     /// `None` follows GNOME's `font-name`, then the system fallback stack.
@@ -30,6 +34,8 @@ impl Default for EditorSettings {
             ruler: 120,
             completion_min_length: 3,
             wrap: true,
+            default_indent_with_space: false,
+            default_tab_size: 2,
             font: None,
             monospace_font: None,
             theme: None,
@@ -89,6 +95,15 @@ pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
         }
         if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) {
             cfg.editor.wrap = w;
+        }
+        if let Some(spaces) = ed
+            .get("default_indent_with_space")
+            .and_then(|x| x.as_bool())
+        {
+            cfg.editor.default_indent_with_space = spaces;
+        }
+        if let Some(size) = ed.get("default_tab_size").and_then(|x| x.as_integer()) {
+            cfg.editor.default_tab_size = size.clamp(1, crate::indent::MAX_TAB_SIZE as i64) as u32;
         }
         if let Some(font) = ed
             .get("font")
@@ -155,7 +170,14 @@ pub fn default_config_text() -> String {
          # parent-scheme=\"Adwaita\" / \"Adwaita-dark\" for partial overrides;\n\
          # a missing file falls back to the built-in scheme.\n\
          # theme = \"my_theme\"\n\
+         # Default indentation: tabs, with a rendered width of two columns.\n\
+         default_indent_with_space = {}\n\
+         default_tab_size = {}\n\
          ruler = {}\ncompletion_min_length = {}\nwrap = {}\n",
-        cfg.editor.ruler, cfg.editor.completion_min_length, cfg.editor.wrap
+        cfg.editor.default_indent_with_space,
+        cfg.editor.default_tab_size,
+        cfg.editor.ruler,
+        cfg.editor.completion_min_length,
+        cfg.editor.wrap
     )
 }

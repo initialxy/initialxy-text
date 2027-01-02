@@ -17,6 +17,7 @@ pub mod files;
 pub mod find;
 pub mod find_tags;
 pub mod font;
+pub mod indent;
 pub mod keys;
 pub mod lang_keywords;
 pub mod lang_specs;

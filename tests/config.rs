@@ -8,6 +8,8 @@ fn defaults_from_all_sources() {
     assert_eq!(cfg.editor.ruler, 120);
     assert_eq!(cfg.editor.completion_min_length, 3);
     assert!(cfg.editor.wrap, "line wrap defaults on");
+    assert!(!cfg.editor.default_indent_with_space);
+    assert_eq!(cfg.editor.default_tab_size, 2);
     assert_eq!(
         cfg.editor.font, None,
         "the system proportional font is the default"
@@ -109,6 +111,37 @@ fn config_parsing() {
     );
     assert!(!cfg.editor.wrap);
     assert_eq!(cfg.editor.completion_min_length, 3, "missing key defaults");
+    let indentation =
+        parse_config("[editor]\ndefault_indent_with_space = true\ndefault_tab_size = 4\n").unwrap();
+    assert!(indentation.editor.default_indent_with_space);
+    assert_eq!(indentation.editor.default_tab_size, 4);
+    for text in [
+        "[editor]\ndefault_tab_size = \"4\"\n",
+        "[editor]\ndefault_indent_with_space = 1\n",
+    ] {
+        assert_eq!(
+            parse_config(text).unwrap(),
+            Config::default(),
+            "invalid indentation values keep defaults: {text}"
+        );
+    }
+    for text in [
+        "[editor]\ndefault_tab_size = 0\n",
+        "[editor]\ndefault_tab_size = -4\n",
+    ] {
+        assert_eq!(
+            parse_config(text).unwrap().editor.default_tab_size,
+            1,
+            "non-positive sizes clamp to one: {text}"
+        );
+    }
+    assert_eq!(
+        parse_config("[editor]\ndefault_tab_size = 999999\n")
+            .unwrap()
+            .editor
+            .default_tab_size,
+        initialxy_text::indent::MAX_TAB_SIZE
+    );
     let cfg = parse_config("[other]\nx = 1\n").unwrap();
     assert_eq!(cfg, Config::default(), "unknown sections are ignored");
     assert!(parse_config("not [valid toml").is_err());

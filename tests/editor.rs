@@ -510,3 +510,84 @@ fn representative_gtk_and_preview_language_cases() {
         );
     }
 }
+
+#[gtk::test]
+fn indentation_modes_and_selection_editing() {
+    use initialxy_text::indent::IndentUnit;
+
+    let mut tab = tab_with("");
+    tab.set_indent_unit(IndentUnit::Tabs);
+    tab.set_tab_size(4);
+    tab.set_text("value");
+    tab.place_cursor(0);
+    tab.tab(false);
+    assert_eq!(tab.text(), "\tvalue");
+    assert_eq!(tab.view.tab_width(), 4);
+    assert!(!tab.view.is_insert_spaces_instead_of_tabs());
+    tab.tab(true);
+    assert_eq!(tab.text(), "value");
+
+    tab.set_indent_unit(IndentUnit::Spaces);
+    tab.set_tab_size(4);
+    tab.place_cursor(0);
+    tab.tab(false);
+    assert_eq!(tab.text(), "    value");
+    assert!(tab.view.is_insert_spaces_instead_of_tabs());
+    tab.tab(true);
+    assert_eq!(tab.text(), "value");
+
+    tab.set_text("one\ntwo");
+    tab.set_indent_unit(IndentUnit::Tabs);
+    tab.set_tab_size(2);
+    tab.buffer
+        .select_range(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+    tab.tab(false);
+    assert_eq!(tab.text(), "\tone\n\ttwo");
+    tab.buffer
+        .select_range(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+    tab.tab(true);
+    assert_eq!(tab.text(), "one\ntwo");
+
+    tab.set_text("é\n🙂");
+    tab.set_indent_unit(IndentUnit::Spaces);
+    tab.set_tab_size(2);
+    tab.buffer
+        .select_range(&tab.buffer.start_iter(), &tab.buffer.end_iter());
+    tab.tab(false);
+    assert_eq!(tab.text(), "  é\n  🙂");
+}
+
+#[gtk::test]
+fn indentation_state_is_per_tab_and_survives_config_reload() {
+    use initialxy_text::indent::IndentUnit;
+
+    let mut first = tab_with("");
+    let second = tab_with("");
+    first.set_indent_unit(IndentUnit::Spaces);
+    first.set_tab_size(4);
+    assert_eq!(
+        second.indentation_policy(),
+        initialxy_text::indent::IndentPolicy::new(IndentUnit::Tabs, 2)
+    );
+
+    let mut cfg = Config::default();
+    cfg.editor.default_indent_with_space = false;
+    cfg.editor.default_tab_size = 8;
+    first.apply_settings(&cfg);
+    assert_eq!(
+        first.indentation_policy(),
+        initialxy_text::indent::IndentPolicy::new(IndentUnit::Spaces, 4)
+    );
+    let fresh = EditorTab::new(&cfg, None);
+    assert_eq!(
+        fresh.indentation_policy(),
+        initialxy_text::indent::IndentPolicy::new(IndentUnit::Tabs, 8)
+    );
+}
+
+#[gtk::test]
+fn native_auto_indent_is_preserved() {
+    let tab = tab_with("    value");
+    assert!(tab.view.is_auto_indent());
+    assert!(tab.view.is_indent_on_tab());
+}

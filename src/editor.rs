@@ -89,6 +89,9 @@ pub struct EditorTab {
     /// Explicit language override from the set-language picker; when
     /// set, it wins over extension/shebang detection until changed.
     pub language_override: Option<String>,
+    /// Indentation defaults, bounded detection, and manual overrides are
+    /// owned by this open tab only; closing the tab releases all three.
+    pub indentation: crate::indent::IndentState,
 }
 
 impl EditorTab {
@@ -125,9 +128,6 @@ impl EditorTab {
         view.set_highlight_current_line(true);
         view.set_auto_indent(true);
         view.set_indent_on_tab(true);
-        view.set_insert_spaces_instead_of_tabs(true);
-        view.set_tab_width(4);
-        view.set_indent_width(4);
         view.set_smart_backspace(true);
         // Ruler/wrap come from apply_settings(cfg) below (single place).
         view.set_left_margin(8);
@@ -231,6 +231,14 @@ impl EditorTab {
             suppress_dirty: false,
             internal_cursor_move: false,
             language_override: None,
+            indentation: crate::indent::IndentState::new(crate::indent::IndentPolicy::new(
+                if cfg.editor.default_indent_with_space {
+                    crate::indent::IndentUnit::Spaces
+                } else {
+                    crate::indent::IndentUnit::Tabs
+                },
+                cfg.editor.default_tab_size,
+            )),
         };
         tab.apply_settings(cfg);
         tab
@@ -282,6 +290,11 @@ impl EditorTab {
         self.buffer.set_modified(false);
         self.dirty = false;
         self.detect_language();
+        // `set_text` is a document replacement boundary (load/reload or a
+        // deliberate whole-buffer operation), not a keystroke path. Detection
+        // is bounded and manual overrides remain intact.
+        self.indentation.detect(text);
+        self.apply_indentation();
     }
 
     pub fn detect_language(&self) {
@@ -308,8 +321,8 @@ impl EditorTab {
         self.buffer.set_modified(dirty);
     }
 
-    /// Apply editor settings (ruler, wrap) from config. Colors come
-    /// from the system GTK theme; nothing theme-related lives here.
+    /// Apply editor settings (ruler, wrap, indentation) from config.
+    /// Colors come from the system GTK theme; nothing theme-related lives here.
     pub fn apply_settings(&mut self, cfg: &Config) {
         let ruler = cfg.editor.ruler;
         let enabled = ruler > 0;
@@ -325,6 +338,65 @@ impl EditorTab {
         }
         self.ruler.queue_draw();
         self.set_wrap(cfg.editor.wrap);
+        self.indentation
+            .set_defaults(crate::indent::IndentPolicy::new(
+                if cfg.editor.default_indent_with_space {
+                    crate::indent::IndentUnit::Spaces
+                } else {
+                    crate::indent::IndentUnit::Tabs
+                },
+                cfg.editor.default_tab_size,
+            ));
+        self.apply_indentation();
+    }
+
+    fn apply_indentation(&self) {
+        let policy = self.indentation.resolve();
+        self.view
+            .set_insert_spaces_instead_of_tabs(policy.unit == crate::indent::IndentUnit::Spaces);
+        self.view.set_tab_width(policy.tab_size);
+        self.view
+            .set_indent_width(policy.tab_size.min(i32::MAX as u32) as i32);
+    }
+
+    pub fn indentation_policy(&self) -> crate::indent::IndentPolicy {
+        self.indentation.resolve()
+    }
+
+    pub fn set_indent_unit(&mut self, unit: crate::indent::IndentUnit) {
+        self.indentation.set_unit(unit);
+        self.apply_indentation();
+    }
+
+    pub fn set_tab_size(&mut self, tab_size: u32) {
+        self.indentation.set_tab_size(tab_size);
+        self.apply_indentation();
+    }
+
+    /// Insert one indentation unit at the cursor, or indent whole selected
+    /// lines. Shift+Tab always outdents whole lines (including the cursor
+    /// line when there is no selection).
+    pub fn tab(&mut self, unindent: bool) {
+        if !unindent && self.buffer.selection_bounds().is_none() {
+            let policy = self.indentation.resolve();
+            let cursor = self.cursor_offset();
+            self.buffer.begin_user_action();
+            self.buffer.insert(
+                &mut self.buffer.iter_at_offset(cursor as i32),
+                &policy.prefix(1),
+            );
+            self.buffer.end_user_action();
+            self.mark_dirty(true);
+            return;
+        }
+        let policy = self.indentation.resolve();
+        let (start, end) = self.line_range();
+        let mut lines = self.read_lines(start, end);
+        let before = lines.clone();
+        crate::indent::indent_lines(&mut lines, policy, unindent);
+        if lines != before {
+            self.replace_lines(start, end, &lines.join("\n"));
+        }
     }
 
     /// Wrap long lines (WordChar) or scroll horizontally.

@@ -20,4 +20,15 @@ fn commands_are_unique_and_palette_items_use_the_registry() {
     let copy_relative = Action::CopyRelativePath.definition().unwrap();
     assert_eq!(copy_relative.name, "File: Copy Relative Path");
     assert_eq!(copy_relative.shortcut, "Ctrl+Shift+Alt+C");
+
+    for (action, name) in [
+        (Action::IndentWithTabs, "Edit: Indent with Tabs"),
+        (Action::IndentWithSpaces, "Edit: Indent with Spaces"),
+        (Action::SetTabSize2, "Edit: Set Tab Size to 2"),
+        (Action::SetTabSize4, "Edit: Set Tab Size to 4"),
+    ] {
+        let command = action.definition().unwrap();
+        assert_eq!(command.name, name);
+        assert_eq!(command.shortcut, "");
+    }
 }

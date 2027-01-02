@@ -955,6 +955,74 @@ fn handle_key_tab_cycling() {
 }
 
 #[gtk::test]
+fn editor_tab_indents_without_changing_global_tab_cycling() {
+    use initialxy_text::indent::IndentUnit;
+
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().new_tab();
+    let first = app.borrow().focused_editor().unwrap();
+    {
+        let mut editor = first.borrow_mut();
+        editor.set_text("value");
+        editor.set_indent_unit(IndentUnit::Spaces);
+        editor.set_tab_size(4);
+        editor.place_cursor(0);
+    }
+    first.borrow().view.grab_focus();
+    pump();
+
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Tab, gtk::gdk::ModifierType::empty()));
+    assert_eq!(first.borrow().text(), "    value");
+
+    // A ghost is real accepted text, not an indentation command.
+    {
+        let mut editor = first.borrow_mut();
+        editor.place_cursor(editor.text().chars().count());
+        let cursor = editor.cursor_offset();
+        assert!(editor.insert_ghost(cursor, " ghost"));
+    }
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Tab, gtk::gdk::ModifierType::empty()));
+    assert_eq!(first.borrow().text(), "    value ghost");
+    assert!(first.borrow().ghost.is_none());
+
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::n, gtk::gdk::ModifierType::CONTROL_MASK));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        1
+    );
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Tab, gtk::gdk::ModifierType::CONTROL_MASK));
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        0
+    );
+
+    first.borrow().view.grab_focus();
+    pump();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::ISO_Left_Tab, gtk::gdk::ModifierType::empty()));
+    assert_eq!(first.borrow().text(), "value ghost");
+    assert_eq!(
+        leaf_state(&app.borrow(), focused_leaf(&app.borrow())).active,
+        0
+    );
+    // Return is deliberately left to GtkSourceView's native auto-indent.
+    assert!(!app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+}
+
+#[gtk::test]
 fn palette_return_is_consumed_by_dispatcher() {
     let app = test_app();
     app.borrow_mut().new_tab();

@@ -39,6 +39,10 @@ pub enum Action {
     MoveLineUp,
     MoveLineDown,
     ToggleComment,
+    IndentWithTabs,
+    IndentWithSpaces,
+    SetTabSize2,
+    SetTabSize4,
     SelectNext,
     Preview,
     PreviewSide,
@@ -217,6 +221,26 @@ pub const COMMANDS: &[CommandDef] = &[
         action: Action::ToggleComment,
         name: "Edit: Toggle Comment",
         shortcut: "Ctrl+/",
+    },
+    CommandDef {
+        action: Action::IndentWithTabs,
+        name: "Edit: Indent with Tabs",
+        shortcut: "",
+    },
+    CommandDef {
+        action: Action::IndentWithSpaces,
+        name: "Edit: Indent with Spaces",
+        shortcut: "",
+    },
+    CommandDef {
+        action: Action::SetTabSize2,
+        name: "Edit: Set Tab Size to 2",
+        shortcut: "",
+    },
+    CommandDef {
+        action: Action::SetTabSize4,
+        name: "Edit: Set Tab Size to 4",
+        shortcut: "",
     },
     CommandDef {
         action: Action::SelectNext,
