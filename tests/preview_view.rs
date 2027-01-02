@@ -460,6 +460,81 @@ fn rendered_block_and_inline_tags() {
 }
 
 #[gtk::test]
+fn quote_containers_have_depth_tags_and_geometry() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 480, 300), -1);
+    render(
+        &tab,
+        "> [outer](https://example.com)\n>\n> > inner\n>\n> outer again\n",
+    );
+    let context = glib::MainContext::default();
+    for _ in 0..60 {
+        context.iteration(false);
+    }
+    let ranges = tab.quote_ranges.borrow().clone();
+    assert_eq!(ranges.len(), 2, "quote ranges: {ranges:?}");
+    assert!(ranges.iter().any(|range| range.depth == 1));
+    assert!(ranges.iter().any(|range| range.depth == 2));
+
+    let text = rendered_text(&tab);
+    let outer_offset = text.find("outer").unwrap() as i32;
+    let inner_offset = text.find("inner").unwrap() as i32;
+    assert!(tag_names_at(&tab, outer_offset).contains(&"quote-1".to_string()));
+    assert!(tag_names_at(&tab, outer_offset).contains(&"link".to_string()));
+    assert!(tag_names_at(&tab, inner_offset).contains(&"quote-2".to_string()));
+    assert_eq!(tab.link_ranges.borrow().len(), 1);
+    assert_eq!(
+        tab.link_ranges.borrow()[0].2,
+        "https://example.com".to_string()
+    );
+    let quote_tag = tab.buffer.tag_table().lookup("quote").unwrap();
+    assert_ne!(
+        quote_tag.property::<pango::Style>("style"),
+        pango::Style::Italic
+    );
+
+    let range = ranges.iter().find(|range| range.depth == 1).unwrap();
+    let rect = PreviewDecorationLayout::quote_bar(
+        &tab.view,
+        &tab.backing,
+        range,
+        test_model(13.0).quote_indent_unit(),
+        test_model(13.0).quote_bar_width(),
+    )
+    .expect("quote bar geometry");
+    assert!(rect.height > 0.0 && rect.width > 0.0);
+    let old_margin = tab
+        .buffer
+        .tag_table()
+        .lookup("quote-1")
+        .unwrap()
+        .property::<i32>("left-margin");
+    let old_width = rect.width;
+
+    tab.set_typography(&test_model(20.0));
+    for _ in 0..20 {
+        context.iteration(false);
+    }
+    let new_margin = tab
+        .buffer
+        .tag_table()
+        .lookup("quote-1")
+        .unwrap()
+        .property::<i32>("left-margin");
+    assert!(new_margin > old_margin);
+    let new_rect = PreviewDecorationLayout::quote_bar(
+        &tab.view,
+        &tab.backing,
+        range,
+        test_model(20.0).quote_indent_unit(),
+        test_model(20.0).quote_bar_width(),
+    )
+    .expect("zoomed quote bar geometry");
+    assert!(new_rect.width > old_width);
+}
+
+#[gtk::test]
 fn code_panel_geometry() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     // No window: allocate explicitly and wait for the geometry
@@ -1594,5 +1669,26 @@ fn same_document_anchor_scrolls_to_heading() {
     assert!(
         tab.scrolled.vadjustment().value() > 0.0,
         "anchor did not scroll the preview"
+    );
+}
+
+#[gtk::test]
+fn quoted_heading_anchor_navigates() {
+    let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
+    let markdown = format!("{}> # Quoted Heading\n", "> paragraph\n>\n".repeat(40));
+    render(&tab, &markdown);
+    tab.container
+        .size_allocate(&gtk::gdk::Rectangle::new(0, 0, 500, 300), -1);
+    let context = glib::MainContext::default();
+    for _ in 0..40 {
+        context.iteration(false);
+    }
+    tab.activate_link("#quoted-heading");
+    for _ in 0..60 {
+        context.iteration(false);
+    }
+    assert!(
+        tab.scrolled.vadjustment().value() > 0.0,
+        "quoted heading anchor did not scroll"
     );
 }

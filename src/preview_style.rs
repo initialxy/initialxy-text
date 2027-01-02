@@ -28,6 +28,9 @@ pub struct PreviewPalette {
     pub foreground: Option<gtk::gdk::RGBA>,
     pub panel_background: Option<gtk::gdk::RGBA>,
     pub rule: Option<RuleColor>,
+    /// Vertical blockquote bar, using the same painted-decoration color
+    /// representation as horizontal rules.
+    pub quote_bar: Option<RuleColor>,
     pub inline_code_foreground: Option<gtk::gdk::RGBA>,
     pub link_foreground: Option<gtk::gdk::RGBA>,
     pub muted_foreground: Option<gtk::gdk::RGBA>,
@@ -124,6 +127,15 @@ impl PreviewPalette {
         ) {
             (Some(color), _, _) | (None, Some(color), _) => Some(RuleColor { color, alpha: 1.0 }),
             (None, None, Some(color)) => Some(RuleColor { color, alpha: 0.35 }),
+            (None, None, None) => None,
+        };
+        // Quotes prefer a dedicated scheme style, then the statement color
+        // used by the reference editor, then comment/text fallbacks. No
+        // application chrome palette is consulted here.
+        let quote = foreground(scheme, "def:quote").or_else(|| foreground(scheme, "def:statement"));
+        palette.quote_bar = match (quote, palette.comment.foreground, palette.foreground) {
+            (Some(color), _, _) | (None, Some(color), _) => Some(RuleColor { color, alpha: 1.0 }),
+            (None, None, Some(color)) => Some(RuleColor { color, alpha: 0.45 }),
             (None, None, None) => None,
         };
         palette

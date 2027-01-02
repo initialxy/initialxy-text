@@ -92,6 +92,11 @@ pub struct HeadingBlock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuoteBlock {
+    pub children: Vec<Block>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageBlock {
     pub url: String,
     /// Alt text is metadata for accessibility and failure placeholders;
@@ -107,6 +112,7 @@ pub enum BlockKind {
         inlines: Vec<Inline>,
     },
     Heading(HeadingBlock),
+    Quote(QuoteBlock),
     Code(CodeBlock),
     Rule,
     Table(TableBlock),
@@ -127,7 +133,20 @@ pub struct Document {
 
 impl Document {
     pub fn block(&self, id: BlockId) -> Option<&Block> {
-        self.blocks.iter().find(|block| block.id == id)
+        fn find(blocks: &[Block], id: BlockId) -> Option<&Block> {
+            for block in blocks {
+                if block.id == id {
+                    return Some(block);
+                }
+                if let BlockKind::Quote(quote) = &block.kind {
+                    if let Some(found) = find(&quote.children, id) {
+                        return Some(found);
+                    }
+                }
+            }
+            None
+        }
+        find(&self.blocks, id)
     }
 }
 
@@ -138,7 +157,16 @@ impl Document {
 pub(crate) fn assign_stable_ids(document: &mut Document) {
     let mut occurrences = BTreeMap::<u64, u64>::new();
     let mut used = BTreeSet::<u64>::new();
-    for block in &mut document.blocks {
+    assign_block_ids(&mut document.blocks, &mut occurrences, &mut used);
+    assign_heading_slugs(document);
+}
+
+fn assign_block_ids(
+    blocks: &mut [Block],
+    occurrences: &mut BTreeMap<u64, u64>,
+    used: &mut BTreeSet<u64>,
+) {
+    for block in blocks {
         let base = stable_block_hash(&block.kind);
         let occurrence = occurrences.entry(base).or_insert(0);
         let mut candidate = base.wrapping_add(*occurrence);
@@ -147,8 +175,10 @@ pub(crate) fn assign_stable_ids(document: &mut Document) {
         }
         *occurrence += 1;
         block.id = BlockId(candidate);
+        if let BlockKind::Quote(quote) = &mut block.kind {
+            assign_block_ids(&mut quote.children, occurrences, used);
+        }
     }
-    assign_heading_slugs(document);
 }
 
 fn stable_block_hash(kind: &BlockKind) -> u64 {
@@ -162,6 +192,13 @@ fn stable_block_hash(kind: &BlockKind) -> u64 {
             5u8.hash(&mut hasher);
             heading.level.hash(&mut hasher);
             hash_inlines(&heading.inlines, &mut hasher);
+        }
+        BlockKind::Quote(quote) => {
+            6u8.hash(&mut hasher);
+            quote.children.len().hash(&mut hasher);
+            for child in &quote.children {
+                stable_block_hash(&child.kind).hash(&mut hasher);
+            }
         }
         BlockKind::Code(code) => {
             1u8.hash(&mut hasher);
@@ -223,32 +260,45 @@ pub fn github_slug(text: &str) -> String {
 fn assign_heading_slugs(document: &mut Document) {
     let mut used = BTreeSet::<String>::new();
     let mut occurrences = BTreeMap::<String, usize>::new();
-    for block in &mut document.blocks {
-        let BlockKind::Heading(heading) = &mut block.kind else {
-            continue;
-        };
-        // Generated newlines/list markers have zero-width source ranges;
-        // they are layout, not heading text.
-        let text: String = heading
-            .inlines
-            .iter()
-            .filter(|inline| inline.source_range.start != inline.source_range.end)
-            .map(|inline| inline.text.as_str())
-            .collect();
-        let base = github_slug(&text);
-        let occurrence = occurrences.entry(base.clone()).or_insert(0);
-        let mut candidate = if *occurrence == 0 {
-            base.clone()
-        } else {
-            format!("{base}-{}", *occurrence)
-        };
-        while used.contains(&candidate) {
-            *occurrence += 1;
-            candidate = format!("{base}-{}", *occurrence);
+    assign_heading_slugs_in_blocks(&mut document.blocks, &mut used, &mut occurrences);
+}
+
+fn assign_heading_slugs_in_blocks(
+    blocks: &mut [Block],
+    used: &mut BTreeSet<String>,
+    occurrences: &mut BTreeMap<String, usize>,
+) {
+    for block in blocks {
+        match &mut block.kind {
+            BlockKind::Heading(heading) => {
+                // Generated newlines/list markers have zero-width source
+                // ranges; they are layout, not heading text.
+                let text: String = heading
+                    .inlines
+                    .iter()
+                    .filter(|inline| inline.source_range.start != inline.source_range.end)
+                    .map(|inline| inline.text.as_str())
+                    .collect();
+                let base = github_slug(&text);
+                let occurrence = occurrences.entry(base.clone()).or_insert(0);
+                let mut candidate = if *occurrence == 0 {
+                    base.clone()
+                } else {
+                    format!("{base}-{}", *occurrence)
+                };
+                while used.contains(&candidate) {
+                    *occurrence += 1;
+                    candidate = format!("{base}-{}", *occurrence);
+                }
+                *occurrence += 1;
+                used.insert(candidate.clone());
+                heading.slug = candidate;
+            }
+            BlockKind::Quote(quote) => {
+                assign_heading_slugs_in_blocks(&mut quote.children, used, occurrences);
+            }
+            _ => {}
         }
-        *occurrence += 1;
-        used.insert(candidate.clone());
-        heading.slug = candidate;
     }
 }
 

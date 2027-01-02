@@ -7,6 +7,8 @@ use crate::font::{FontModel, FontRole, PREVIEW_SIZED_TAGS};
 use crate::preview::{RenderBatch, RenderOp};
 use crate::preview_style::{hex_color, PreviewPalette};
 use gtk::prelude::*;
+
+const PREVIEW_TEXT_MARGIN: i32 = 36;
 use gtk4 as gtk;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -49,6 +51,14 @@ struct RenderedBlockOffset {
     start: i32,
     end: i32,
     heading_slug: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuoteRange {
+    pub id: BlockId,
+    pub start: i32,
+    pub end: i32,
+    pub depth: usize,
 }
 
 #[derive(Clone)]
@@ -121,6 +131,11 @@ pub struct PreviewTab {
     /// tag reserves layout spacing; the backing drawing area paints
     /// the line at the same display-line position.
     pub rule_offsets: Rc<RefCell<Vec<i32>>>,
+    /// Quote container ranges and nesting depths, recorded from explicit
+    /// render operations and painted by the stationary backing layer.
+    pub quote_ranges: Rc<RefCell<Vec<QuoteRange>>>,
+    /// (indent unit, bar width), refreshed with the shared FontModel.
+    quote_metrics: Rc<Cell<(i32, i32)>>,
     /// Backing layer under the (transparent) view: paints the scheme
     /// background plus the code-block boxes. Kept for redraws on
     /// buffer/zoom changes; scroll redraws are wired in `new`.
@@ -184,7 +199,7 @@ impl PreviewTab {
             .editable(false)
             .cursor_visible(false)
             .wrap_mode(gtk::WrapMode::WordChar)
-            .left_margin(36)
+            .left_margin(PREVIEW_TEXT_MARGIN)
             .right_margin(36)
             .top_margin(28)
             .bottom_margin(28)
@@ -198,6 +213,11 @@ impl PreviewTab {
         table_css_provider.load_from_string(&model.table_padding_css());
         let codeblock_ranges = Rc::new(RefCell::new(Vec::new()));
         let rule_offsets = Rc::new(RefCell::new(Vec::new()));
+        let quote_ranges = Rc::new(RefCell::new(Vec::new()));
+        let quote_metrics = Rc::new(Cell::new((
+            model.quote_indent_unit(),
+            model.quote_bar_width(),
+        )));
         view.add_css_class("preview-view");
         // Match the editor: foreground from the active GtkSourceView
         // style scheme (Adwaita / Adwaita-dark), not the plain GTK
@@ -211,20 +231,23 @@ impl PreviewTab {
             .build();
         let draw_ranges = codeblock_ranges.clone();
         let draw_rules = rule_offsets.clone();
+        let draw_quotes = quote_ranges.clone();
+        let draw_quote_metrics = quote_metrics.clone();
         let draw_view = view.downgrade();
         backing.set_draw_func(move |area, cr, width, height| {
             let Some(view) = draw_view.upgrade() else {
                 return;
             };
-            draw_backing(
-                cr,
-                &view,
-                area,
-                &draw_ranges.borrow(),
-                &draw_rules.borrow(),
-                width,
-                height,
-            );
+            let codeblocks = draw_ranges.borrow();
+            let rules = draw_rules.borrow();
+            let quotes = draw_quotes.borrow();
+            let decorations = BackingDecorations {
+                codeblocks: &codeblocks,
+                rules: &rules,
+                quotes: &quotes,
+                quote_metrics: draw_quote_metrics.get(),
+            };
+            draw_backing(cr, &view, area, &decorations, width, height);
         });
         // Redraw when the text moves under the boxes. Layout
         // settling is handled by the idle-deferred redraw in
@@ -363,6 +386,8 @@ impl PreviewTab {
             image_cache: RefCell::new(HashMap::new()),
             codeblock_ranges,
             rule_offsets,
+            quote_ranges,
+            quote_metrics,
             backing,
             table_grids: Rc::new(RefCell::new(Vec::new())),
             table_cell_labels: Rc::new(RefCell::new(Vec::new())),
@@ -522,6 +547,17 @@ impl PreviewTab {
     pub fn set_typography(&self, model: &FontModel) {
         *self.typography.borrow_mut() = model.clone();
         model.apply_preview(&self.view, &self.buffer.tag_table());
+        self.quote_metrics
+            .set((model.quote_indent_unit(), model.quote_bar_width()));
+        let quote_depths: Vec<usize> = self
+            .quote_ranges
+            .borrow()
+            .iter()
+            .map(|range| range.depth)
+            .collect();
+        for depth in quote_depths {
+            ensure_quote_tag(self, depth, model);
+        }
         self.table_css_provider
             .load_from_string(&model.table_padding_css());
         let cell_labels = self.table_cell_labels.borrow().clone();
@@ -1013,6 +1049,48 @@ impl PreviewDecorationLayout {
         })
     }
 
+    /// Rectangle for one quote's vertical bar. Trailing generated
+    /// paragraph separators are excluded from the painted height, while
+    /// separators between quote paragraphs remain inside the container.
+    pub fn quote_bar(
+        view: &gtk::TextView,
+        backing: &gtk::DrawingArea,
+        range: &QuoteRange,
+        indent: i32,
+        bar_width: i32,
+    ) -> Option<CanvasRect> {
+        let buffer = view.buffer();
+        let char_count = buffer.char_count();
+        let mut start = range.start.clamp(0, char_count);
+        let mut end = range.end.clamp(start, char_count);
+        while start < end && buffer.iter_at_offset(start).char() == '\n' {
+            start += 1;
+        }
+        while end > start && buffer.iter_at_offset(end - 1).char() == '\n' {
+            end -= 1;
+        }
+        if end <= start {
+            return None;
+        }
+        let first = buffer.iter_at_offset(start);
+        let last = buffer.iter_at_offset(end - 1);
+        let (first_y, _) = Self::display_line_y_range(view, &first);
+        let (last_y, last_height) = Self::display_line_y_range(view, &last);
+        let top = Self::buffer_y_to_backing(view, backing, first_y)?;
+        let bottom = Self::buffer_y_to_backing(view, backing, last_y + last_height)?;
+        let (left, _) = Self::text_column(view, backing)?;
+        let indent = indent.max(1);
+        let bar_width = bar_width.max(1);
+        let depth = range.depth.max(1) as i32;
+        let gutter = ((depth - 1).saturating_mul(indent) + (indent - bar_width).max(0) / 2) as f64;
+        Some(CanvasRect {
+            x: left + gutter,
+            y: top,
+            width: bar_width as f64,
+            height: (bottom - top).max(0.0),
+        })
+    }
+
     pub fn rule_center(
         view: &gtk::TextView,
         backing: &gtk::DrawingArea,
@@ -1027,15 +1105,20 @@ impl PreviewDecorationLayout {
 pub const CODE_PANEL_VERTICAL_PADDING: f64 = 10.0;
 const CODE_PANEL_RADIUS: f64 = 6.0;
 
-/// Paint the scheme background, continuous rounded code panels, and
-/// horizontal rules on the stationary backing layer. GTK performs all
-/// buffer-to-widget and widget-to-backing coordinate conversions.
+struct BackingDecorations<'a> {
+    codeblocks: &'a [(i32, i32)],
+    rules: &'a [i32],
+    quotes: &'a [QuoteRange],
+    quote_metrics: (i32, i32),
+}
+
+/// Paint the scheme background and native decorations on the stationary
+/// backing layer. GTK performs all buffer/widget coordinate conversions.
 fn draw_backing(
     cr: &cairo::Context,
     view: &gtk::TextView,
     backing: &gtk::DrawingArea,
-    ranges: &[(i32, i32)],
-    rules: &[i32],
+    decorations: &BackingDecorations<'_>,
     width: i32,
     height: i32,
 ) {
@@ -1046,6 +1129,30 @@ fn draw_backing(
     cr.set_source_rgba(bg.red() as f64, bg.green() as f64, bg.blue() as f64, 1.0);
     cr.rectangle(0.0, 0.0, width as f64, height as f64);
     let _ = cr.fill();
+    if let Some(quote) = &palette.quote_bar {
+        cr.set_source_rgba(
+            quote.color.red() as f64,
+            quote.color.green() as f64,
+            quote.color.blue() as f64,
+            quote.alpha as f64,
+        );
+        for range in decorations.quotes {
+            let Some(rect) = PreviewDecorationLayout::quote_bar(
+                view,
+                backing,
+                range,
+                decorations.quote_metrics.0,
+                decorations.quote_metrics.1,
+            ) else {
+                continue;
+            };
+            if rect.height <= 0.0 || rect.y + rect.height < 0.0 || rect.y > height as f64 {
+                continue;
+            }
+            cr.rectangle(rect.x, rect.y, rect.width, rect.height);
+            let _ = cr.fill();
+        }
+    }
     let Some(panel) = &palette.panel_background else {
         return;
     };
@@ -1055,7 +1162,7 @@ fn draw_backing(
         panel.blue() as f64,
         1.0,
     );
-    for &(start, end) in ranges {
+    for &(start, end) in decorations.codeblocks {
         let Some(rect) = PreviewDecorationLayout::code_panel(
             view,
             backing,
@@ -1093,7 +1200,7 @@ fn draw_backing(
         let Some((left, right)) = PreviewDecorationLayout::text_column(view, backing) else {
             return;
         };
-        for &offset in rules {
+        for &offset in decorations.rules {
             let Some(cy) = PreviewDecorationLayout::rule_center(view, backing, offset) else {
                 continue;
             };
@@ -1119,6 +1226,37 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.line_to(x, y + r);
     cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
     cr.close_path();
+}
+
+fn ensure_quote_tag(tab: &PreviewTab, depth: usize, model: &FontModel) {
+    let name = format!("quote-{depth}");
+    let table = tab.buffer.tag_table();
+    let tag = table.lookup(&name).unwrap_or_else(|| {
+        let tag = gtk::TextTag::new(Some(&name));
+        table.add(&tag);
+        tag
+    });
+    let depth = i32::try_from(depth).unwrap_or(i32::MAX);
+    let margin =
+        PREVIEW_TEXT_MARGIN.saturating_add(model.quote_indent_unit().saturating_mul(depth.max(1)));
+    tag.set_property("left-margin", margin);
+    let padding = model.quote_line_padding(&tab.view.create_pango_context());
+    tag.set_property("pixels-above-lines", padding.0);
+    tag.set_property("pixels-below-lines", padding.1);
+}
+
+fn quote_tag_names(tags: &[String], depth: Option<usize>) -> Vec<String> {
+    let mut names = tags.to_vec();
+    if let Some(depth) = depth {
+        if !names.iter().any(|tag| tag == "quote") {
+            names.push("quote".into());
+        }
+        let depth_tag = format!("quote-{depth}");
+        if !names.contains(&depth_tag) {
+            names.push(depth_tag);
+        }
+    }
+    names
 }
 
 // Tags carry weight/underline plus foreground/background colors taken
@@ -1187,13 +1325,9 @@ fn make_tags(buffer: &gtk::TextBuffer) {
         None => mk("link", &[("underline", &pango::Underline::Single)]),
     };
     m.insert("link".into(), link);
-    m.insert(
-        "quote".into(),
-        mk(
-            "quote",
-            &[("style", &pango::Style::Italic), ("left_margin", &16)],
-        ),
-    );
+    // Quote layout is depth-aware and installed by `ensure_quote_tag`;
+    // the common tag deliberately has no italic or fixed-margin style.
+    m.insert("quote".into(), mk("quote", &[]));
     let muted_hex = palette.muted_foreground.as_ref().map(hex_color);
     let muted = match &muted_hex {
         Some(hex) => mk("muted", &[("foreground", &hex.as_str())]),
@@ -1537,6 +1671,7 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
     }
     tab.codeblock_ranges.borrow_mut().clear();
     tab.rule_offsets.borrow_mut().clear();
+    tab.quote_ranges.borrow_mut().clear();
     tab.link_ranges.borrow_mut().clear();
     tab.table_cell_labels.borrow_mut().clear();
     tab.rendered_block_offsets.borrow_mut().clear();
@@ -1546,13 +1681,20 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
         .map(|p| p.to_path_buf())
         .unwrap_or_default();
     let mut rendered_block_offsets = Vec::new();
+    let mut op_offsets = vec![0; batch.ops.len() + 1];
+    let mut active_quotes: Vec<(BlockId, usize, i32)> = Vec::new();
     for block in &batch.blocks {
         let block_start = buf.end_iter().offset();
+        op_offsets[block.op_start] = block_start;
         for (op_index, op) in batch.ops[block.op_start..block.op_end].iter().enumerate() {
+            let op_position = block.op_start + op_index;
+            op_offsets[op_position] = buf.end_iter().offset();
             match op {
                 RenderOp::Text { text, tags } => {
                     let start = buf.end_iter().offset();
-                    let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                    let quote_depth = active_quotes.last().map(|(_, depth, _)| *depth);
+                    let owned_names = quote_tag_names(tags, quote_depth);
+                    let names: Vec<&str> = owned_names.iter().map(|s| s.as_str()).collect();
                     buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
                     if tags.iter().any(|t| t == "codeblock") {
                         let end = buf.end_iter().offset();
@@ -1568,7 +1710,9 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
                 }
                 RenderOp::Link { url, text, tags } => {
                     let start = buf.end_iter().offset();
-                    let names: Vec<&str> = tags.iter().map(|s| s.as_str()).collect();
+                    let quote_depth = active_quotes.last().map(|(_, depth, _)| *depth);
+                    let owned_names = quote_tag_names(tags, quote_depth);
+                    let names: Vec<&str> = owned_names.iter().map(|s| s.as_str()).collect();
                     buf.insert_with_tags_by_name(&mut buf.end_iter(), text, &names);
                     let end = buf.end_iter().offset();
                     tab.link_ranges.borrow_mut().push((start, end, url.clone()));
@@ -1579,12 +1723,35 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
                 }
                 RenderOp::Table { rows } => insert_table(&buf, tab, rows),
                 RenderOp::Rule => insert_rule(&buf, tab, old_len),
+                RenderOp::QuoteStart { id, depth } => {
+                    let model = tab.typography.borrow().clone();
+                    ensure_quote_tag(tab, *depth, &model);
+                    active_quotes.push((*id, *depth, buf.end_iter().offset()));
+                }
+                RenderOp::QuoteEnd { id } => {
+                    let matches = active_quotes
+                        .last()
+                        .is_some_and(|(active_id, _, _)| active_id == id);
+                    if matches {
+                        let (id, depth, start) = active_quotes.pop().unwrap();
+                        tab.quote_ranges.borrow_mut().push(QuoteRange {
+                            id,
+                            start,
+                            end: buf.end_iter().offset(),
+                            depth,
+                        });
+                    }
+                }
             }
+            op_offsets[op_position + 1] = buf.end_iter().offset();
         }
+        op_offsets[block.op_end] = buf.end_iter().offset();
+    }
+    for block in &batch.anchor_blocks {
         rendered_block_offsets.push(RenderedBlockOffset {
             id: block.id,
-            start: block_start,
-            end: buf.end_iter().offset(),
+            start: op_offsets[block.op_start],
+            end: op_offsets[block.op_end],
             heading_slug: block.heading_slug.clone(),
         });
     }
@@ -1599,6 +1766,10 @@ pub fn apply(tab: &PreviewTab, batch: &RenderBatch) {
         }
         for offset in tab.rule_offsets.borrow_mut().iter_mut() {
             *offset -= old_len;
+        }
+        for range in tab.quote_ranges.borrow_mut().iter_mut() {
+            range.start -= old_len;
+            range.end -= old_len;
         }
         for (start, end, _) in tab.link_ranges.borrow_mut().iter_mut() {
             *start -= old_len;
@@ -1880,7 +2051,7 @@ fn add_table_inline_attributes(
     if has("bold") || ["h1", "h2", "h3", "h4"].iter().any(|name| has(name)) {
         span_attr!(pango::AttrInt::new_weight(pango::Weight::Bold));
     }
-    if has("italic") || has("quote") {
+    if has("italic") {
         span_attr!(pango::AttrInt::new_style(pango::Style::Italic));
     }
     if has("strike") {

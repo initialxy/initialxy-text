@@ -55,6 +55,7 @@ fn palette_uses_scheme_surface_and_statement_colors() {
             "{name} inline code must use def:statement"
         );
         assert!(palette.rule.is_some(), "{name}");
+        assert!(palette.quote_bar.is_some(), "{name} quote bar");
     }
 }
 

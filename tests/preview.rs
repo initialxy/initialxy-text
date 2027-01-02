@@ -1,5 +1,7 @@
 use initialxy_text::document::{Block, BlockId, BlockKind, CodeBlock, Document};
-use initialxy_text::preview::{highlight_code, parse, parse_document, render_document, RenderOp};
+use initialxy_text::preview::{
+    highlight_code, parse, parse_document, render_batch, render_document, RenderOp,
+};
 
 // Pure parse() tests: no GTK needed, so they run without a display.
 fn texts(ops: &[RenderOp]) -> Vec<(&str, &[String])> {
@@ -8,7 +10,11 @@ fn texts(ops: &[RenderOp]) -> Vec<(&str, &[String])> {
             RenderOp::Text { text, tags } | RenderOp::Link { text, tags, .. } => {
                 Some((text.as_str(), tags.as_slice()))
             }
-            RenderOp::Image { .. } | RenderOp::Table { .. } | RenderOp::Rule => None,
+            RenderOp::Image { .. }
+            | RenderOp::Table { .. }
+            | RenderOp::Rule
+            | RenderOp::QuoteStart { .. }
+            | RenderOp::QuoteEnd { .. } => None,
         })
         .collect()
 }
@@ -90,6 +96,50 @@ fn heading_slugs_are_stable_and_deduplicated() {
         initialxy_text::document::github_slug("Hello, World!"),
         "hello-world"
     );
+}
+
+#[test]
+fn quotes_are_typed_nested_containers() {
+    let document = parse_document("> outer\n>\n> > inner\n>\n> outer again\n\nafter\n");
+    let outer = document
+        .blocks
+        .iter()
+        .find_map(|block| match &block.kind {
+            BlockKind::Quote(quote) => Some(quote),
+            _ => None,
+        })
+        .expect("outer quote");
+    assert_eq!(outer.children.len(), 3);
+    let nested = match &outer.children[1].kind {
+        BlockKind::Quote(quote) => quote,
+        other => panic!("nested quote missing: {other:?}"),
+    };
+    assert_eq!(nested.children.len(), 1);
+    assert!(document
+        .blocks
+        .iter()
+        .any(|block| matches!(&block.kind, BlockKind::Text { .. })));
+
+    let batch = render_batch(&document);
+    assert!(batch
+        .ops
+        .iter()
+        .any(|op| matches!(op, RenderOp::QuoteStart { depth: 1, .. })));
+    assert!(batch
+        .ops
+        .iter()
+        .any(|op| matches!(op, RenderOp::QuoteStart { depth: 2, .. })));
+    assert!(batch.anchor_blocks.len() > batch.blocks.len());
+}
+
+#[test]
+fn quoted_headings_keep_anchor_metadata() {
+    let document = parse_document("> # Quoted Heading\n");
+    let batch = render_batch(&document);
+    assert!(batch
+        .anchor_blocks
+        .iter()
+        .any(|block| block.heading_slug.as_deref() == Some("quoted-heading")));
 }
 
 #[test]

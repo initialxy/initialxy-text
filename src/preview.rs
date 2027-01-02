@@ -3,7 +3,7 @@
 
 use crate::document::{
     assign_stable_ids, Block, BlockId, BlockKind, CodeBlock, Document, HeadingBlock, HeadingLevel,
-    ImageBlock, Inline, SourceMap, SourceRange, TableBlock, TableCell,
+    ImageBlock, Inline, QuoteBlock, SourceMap, SourceRange, TableBlock, TableCell,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
@@ -36,12 +36,21 @@ pub enum RenderOp {
     /// A horizontal rule, painted full-width by the native backing
     /// decoration layer rather than a fixed run of dashes.
     Rule,
+    /// Enter a typed quote container. The view records the corresponding
+    /// buffer range and paints its decoration after all child ops.
+    QuoteStart {
+        id: BlockId,
+        depth: usize,
+    },
+    QuoteEnd {
+        id: BlockId,
+    },
 }
 
 /// The operation range belonging to one typed document block. These
 /// ranges let the GTK adapter record buffer offsets without adding
 /// marker operations to the compatibility `parse()` stream.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderedBlock {
     pub id: BlockId,
     pub op_start: usize,
@@ -52,7 +61,10 @@ pub struct RenderedBlock {
 #[derive(Debug, PartialEq)]
 pub struct RenderBatch {
     pub ops: Vec<RenderOp>,
+    /// Top-level blocks whose ops are applied by the view.
     pub blocks: Vec<RenderedBlock>,
+    /// Every block, including nested quote children, for anchor/range lookup.
+    pub anchor_blocks: Vec<RenderedBlock>,
 }
 
 impl RenderBatch {
@@ -60,7 +72,7 @@ impl RenderBatch {
     /// `render_batch` so every typed block retains its identity.
     pub fn from_ops(ops: Vec<RenderOp>) -> Self {
         let op_end = ops.len();
-        let blocks = (op_end > 0)
+        let blocks: Vec<RenderedBlock> = (op_end > 0)
             .then_some(RenderedBlock {
                 id: BlockId(0),
                 op_start: 0,
@@ -69,7 +81,12 @@ impl RenderBatch {
             })
             .into_iter()
             .collect();
-        Self { ops, blocks }
+        let anchor_blocks = blocks.clone();
+        Self {
+            ops,
+            blocks,
+            anchor_blocks,
+        }
     }
 }
 
@@ -82,6 +99,11 @@ struct Flow {
 struct ListContext {
     /// `Some(next)` is an ordered list; `None` is unordered.
     next_ordered: Option<u64>,
+}
+
+struct QuoteContext {
+    start: SourceRange,
+    children: Vec<Block>,
 }
 
 impl ListContext {
@@ -108,6 +130,7 @@ struct DocumentBuilder<'a> {
     /// While `Some`, inline events belong to the current table cell rather
     /// than to a document-level text block.
     table_cell: Option<Vec<Inline>>,
+    quote_stack: Vec<QuoteContext>,
 }
 
 impl<'a> DocumentBuilder<'a> {
@@ -120,6 +143,7 @@ impl<'a> DocumentBuilder<'a> {
             current_range: SourceRange::default(),
             heading_level: None,
             table_cell: None,
+            quote_stack: Vec::new(),
         }
     }
 
@@ -174,6 +198,41 @@ impl<'a> DocumentBuilder<'a> {
         self.push_generated_at(text, tags, point);
     }
 
+    fn push_block_to_container(&mut self, block: Block) {
+        if let Some(quote) = self.quote_stack.last_mut() {
+            quote.children.push(block);
+        } else {
+            self.document.blocks.push(block);
+        }
+    }
+
+    fn start_quote(&mut self) {
+        self.finish_flow();
+        self.quote_stack.push(QuoteContext {
+            start: self.current_range,
+            children: Vec::new(),
+        });
+    }
+
+    fn end_quote(&mut self) {
+        self.finish_flow();
+        let Some(context) = self.quote_stack.pop() else {
+            return;
+        };
+        let block = Block {
+            id: BlockId(self.next_id),
+            source_range: SourceRange {
+                start: context.start.start,
+                end: self.current_range.end,
+            },
+            kind: BlockKind::Quote(QuoteBlock {
+                children: context.children,
+            }),
+        };
+        self.next_id += 1;
+        self.push_block_to_container(block);
+    }
+
     fn finish_flow(&mut self) {
         let Some(flow) = self.flow.take() else {
             return;
@@ -193,7 +252,7 @@ impl<'a> DocumentBuilder<'a> {
                 inlines: flow.inlines,
             },
         };
-        self.document.blocks.push(Block {
+        self.push_block_to_container(Block {
             id,
             source_range: SourceRange {
                 start: flow.start,
@@ -207,7 +266,7 @@ impl<'a> DocumentBuilder<'a> {
         self.finish_flow();
         let id = BlockId(self.next_id);
         self.next_id += 1;
-        self.document.blocks.push(Block {
+        self.push_block_to_container(Block {
             id,
             source_range,
             kind,
@@ -215,6 +274,9 @@ impl<'a> DocumentBuilder<'a> {
     }
 
     fn finish(mut self) -> Document {
+        while !self.quote_stack.is_empty() {
+            self.end_quote();
+        }
         self.finish_flow();
         assign_stable_ids(&mut self.document);
         self.document
@@ -227,75 +289,107 @@ impl<'a> DocumentBuilder<'a> {
 pub fn render_batch(document: &Document) -> RenderBatch {
     let mut ops = Vec::new();
     let mut blocks = Vec::new();
+    let mut anchor_blocks = Vec::new();
     for block in &document.blocks {
-        let op_start = ops.len();
-        match &block.kind {
-            BlockKind::Text { inlines } | BlockKind::Heading(HeadingBlock { inlines, .. }) => {
-                for inline in inlines {
-                    if let Some(url) = &inline.link {
-                        ops.push(RenderOp::Link {
-                            url: url.clone(),
-                            text: inline.text.clone(),
-                            tags: inline.tags.clone(),
-                        });
-                    } else {
-                        ops.push(RenderOp::Text {
-                            text: inline.text.clone(),
-                            tags: inline.tags.clone(),
-                        });
-                    }
-                }
-            }
-            BlockKind::Code(code) => {
-                if code.text.is_empty() {
-                    // Preserve an explicit zero-width code block so the
-                    // native decoration layer can draw an empty fence.
-                    ops.push(RenderOp::Text {
-                        text: String::new(),
-                        tags: vec!["codeblock".into()],
+        blocks.push(render_block(block, &mut ops, &mut anchor_blocks, 0));
+    }
+    RenderBatch {
+        ops,
+        blocks,
+        anchor_blocks,
+    }
+}
+
+fn render_block(
+    block: &Block,
+    ops: &mut Vec<RenderOp>,
+    anchor_blocks: &mut Vec<RenderedBlock>,
+    depth: usize,
+) -> RenderedBlock {
+    let op_start = ops.len();
+    match &block.kind {
+        BlockKind::Text { inlines } | BlockKind::Heading(HeadingBlock { inlines, .. }) => {
+            for inline in inlines {
+                if let Some(url) = &inline.link {
+                    ops.push(RenderOp::Link {
+                        url: url.clone(),
+                        text: inline.text.clone(),
+                        tags: inline.tags.clone(),
                     });
                 } else {
-                    let lexical = if code.fenced {
-                        crate::language::lexical_for_markdown(&code.language)
-                    } else {
-                        &crate::language::GENERIC_LEXICAL
-                    };
-                    ops.extend(highlight_code_with_lexical(
-                        &code.language,
-                        &code.text,
-                        lexical,
-                    ));
-                }
-            }
-            BlockKind::Rule => ops.push(RenderOp::Rule),
-            BlockKind::Table(table) => {
-                if !table.rows.is_empty() {
-                    ops.push(RenderOp::Table {
-                        rows: table.rows.clone(),
+                    ops.push(RenderOp::Text {
+                        text: inline.text.clone(),
+                        tags: inline.tags.clone(),
                     });
                 }
             }
-            BlockKind::Image(image) => ops.push(RenderOp::Image {
-                url: image.url.clone(),
-                alt: image.alt.clone(),
-            }),
         }
-        blocks.push(RenderedBlock {
-            id: block.id,
-            op_start,
-            op_end: ops.len(),
-            heading_slug: match &block.kind {
-                BlockKind::Heading(heading) => Some(heading.slug.clone()),
-                _ => None,
-            },
-        });
+        BlockKind::Quote(quote) => {
+            ops.push(RenderOp::QuoteStart {
+                id: block.id,
+                depth: depth + 1,
+            });
+            for child in &quote.children {
+                render_block(child, ops, anchor_blocks, depth + 1);
+            }
+            ops.push(RenderOp::QuoteEnd { id: block.id });
+        }
+        BlockKind::Code(code) => {
+            if code.text.is_empty() {
+                // Preserve an explicit zero-width code block so the
+                // native decoration layer can draw an empty fence.
+                ops.push(RenderOp::Text {
+                    text: String::new(),
+                    tags: vec!["codeblock".into()],
+                });
+            } else {
+                let lexical = if code.fenced {
+                    crate::language::lexical_for_markdown(&code.language)
+                } else {
+                    &crate::language::GENERIC_LEXICAL
+                };
+                ops.extend(highlight_code_with_lexical(
+                    &code.language,
+                    &code.text,
+                    lexical,
+                ));
+            }
+        }
+        BlockKind::Rule => ops.push(RenderOp::Rule),
+        BlockKind::Table(table) => {
+            if !table.rows.is_empty() {
+                ops.push(RenderOp::Table {
+                    rows: table.rows.clone(),
+                });
+            }
+        }
+        BlockKind::Image(image) => ops.push(RenderOp::Image {
+            url: image.url.clone(),
+            alt: image.alt.clone(),
+        }),
     }
-    RenderBatch { ops, blocks }
+    let rendered = RenderedBlock {
+        id: block.id,
+        op_start,
+        op_end: ops.len(),
+        heading_slug: match &block.kind {
+            BlockKind::Heading(heading) => Some(heading.slug.clone()),
+            _ => None,
+        },
+    };
+    anchor_blocks.push(rendered.clone());
+    rendered
 }
 
 /// Compatibility adapter for callers that only need the flat stream.
 pub fn render_document(document: &Document) -> Vec<RenderOp> {
-    render_batch(document).ops
+    // Structural quote markers are an implementation detail of the typed
+    // render batch. Keep the historical flat parse() stream compatible.
+    render_batch(document)
+        .ops
+        .into_iter()
+        .filter(|op| !matches!(op, RenderOp::QuoteStart { .. } | RenderOp::QuoteEnd { .. }))
+        .collect()
 }
 
 /// Parse markdown into render ops. Pure: no GTK, safe off-thread.
@@ -403,6 +497,7 @@ pub fn parse_document(markdown: &str) -> Document {
                     }
                 }
                 Tag::BlockQuote(_) => {
+                    builder.start_quote();
                     active.push("quote".into());
                 }
                 Tag::Link { dest_url, .. } => {
@@ -490,7 +585,13 @@ pub fn parse_document(markdown: &str) -> Document {
                 }
                 TagEnd::BlockQuote(_) => {
                     active.pop();
-                    push_generated!("\n\n", vec!["body".into()]);
+                    // Paragraph ends already provide separators between
+                    // quote children. Add one only for a trailing inline
+                    // flow, then close the typed quote container.
+                    if builder.flow.is_some() {
+                        push_generated!("\n\n", vec!["body".into()]);
+                    }
+                    builder.end_quote();
                 }
                 TagEnd::Link => {
                     active.pop();

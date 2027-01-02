@@ -30,6 +30,8 @@ pub const PREVIEW_LINE_HEIGHT: f64 = 1.65;
 const RULE_SPACING_RATIO: f64 = 0.60;
 const TABLE_VERTICAL_PADDING_RATIO: f64 = 0.45;
 const TABLE_HORIZONTAL_PADDING_RATIO: f64 = 0.60;
+const QUOTE_INDENT_RATIO: f64 = 1.25;
+const QUOTE_BAR_WIDTH_RATIO: f64 = 0.22;
 
 /// Size-bearing preview tags, their font role, and scale relative to that
 /// role's base size.
@@ -262,6 +264,27 @@ impl FontModel {
     pub fn rule_padding(&self) -> (i32, i32) {
         let spacing = (self.base_px(FontRole::Preview) * RULE_SPACING_RATIO).round() as i32;
         (spacing, spacing)
+    }
+
+    /// Horizontal gutter for one blockquote level. Nested quotes use
+    /// multiples of this value; the view adds the text view's base margin.
+    pub fn quote_indent_unit(&self) -> i32 {
+        (self.base_px(FontRole::Preview) * QUOTE_INDENT_RATIO)
+            .round()
+            .max(1.0) as i32
+    }
+
+    /// Width of the painted quote bar, derived from the preview font size.
+    pub fn quote_bar_width(&self) -> i32 {
+        (self.base_px(FontRole::Preview) * QUOTE_BAR_WIDTH_RATIO)
+            .round()
+            .max(2.0) as i32
+    }
+
+    /// Quote lines use the same resolved prose metrics as body text, but
+    /// are applied by the quote-depth tag rather than by a separate font.
+    pub fn quote_line_padding(&self, context: &pango::Context) -> (i32, i32) {
+        self.line_padding(context, FontRole::Preview, 1.0)
     }
 
     /// Table cell padding derived from the preview prose size.
