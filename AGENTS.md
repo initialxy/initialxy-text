@@ -46,6 +46,10 @@ xvfb-run -a cargo test --release   # GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 
+The Arch CI container installs `enchant`, `hunspell`, and `hunspell-en_us`
+so `enchant-sys` can find `enchant-2.pc` and the spellcheck tests have an
+en_US dictionary.
+
 `packaging/build-appimage.sh` bundles the release binary plus its
 `ldd` closure, GTK/GLib and Enchant/Hunspell en_US runtime data, desktop file
 and icon into an AppDir and packs it with `appimagetool` (self-bootstrapped into

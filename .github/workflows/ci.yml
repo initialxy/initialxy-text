@@ -21,7 +21,9 @@ jobs:
         run: |
           pacman-key --init
           pacman-key --populate archlinux
-          pacman -Syu --noconfirm --needed base-devel rust gtk4 gtksourceview5 xorg-server-xvfb git
+          # enchant-sys needs enchant-2.pc; spellcheck tests also need
+          # the Hunspell provider and its en_US dictionary.
+          pacman -Syu --noconfirm --needed base-devel rust gtk4 gtksourceview5 enchant hunspell hunspell-en_us xorg-server-xvfb git
 
       - uses: actions/checkout@v4
 
