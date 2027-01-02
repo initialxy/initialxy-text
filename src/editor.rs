@@ -83,6 +83,8 @@ pub struct EditorTab {
     pub ghost_tag: gtk::TextTag,
     pub find_tag: gtk::TextTag,
     pub current_tag: gtk::TextTag,
+    /// Native underline used only for current en_US misspelling ranges.
+    pub spellcheck_tag: gtk::TextTag,
     pub suppress_dirty: bool,
     /// Set when the app is about to move the cursor programmatically (ghost insert).
     pub internal_cursor_move: bool,
@@ -111,6 +113,15 @@ impl EditorTab {
         // helper intentionally retains the existing functional colors.
         let (find_tag, current_tag) =
             crate::find_tags::create(buffer.upcast_ref::<gtk::TextBuffer>());
+        let spellcheck_tag = buffer
+            .create_tag(
+                Some("spellcheck"),
+                &[
+                    ("underline", &pango::Underline::ErrorLine),
+                    ("underline-set", &true),
+                ],
+            )
+            .unwrap_or_else(|| gtk::TextTag::new(Some("spellcheck")));
         buffer.set_highlight_syntax(true);
         buffer.set_highlight_matching_brackets(true);
         // Editor GtkSourceView scheme for the system dark preference
@@ -228,6 +239,7 @@ impl EditorTab {
             ghost_tag,
             find_tag,
             current_tag,
+            spellcheck_tag,
             suppress_dirty: false,
             internal_cursor_move: false,
             language_override: None,
@@ -268,6 +280,33 @@ impl EditorTab {
         self.revision.clone()
     }
 
+    pub fn clear_spellcheck(&self) {
+        self.buffer.remove_tag(
+            &self.spellcheck_tag,
+            &self.buffer.start_iter(),
+            &self.buffer.end_iter(),
+        );
+    }
+
+    /// Apply worker-computed character ranges on the GTK main thread.
+    /// Out-of-date or out-of-bounds ranges are safely clamped/ignored.
+    pub fn set_spellcheck_ranges(&self, ranges: &[crate::spellcheck::SpellRange]) {
+        self.clear_spellcheck();
+        let char_count = self.buffer.char_count().max(0) as usize;
+        for range in ranges {
+            let start = range.start.min(char_count);
+            let end = range.end.min(char_count);
+            if start >= end {
+                continue;
+            }
+            self.buffer.apply_tag(
+                &self.spellcheck_tag,
+                &self.buffer.iter_at_offset(start as i32),
+                &self.buffer.iter_at_offset(end as i32),
+            );
+        }
+    }
+
     /// The real document text, excluding an unaccepted ghost suffix.
     /// Preview snapshots must not render text that only exists as a
     /// suggestion in the buffer.
@@ -286,6 +325,7 @@ impl EditorTab {
     pub fn set_text(&mut self, text: &str) {
         self.suppress_dirty = true;
         self.buffer.set_text(text);
+        self.clear_spellcheck();
         self.suppress_dirty = false;
         self.buffer.set_modified(false);
         self.dirty = false;
@@ -313,6 +353,7 @@ impl EditorTab {
     /// file loads until changed.
     pub fn set_language(&mut self, id: Option<&str>) {
         self.language_override = id.map(str::to_string);
+        self.clear_spellcheck();
         self.detect_language();
     }
 
@@ -338,6 +379,9 @@ impl EditorTab {
         }
         self.ruler.queue_draw();
         self.set_wrap(cfg.editor.wrap);
+        if !cfg.editor.use_spell_check {
+            self.clear_spellcheck();
+        }
         self.indentation
             .set_defaults(crate::indent::IndentPolicy::new(
                 if cfg.editor.default_indent_with_space {
@@ -740,6 +784,9 @@ impl EditorTab {
     /// Accept ghost: keep inserted suffix, drop the ghost tag, mark dirty.
     pub fn accept_ghost(&mut self) {
         if let Some(g) = self.ghost.take() {
+            // Accepting removes the ghost tag without a buffer `changed`
+            // signal, but it does change the real document snapshot.
+            self.revision.fetch_add(1, Ordering::SeqCst);
             let start = self.buffer.iter_at_offset(g.start as i32);
             let end = self.buffer.iter_at_offset(g.end as i32);
             self.buffer.remove_tag(&self.ghost_tag, &start, &end);

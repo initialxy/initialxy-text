@@ -7,10 +7,11 @@ Status: **implemented and working** — tabs/splits, independent per-pane
 find & replace, read-only preview find, auto-fill, Markdown preview with
 native links, command palette, external file drag-and-drop, JSON formatting,
 join/sort lines, set-language, line wrap, system GTK theme, and worker-thread
-offloading (find, replace-all, auto-fill, initial/live preview parsing, file
-open, and external-change checks). ReplaceAll results are guarded against
-stale document snapshots, and initial previews use a loading state. 128 tests
-passing; pre-commit
+offloading (find, replace-all, auto-fill, spell checking, initial/live preview
+parsing, file open, and external-change checks). ReplaceAll and spell-check
+results are guarded against stale document snapshots, and initial previews use
+a loading state. Per-tab indentation, Markdown quote containers, and shared
+prose/table anchor navigation are implemented; pre-commit
 hook and GitHub Actions CI in place.
 
 ## 1. Goals / non-goals
@@ -61,6 +62,7 @@ Non-goals (explicitly out of scope):
 | Editor widget | **GtkSourceView 5** via `sourceview5` | Gives undo/redo, line numbers, bracket matching, and indent for free. Language definitions are **bundled** in `data/language-specs/` (Arch's `gtksourceview5` package ships none) and synchronized to the disk cache at startup; languages load on first use (§6). Auto-fill is our own debounced, frequency-ranked ghost-text suggestion (§6). |
 | Markdown preview | **`pulldown-cmark`** → typed **`Document`/`RenderBatch`** → native **`GtkTextView`** + **`GtkGrid`** + decoration painter | Parse MD (GFM: tables, strikethrough, task lists, autolinks) into typed blocks, text-buffer tags, native table grids, and native code/rule decorations. No browser engine, no web process — preview costs almost no memory (§7). |
 | Find/replace regex | **`regex`** crate | Linear-time, no backtracking. Supports capturing/named groups, alternation, character classes. No lookaround or backreferences (accepted limitation). Replacement expansion (`$1`, `${name}`, `$$`, `\n`/`\t`, case ops) implemented by us, VS Code-style and regex-mode only. |
+| Spell checking | **Enchant 2 + Hunspell en_US** | Worker-local dictionary session over pure Markdown prose ranges; no second async engine or libspelling dependency. |
 | Config | **TOML** (`toml` + `serde`) at `~/.config/initialxy-text/initialxy-text.toml` | One file, hand-edited; editor settings plus an optional editor theme name. See §4. |
 | Misc | `dirs`, `serde_json` | Config paths; JSON pretty-printing. (Quick Open is a plain `read_dir` of one directory — no walking crate.) |
 
@@ -84,8 +86,11 @@ workspace.rs   pure pane/tree/tab identity; tab.rs owns GTK tab entries
 pane_view.rs   GtkPaned/GtkStack/tab bars and safe reparenting
 palette.rs     reusable list palette and item providers
 app.rs         host coordination: files, quit, dialogs, high-level actions
-editor.rs      GtkSourceView buffer/view, full-height ruler overlay, ghost integration, and document revisions
-features/      concrete Find, Preview, and Autofill controllers
+editor.rs      GtkSourceView buffer/view, ruler, ghost/spellcheck tags, indentation state, and document revisions
+indent.rs      pure bounded indentation detection and editing policy
+spellcheck.rs  pure Markdown prose tokenization and misspelling ranges
+spellcheck_native.rs worker-local Enchant session
+features/      concrete Find, Preview, Autofill, and Spellcheck controllers
 text.rs        pure offsets, suggestions, line edits, JSON formatting
 files.rs       bounded directory listing and atomic file I/O
 find.rs        find/replace regex scanning, VS Code-style multiline detection, $n expansion, search options
@@ -205,6 +210,9 @@ schemes from `~/.config/initialxy-text/themes/` (§3):
 ruler = 120          # right-margin guide column; 0 disables it
 completion_min_length = 3   # min prefix length for auto-fill
 wrap = true          # wrap long lines (WordChar); false = horizontal scroll
+use_spell_check = true  # en_US Markdown prose checking; false clears markers
+default_indent_with_space = false  # false = tabs, true = spaces
+default_tab_size = 2   # rendered tab width / Spaces-mode indent width
 ```
 
 **Fonts**: `[editor] font` and `[editor] monospace_font` are optional
@@ -237,6 +245,35 @@ clamped to GtkSourceView's 1–1000 range; `0` disables the guide.
 Changing `ruler` and saving the config file applies immediately to all
 open editors. Font-size changes and zoom re-measure the guide against the
 current text layout.
+
+**Indentation**: `default_indent_with_space` defaults to `false` (literal
+tabs), and `default_tab_size` defaults to `2`. In Tabs mode the tab size
+changes only GtkSourceView's rendered tab stops; Tab inserts one `\t` and
+Shift+Tab removes one leading tab. In Spaces mode the same value is the
+actual number of spaces inserted or removed per level. Selections indent
+whole lines, blank lines are left alone, existing tabs are never converted,
+and edits do not align to the next tab stop. Unmodified editor Tab/Shift+Tab
+is handled after ghost acceptance and palette navigation; Ctrl+Tab retains
+its global tab-cycling meaning. Native GtkSourceView Enter auto-indent is
+preserved.
+
+Each open tab detects at most five useful samples from a bounded prefix
+(16 KiB/200 lines), never rescanning the file per keystroke. Resolution is
+manual palette override > detected policy > config default. The four palette
+commands are Indent with Tabs, Indent with Spaces, Set Tab Size to 2, and Set
+Tab Size to 4. Detected/manual state is per open tab, survives config reloads,
+and is released on close; nothing is persisted to disk or cached by path.
+
+**Markdown spell checking**: `[editor] use_spell_check` defaults to `true`
+and is the only global off switch. Markdown source editors check en_US prose
+on open/load and after a 300 ms edit debounce on the existing worker. Fenced
+and inline code, HTML, image alt metadata, URLs/email addresses, autolinks,
+and link destinations are excluded; ordinary link labels remain prose.
+Results are character ranges applied as native underline tags on the main
+thread. A missing dictionary clears markers without a modal error. Setting
+`use_spell_check = false`, changing to a non-Markdown language, or closing the
+tab invalidates pending work and clears old markers. Suggestions/hover
+popups are not part of this phase.
 
 ## 5. Tabs & split panes
 
@@ -368,10 +405,13 @@ on the main thread.
   scheme (§3). This is a styled, proportional-font rendering
   (like VS Code's preview), **not** a monospace text dump:
   scaled/bold headings, bold/italic/strikethrough,
-  indented/bulleted/numbered/task lists, blockquote indent,
-  horizontal rules, and clickable links: web URLs open in the default
-  browser, while internal file paths (e.g. `../AGENTS.md`) open as
-  editor tabs in the app; hovering a link shows the hand cursor. `Ctrl+F` searches the rendered preview text read-only; the
+  indented/bulleted/numbered/task lists, recursive blockquote containers
+  with vertical bars, horizontal rules, and clickable links: web URLs open
+  in the default browser, while internal file paths (e.g. `../AGENTS.md`)
+  open as editor tabs in the app. Prose and table-cell links share the same
+  dispatch, and same-document `#heading` anchors use GitHub/VS Code-style
+  slugs (including duplicates); hovering a link shows the hand cursor.
+  `Ctrl+F` searches the rendered preview text read-only; the
   replacement controls are hidden for preview tabs. Only code
   spans/blocks and tables use monospace (tables as aligned columns).
   **Local images are rendered inline** (embedded via `GtkTextChildAnchor` + `gdk::Texture` +
@@ -426,6 +466,7 @@ palette (opens, or closes if already open).
 | Toggle comment | `Ctrl+/` |
 | Select next occurrence | `Ctrl+D` |
 | Auto-fill accept / dismiss | `Tab` / `Esc` (ghost suggestion, 300 ms debounce after typing) |
+| Editor indentation / outdent | `Tab` / `Shift+Tab` (editor only, after ghost/palette handling) |
 | Markdown preview / to the side | `Ctrl+Shift+V` / `Ctrl+K` `V` |
 | Toggle line wrap | `Alt+Z` |
 | Set language | palette: "File: Set Language…" |
@@ -538,6 +579,14 @@ advanced. `$1` expansion is our own code either way.
 - **Auto-fill**: VS Code-style ghost suggestion, 300 ms debounce
   after typing, highest-frequency word with the same prefix,
   `Tab` accepts, `Esc` dismisses (§6).
+- **Indentation**: per-tab detect/manual overrides over config defaults;
+  native Enter auto-indent remains GtkSourceView's responsibility (§4).
+- **Spell checking**: custom Enchant/Hunspell en_US prose ranges on the
+  existing worker; `[editor] use_spell_check = false` is the global switch
+  (§4). No second async engine, suggestions, or hover popup.
+- **Markdown anchors and quotes**: typed table-cell links preserve their
+  destinations, same-document heading slugs navigate locally, and recursive
+  quote containers are painted by the preview decoration layer (§7).
 - **Right-margin ruler**: default 120, `[editor] ruler` in the TOML
   config, `0` disables; a full-height overlay keeps it visible on empty rows (§4).
 - **Tab moving**: `Ctrl+Alt+←/→/↑/↓` + palette commands; splits
@@ -558,9 +607,10 @@ advanced. `$1` expansion is our own code either way.
 
 ## 11. Dependencies
 
-No action needed: `gtksourceview5` 5.22.1, `gtk4` 4.24.2, `rust`/
-`cargo` 1.100, and `gcc` are already installed and verified
-(`pkg-config --modversion gtksourceview-5` → 5.22.1). No AUR
-packages, no WebKit — language specs are bundled in the repo and
-the preview is native. (`gtksourceview4` / `webkit2gtk-4.1` are
-GTK3-era packages that happen to be installed; they are not used.)
+No action needed on this machine: `gtksourceview5` 5.22.1, `gtk4`
+4.24.2, `rust`/`cargo` 1.100, `gcc`, Enchant 2, Hunspell, and the en_US
+dictionary are installed and verified. The AppImage script bundles the
+Enchant provider, its dependencies, en_US dictionary data, and ordering
+file, and relocates Enchant with `enchant_set_prefix_dir`. No AUR
+packages, no WebKit, and no libspelling dependency — language specs are
+bundled in the repo and the preview is native.

@@ -152,10 +152,48 @@ fi
 # immodules.cache embeds host paths; GTK scans the directory without it.
 rm -f "$APPDIR"/usr/lib/gtk-4.0/*/immodules/immodules.cache
 
-# Prefer bundled libraries over the host's for every ELF we ship.
+# Enchant providers are dlopen'ed, so they are not in the binary's ldd
+# closure. Bundle the Hunspell provider used for the required en_US check,
+# plus its own shared-library dependencies.
+ENCHANT_PROVIDER=""
+for dir in /usr/lib/enchant-2 /usr/lib64/enchant-2; do
+    [ -f "$dir/enchant_hunspell.so" ] || continue
+    ENCHANT_PROVIDER="$dir/enchant_hunspell.so"
+    break
+done
+[ -n "$ENCHANT_PROVIDER" ] || die "Enchant Hunspell provider not found"
+mkdir -p "$APPDIR/usr/lib/enchant-2"
+cp -L "$ENCHANT_PROVIDER" "$APPDIR/usr/lib/enchant-2/enchant_hunspell.so"
+bundle_deps "$ENCHANT_PROVIDER"
+
+# Hunspell looks below each XDG data directory. AppRun points it at the
+# bundled usr/share, so ship the exact dictionary rather than relying on
+# host paths. Keep the ordering deterministic when only Hunspell is present.
+DICTIONARY_DIR=""
+for dir in /usr/share/hunspell /usr/share/myspell/dicts /usr/share/myspell; do
+    if [ -f "$dir/en_US.aff" ] && [ -f "$dir/en_US.dic" ]; then
+        DICTIONARY_DIR="$dir"
+        break
+    fi
+done
+[ -n "$DICTIONARY_DIR" ] || die "en_US Hunspell dictionary not found"
+mkdir -p "$APPDIR/usr/share/hunspell" "$APPDIR/usr/share/enchant-2"
+cp -L "$DICTIONARY_DIR/en_US.aff" "$APPDIR/usr/share/hunspell/en_US.aff"
+cp -L "$DICTIONARY_DIR/en_US.dic" "$APPDIR/usr/share/hunspell/en_US.dic"
+cat > "$APPDIR/usr/share/enchant-2/enchant.ordering" <<'EOF'
+en_US:hunspell
+*:hunspell
+EOF
+
+# Prefer bundled libraries over the host's for every ELF we ship. The
+# nested Enchant provider is one directory below the bundled lib directory.
 for elf in "$APPDIR/usr/bin/initialxy-text" "$APPDIR"/usr/lib/*.so*; do
     [ -f "$elf" ] || continue
     "$PATCHELF" --set-rpath '$ORIGIN/../lib' "$elf" 2>/dev/null || true
+done
+for elf in "$APPDIR"/usr/lib/enchant-2/*.so*; do
+    [ -f "$elf" ] || continue
+    "$PATCHELF" --set-rpath '$ORIGIN/..' "$elf" 2>/dev/null || true
 done
 
 # --- Pack ------------------------------------------------------------------

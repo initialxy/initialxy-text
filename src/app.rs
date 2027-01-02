@@ -5,6 +5,7 @@ use crate::editor::EditorTab;
 use crate::features::autofill::AutofillController;
 use crate::features::find::{FindAction, FindCallbacks, FindController};
 use crate::features::preview::PreviewController;
+use crate::features::spellcheck::SpellcheckController;
 use crate::files;
 use crate::font::FontProvider;
 use crate::language;
@@ -87,6 +88,7 @@ pub struct App {
     pub pending_k_gen: u64,
     /// Worker generation counters (shared with the worker thread).
     pub autofill: AutofillController,
+    pub spellcheck: SpellcheckController,
     pub preview: PreviewController,
     pub pending_after_save_as: Option<PendingKind>,
     pub quit_queue: Vec<TabEntry>,
@@ -143,6 +145,7 @@ impl App {
             pending_k: false,
             pending_k_gen: 0,
             autofill: AutofillController::new(),
+            spellcheck: SpellcheckController::new(),
             preview: PreviewController::new(),
             pending_after_save_as: None,
             quit_queue: Vec::new(),
@@ -320,7 +323,7 @@ paned:hover { background: @accent_color; }
 
     /// Re-apply editor settings after a config reload. Colors remain
     /// system-owned and typography is applied through the provider snapshot.
-    pub fn apply_editor_settings(&self) {
+    pub fn apply_editor_settings(&mut self) {
         let cfg = self.config.clone();
         self.each_editor(|e| {
             let mut e = e.borrow_mut();
@@ -330,6 +333,79 @@ paned:hover { background: @accent_color; }
             e.apply_settings(&cfg);
         });
         self.apply_typography();
+        let editors = self.collect_editor_tabs();
+        for editor in editors {
+            self.request_spellcheck(editor, true);
+        }
+    }
+
+    fn spellcheck_enabled(&self, editor: &EditorTab) -> bool {
+        self.config.editor.use_spell_check
+            && language::is_markdown_source(
+                editor.path.as_deref(),
+                editor.language_override.as_deref(),
+            )
+    }
+
+    /// Request a spellcheck after a load (immediate) or an edit (debounced).
+    /// The free-function wrappers below defer only when App itself is borrowed.
+    fn request_spellcheck(&mut self, editor: Rc<RefCell<EditorTab>>, immediate: bool) {
+        let Some((_, tab_uid)) = self.locate_editor(&editor) else {
+            return;
+        };
+        let (enabled, revision) = {
+            let Ok(ed) = editor.try_borrow() else {
+                retry_spellcheck(&self.self_rc(), editor, immediate);
+                return;
+            };
+            (self.spellcheck_enabled(&ed), ed.document_revision())
+        };
+        if !enabled {
+            self.spellcheck.invalidate(tab_uid);
+            if let Ok(ed) = editor.try_borrow() {
+                ed.clear_spellcheck();
+            }
+            return;
+        }
+        if !immediate && self.spellcheck.has_submitted_revision(tab_uid, revision) {
+            // The load's buffer-change callback deferred a debounce request;
+            // the immediate load request already owns this exact snapshot.
+            return;
+        }
+        {
+            let Ok(ed) = editor.try_borrow() else {
+                retry_spellcheck(&self.self_rc(), editor, immediate);
+                return;
+            };
+            // Never leave markers computed for a previous snapshot visible
+            // while the new check is pending.
+            ed.clear_spellcheck();
+        }
+        if immediate {
+            self.spellcheck.invalidate(tab_uid);
+            self.submit_spellcheck_now(editor, tab_uid);
+        } else {
+            let weak = self.self_rc();
+            self.spellcheck.schedule(tab_uid, move || {
+                submit_spellcheck_for(&weak, editor);
+            });
+        }
+    }
+
+    fn submit_spellcheck_now(&mut self, editor: Rc<RefCell<EditorTab>>, tab_uid: TabId) {
+        if self.locate_editor(&editor).map(|(_, uid)| uid) != Some(tab_uid) {
+            return;
+        }
+        let Ok(ed) = editor.try_borrow() else {
+            retry_spellcheck(&self.self_rc(), editor, true);
+            return;
+        };
+        if !self.spellcheck_enabled(&ed) {
+            self.spellcheck.invalidate(tab_uid);
+            ed.clear_spellcheck();
+            return;
+        }
+        self.spellcheck.submit(&ed, tab_uid, &self.worker);
     }
 
     /// Apply one typography snapshot without disturbing unrelated settings.
@@ -552,11 +628,13 @@ paned:hover { background: @accent_color; }
         let ed = editor.clone();
         let ed_for_debounce = editor.clone();
         let ed_for_find = editor.clone();
+        let ed_for_spellcheck = editor.clone();
         editor.borrow().buffer.connect_changed(move |_| {
             // Schedule before the reentrancy guard: ghost insertion and
             // dismissal deliberately happen while the editor is borrowed.
             schedule_preview_for(&app, ed_for_debounce.clone());
             schedule_find_for(&app, ed_for_find.clone());
+            schedule_spellcheck_for(&app, ed_for_spellcheck.clone());
             let Some(app) = app.upgrade() else { return };
             // Re-entrancy guard: programmatic edits (load_file, ghost
             // insert, find highlight) fire `changed` while the caller may
@@ -918,6 +996,10 @@ paned:hover { background: @accent_color; }
                             return;
                         }
                         drop(ed);
+                        // Save As can change the effective source language;
+                        // re-evaluate spell checking without changing the
+                        // tab's in-memory indentation policy.
+                        app.borrow_mut().request_spellcheck(editor.clone(), true);
                         let is_config = is_config_path(editor.borrow().path.as_deref());
                         let after = app
                             .borrow_mut()
@@ -1033,6 +1115,7 @@ paned:hover { background: @accent_color; }
     }
 
     fn remove_tab_entry(&mut self, tab: &TabEntry) {
+        self.spellcheck.forget(tab.uid);
         // Capture for pruning: a closed editor's path should stop
         // suppressing external-change prompts, and a closed
         // preview's source counter should not linger forever.
@@ -1691,6 +1774,19 @@ paned:hover { background: @accent_color; }
                 self.autofill.apply(result, &mut ed, tab_id);
             }
             (
+                WorkerTarget::Spellcheck(tab_id),
+                result @ crate::worker::WorkerResult::Spellcheck { .. },
+            ) => {
+                let Some(entry) = self.find_tab_by_uid(tab_id) else {
+                    return;
+                };
+                let TabKind::Editor(editor) = &entry.kind else {
+                    return;
+                };
+                let mut ed = editor.borrow_mut();
+                self.spellcheck.apply(result, &mut ed, tab_id);
+            }
+            (
                 WorkerTarget::Preview(source_path),
                 result @ crate::worker::WorkerResult::Preview { .. },
             ) => {
@@ -1739,6 +1835,9 @@ paned:hover { background: @accent_color; }
                                     "The file is not valid UTF-8; invalid bytes were replaced with U+FFFD. The tab is marked modified.",
                                 );
                             }
+                            // A load is a new document snapshot, so check it
+                            // immediately rather than waiting for a keystroke.
+                            self.request_spellcheck(editor_rc.clone(), true);
                             // External-change reloads land here too:
                             // refresh any preview of this source and the
                             // visible search in this leaf.
@@ -1982,6 +2081,7 @@ paned:hover { background: @accent_color; }
             PaletteTarget::SetLanguage(id) => {
                 if let Some(editor) = self.focused_editor() {
                     editor.borrow_mut().set_language(id.as_deref());
+                    self.request_spellcheck(editor, true);
                 }
             }
             PaletteTarget::ParentDir | PaletteTarget::NavigateDir(_) | PaletteTarget::GoToLine => {}
@@ -2273,6 +2373,27 @@ fn show_error(window: &gtk::Window, title: &str, detail: &str) {
 
 fn is_config_path(path: Option<&std::path::Path>) -> bool {
     path == Some(config::config_path().as_path())
+}
+
+/// Schedule a debounced spellcheck for an editor snapshot. Loads use
+/// `submit_spellcheck_for` for an immediate request instead.
+pub fn schedule_spellcheck_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
+    defer_if_borrowed(app, move |app| app.request_spellcheck(editor, false));
+}
+
+pub fn submit_spellcheck_for(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>) {
+    defer_if_borrowed(app, move |app| app.request_spellcheck(editor, true));
+}
+
+fn retry_spellcheck(app: &Weak<RefCell<App>>, editor: Rc<RefCell<EditorTab>>, immediate: bool) {
+    let app = app.clone();
+    glib::idle_add_local_once(move || {
+        if immediate {
+            submit_spellcheck_for(&app, editor);
+        } else {
+            schedule_spellcheck_for(&app, editor);
+        }
+    });
 }
 
 /// Schedule a debounced preview refresh, retrying if the App is still

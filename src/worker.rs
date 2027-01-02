@@ -6,8 +6,8 @@
 //!
 //! Queue: `Mutex<VecDeque<Job>>` + `Condvar` (not `mpsc`), so a new
 //! job of a latest-wins kind replaces a pending job with the same
-//! destination — Find by pane, Autofill by tab, Preview by source path —
-//! so only the latest relevant snapshot survives.
+//! destination — Find by pane, Autofill/Spellcheck by tab, Preview by
+//! source path — so only the latest relevant snapshot survives.
 //! Discrete actions (ReplaceAll, Load) are never
 //! coalesced. Queue bookkeeping is the only shared mutable state;
 //! document data is never shared.
@@ -34,6 +34,7 @@ pub enum JobKind {
     ReplaceAll,
     Autofill,
     Preview,
+    Spellcheck,
     Load,
     ExternalCheck,
 }
@@ -83,6 +84,12 @@ pub enum Job {
         source_path: std::path::PathBuf,
         text: Arc<str>,
     },
+    Spellcheck {
+        gen: Generation,
+        document_generation: Generation,
+        tab_uid: TabId,
+        text: Arc<str>,
+    },
     Load {
         uid: TabId,
         path: std::path::PathBuf,
@@ -102,6 +109,7 @@ impl Job {
             Job::ReplaceAll { .. } => JobKind::ReplaceAll,
             Job::Autofill { .. } => JobKind::Autofill,
             Job::Preview { .. } => JobKind::Preview,
+            Job::Spellcheck { .. } => JobKind::Spellcheck,
             Job::Load { .. } => JobKind::Load,
             Job::ExternalCheck { .. } => JobKind::ExternalCheck,
         }
@@ -115,6 +123,7 @@ impl Job {
             (Job::Find { leaf_id: a, .. }, Job::Find { leaf_id: b, .. }) => a == b,
             (Job::Autofill { tab_uid: a, .. }, Job::Autofill { tab_uid: b, .. }) => a == b,
             (Job::Preview { source_path: a, .. }, Job::Preview { source_path: b, .. }) => a == b,
+            (Job::Spellcheck { tab_uid: a, .. }, Job::Spellcheck { tab_uid: b, .. }) => a == b,
             // One global poll: only the latest snapshot matters.
             (Job::ExternalCheck { .. }, Job::ExternalCheck { .. }) => true,
             _ => false,
@@ -130,6 +139,11 @@ impl Job {
             | Job::Preview { gen, .. }
             | Job::ExternalCheck { gen, .. } => gen.is_current(),
             Job::ReplaceAll {
+                gen,
+                document_generation,
+                ..
+            }
+            | Job::Spellcheck {
                 gen,
                 document_generation,
                 ..
@@ -153,6 +167,7 @@ pub enum WorkerTarget {
     ReplaceAll(LeafId, TabId),
     Autofill(TabId),
     Preview(std::path::PathBuf),
+    Spellcheck(TabId),
     Load(TabId),
     ExternalCheck,
 }
@@ -185,6 +200,12 @@ pub enum WorkerResult {
         source_path: std::path::PathBuf,
         batch: crate::preview::RenderBatch,
     },
+    Spellcheck {
+        generation: u64,
+        document_revision: u64,
+        tab_uid: TabId,
+        outcome: Result<Vec<crate::spellcheck::SpellRange>, String>,
+    },
     Load {
         uid: TabId,
         outcome: Result<LoadOutcome, String>,
@@ -209,6 +230,7 @@ impl WorkerResult {
             } => WorkerTarget::ReplaceAll(*leaf_id, *tab_uid),
             WorkerResult::Autofill { tab_uid, .. } => WorkerTarget::Autofill(*tab_uid),
             WorkerResult::Preview { source_path, .. } => WorkerTarget::Preview(source_path.clone()),
+            WorkerResult::Spellcheck { tab_uid, .. } => WorkerTarget::Spellcheck(*tab_uid),
             WorkerResult::Load { uid, .. } => WorkerTarget::Load(*uid),
             WorkerResult::ExternalCheck { .. } => WorkerTarget::ExternalCheck,
         }
@@ -233,9 +255,9 @@ impl JobQueue {
 
     pub fn submit(&self, job: Job) {
         let mut queue = self.state.lock().unwrap();
-        // Coalesce by kind and destination: Find by leaf, Autofill by
-        // tab, and Preview by source path. Independent destinations
-        // retain their pending jobs.
+        // Coalesce by kind and destination: Find by leaf, Autofill and
+        // Spellcheck by tab, and Preview by source path. Independent
+        // destinations retain their pending jobs.
         queue.retain(|pending| !job.coalesces_with(pending));
         queue.push_back(job);
         self.available.notify_one();
@@ -302,13 +324,16 @@ impl Worker {
 }
 
 fn worker_loop(queue: Arc<JobQueue>, sender: UnboundedSender<WorkerResult>) {
+    // Enchant objects are worker-local and deliberately lazy: non-spell
+    // jobs never initialize a broker or dictionary.
+    let mut spellcheck = None;
     loop {
         let job = queue.take();
         // Stale by the time it was dequeued: discard without computing.
         if !job.is_current() {
             continue;
         }
-        let result = run_job(job);
+        let result = run_job_with_spellcheck(job, &mut spellcheck);
         // The application owns the receiving main-context task. The worker
         // only sends plain data and never captures GTK or App objects.
         let _ = sender.unbounded_send(result);
@@ -316,6 +341,16 @@ fn worker_loop(queue: Arc<JobQueue>, sender: UnboundedSender<WorkerResult>) {
 }
 
 pub fn run_job(job: Job) -> WorkerResult {
+    // Direct callers (not the long-lived worker loop) get a short-lived
+    // adapter. The production loop above reuses one session across jobs.
+    let mut spellcheck = None;
+    run_job_with_spellcheck(job, &mut spellcheck)
+}
+
+fn run_job_with_spellcheck(
+    job: Job,
+    spellcheck: &mut Option<crate::spellcheck_native::EnchantSession>,
+) -> WorkerResult {
     match job {
         Job::Find {
             gen,
@@ -371,6 +406,23 @@ pub fn run_job(job: Job) -> WorkerResult {
                 generation: gen.value,
                 source_path,
                 batch,
+            }
+        }
+        Job::Spellcheck {
+            gen,
+            document_generation,
+            tab_uid,
+            text,
+            ..
+        } => {
+            let session =
+                spellcheck.get_or_insert_with(crate::spellcheck_native::EnchantSession::new);
+            let outcome = crate::spellcheck::find_misspellings(text.as_ref(), session);
+            WorkerResult::Spellcheck {
+                generation: gen.value,
+                document_revision: document_generation.value,
+                tab_uid,
+                outcome,
             }
         }
         Job::ExternalCheck { entries, .. } => {

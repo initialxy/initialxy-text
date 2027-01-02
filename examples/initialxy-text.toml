@@ -85,6 +85,12 @@ completion_min_length = 3
 # Default: true.
 wrap = true
 
+# Enable en_US spell checking in Markdown source editors. Set to false to
+# disable checking and clear existing markers.
+#
+# Default: true.
+use_spell_check = true
+
 # Default indentation unit and width. `false` uses literal tab characters;
 # `true` inserts/removes `default_tab_size` spaces per level. Tab size only
 # changes rendered tab stops in Tabs mode.

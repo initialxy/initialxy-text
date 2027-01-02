@@ -281,6 +281,56 @@ fn queue_coalescing_and_currency() {
 }
 
 #[test]
+fn spellcheck_jobs_have_explicit_targets_and_revision_guards() {
+    let generation_counter = counter();
+    let document = counter();
+    let job = Job::Spellcheck {
+        gen: Generation::new(generation_counter.clone(), 1),
+        document_generation: Generation::new(document.clone(), 1),
+        tab_uid: TabId(7),
+        text: Arc::from(""),
+    };
+    assert!(job.is_current());
+    document.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    assert!(!job.is_current());
+    generation_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let result = run_job(Job::Spellcheck {
+        gen: Generation::new(generation_counter.clone(), 2),
+        document_generation: Generation::new(document, 2),
+        tab_uid: TabId(7),
+        text: Arc::from(""),
+    });
+    assert_eq!(result.target(), WorkerTarget::Spellcheck(TabId(7)));
+    let WorkerResult::Spellcheck {
+        generation,
+        document_revision,
+        tab_uid,
+        outcome,
+    } = result
+    else {
+        panic!("expected Spellcheck result");
+    };
+    assert_eq!((generation, document_revision, tab_uid), (2, 2, TabId(7)));
+    assert!(outcome.unwrap().is_empty());
+
+    let queue = JobQueue::new();
+    let spell = |tab_uid, generation| Job::Spellcheck {
+        gen: Generation::new(generation_counter.clone(), generation),
+        document_generation: Generation::new(counter(), 1),
+        tab_uid,
+        text: Arc::from(""),
+    };
+    queue.submit(spell(TabId(1), 1));
+    queue.submit(spell(TabId(1), 2));
+    queue.submit(spell(TabId(2), 1));
+    assert_eq!(
+        queue.pending_kinds(),
+        vec![JobKind::Spellcheck, JobKind::Spellcheck]
+    );
+}
+
+#[test]
 fn load_non_utf8_falls_back_to_lossy() {
     let root = std::env::temp_dir().join(format!("initialxy-load-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

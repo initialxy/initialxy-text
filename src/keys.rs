@@ -136,9 +136,11 @@ pub fn handle_key(app: &mut App, keyval: gtk::gdk::Key, state: gtk::gdk::Modifie
             app.autofill.handle_key(keyval, ctrl, alt, &mut editor)
         };
         // Accepting removes only the tag, so no buffer `changed`
-        // signal is emitted. Refresh the linked preview explicitly.
+        // signal is emitted. Refresh document-dependent features explicitly.
         if had_ghost && keyval == gtk::gdk::Key::Tab && matches!(key, GhostKey::Handled) {
             crate::app::schedule_preview_for(&app.self_rc(), ed.clone());
+            crate::app::schedule_find_for(&app.self_rc(), ed.clone());
+            crate::app::schedule_spellcheck_for(&app.self_rc(), ed.clone());
         }
         match key {
             GhostKey::Handled => return true,

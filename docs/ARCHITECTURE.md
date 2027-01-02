@@ -15,10 +15,11 @@ commands are in [../AGENTS.md](../AGENTS.md).
   never captured by worker jobs. Main-thread code owns the `App`, tab
   buffers/views, pane widgets, dialogs, and configuration application.
 - **Pure logic is independent of GTK.** Workspace tree algorithms, text
-  transformations, regex/replacement helpers, Markdown parsing, and
+  transformations, regex/replacement helpers, Markdown parsing,
+  indentation detection/editing, spellcheck prose tokenization, and
   configuration parsing can be tested without constructing widgets.
-- **Feature controllers are concrete, not plugins.** Find, Preview, and
-  Autofill have their own controllers and generations. There is no universal
+- **Feature controllers are concrete, not plugins.** Find, Preview,
+  Autofill, and Spellcheck have their own controllers and generations. There is no universal
   `Feature` trait, runtime plug-in loader, or feature registry.
 - **Secondary work is bounded.** The worker handles one document snapshot,
   one selection, or one file load at a time. There are no recursive walks,
@@ -60,7 +61,7 @@ highlighting from the same retained specs and their keyword dependencies.
 
 `App` is the host coordinator. It owns the window, `Workspace`, the
 `BTreeMap<TabId, TabEntry>` payload map, `PaneView`, configuration, `Palette`,
-and the concrete Find, Preview, and Autofill controllers. Find has one
+and the concrete Find, Preview, Autofill, and Spellcheck controllers. Find has one
 `FindController` per `LeafId`, so each pane retains its own bar and query. It
 also owns the single `Worker`, pending close/quit/save-as state, and timer
 generations.
@@ -83,7 +84,7 @@ editors, previews, and tables without performing typography calculations.
 | `workspace::Workspace` | Pure `Tree`/`LeafState` model: leaves, tab order, active tab, focus, and ID allocation. |
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays over the stack only (below the tab bar, so the bar needs no tab-bar-height offset), leaf widget retention, and safe tab reparenting. |
-| `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost tags, language override, and document revision. |
+| `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost/spellcheck tags, language override, per-tab indentation state, and document revision. |
 | `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges and a host-installed classified-link handler, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
@@ -107,8 +108,12 @@ testable without making `App` the owner of every widget operation.
 | `src/features/find.rs` | Find/replace bar, search options, match navigation, replacement actions, and find/replace generations. |
 | `src/features/preview.rs` | Preview lookup/creation, one lazily initialized shared preview CSS provider and table-padding provider, source-scoped result application, debounce scheduling, and parse-job submission. |
 | `src/features/autofill.rs` | Ghost-key handling, debounce scheduling, suggestion submission, and cursor/focus/generation validation. |
-| `src/features/mod.rs` | Concrete feature module exports and the shared `Debouncer` (generation-checked `DEBOUNCE` timer used by Find, Preview, and Autofill); no plug-in abstraction or registry. |
-| `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, character/byte conversion, and document revisions. |
+| `src/features/spellcheck.rs` | Per-tab debounce/submission state, revision validation, and worker-result application to editor underline tags. |
+| `src/indent.rs` | Pure bounded document-prefix detection and tabs/spaces indentation policy; no GTK or global state. |
+| `src/spellcheck.rs` | Pure Markdown prose extraction, exclusions, character ranges, and dictionary-independent misspelling checks. |
+| `src/spellcheck_native.rs` | Worker-local lazy Enchant broker/dictionary adapter; no GTK or main-thread dictionary initialization. |
+| `src/features/mod.rs` | Concrete feature module exports and the shared `Debouncer` (generation-checked `DEBOUNCE` timer used by Find, Preview, Autofill, and Spellcheck); no plug-in abstraction or registry. |
+| `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, spellcheck underline tags, indentation application, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options (`Search::compile`), VS Code-style multiline detection, regex construction with line anchors, and regex-only replacement expansion (`$n`, escapes, case ops). |
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
@@ -119,7 +124,7 @@ testable without making `App` the owner of every widget operation.
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), lexical absolute/relative path helpers for Copy Path and Copy Relative Path, modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
 | `src/language.rs` | Shared language registry for display names, GtkSourceView IDs, extensions, special filenames, shebangs, Markdown aliases, keyword lookup, comment prefixes, and curated preview lexical metadata. |
 | `src/lang_specs.rs`, `src/lang_keywords.rs`, `build.rs` | Generated embedded language specs and pure Markdown keyword sets from the retained bundled files. |
-| `src/config.rs` | TOML parsing/loading for editor settings (including optional `font` and `monospace_font` descriptions and `theme` name); `themes_dir()` locates drop-in schemes. |
+| `src/config.rs` | TOML parsing/loading for editor settings (including optional `font` and `monospace_font` descriptions, `theme`, indentation defaults, and `use_spell_check`); `themes_dir()` locates drop-in schemes. |
 | `src/worker.rs` | Queue, worker loop, job/result types, computation entry points, targets, and generation checks. |
 
 `RenderBatch` retains the flat `RenderOp` stream and the operation range
@@ -165,7 +170,10 @@ one-directory location. It emits a `PaletteTarget`:
 - `OpenPath(PathBuf)` for a file selected in Quick Open;
 - `NavigateDir`/`ParentDir` for inserting a directory into the Quick Open
   path expression (only an explicit `cd` command rebases the directory);
-- `SetLanguage(Option<String>)` and `GoToLine` for focused-editor actions.
+- `SetLanguage(Option<String>)`, indentation policy/tab-size commands, and
+  `GoToLine` for focused-editor actions. Editor Tab/Shift+Tab indentation
+  runs only after ghost acceptance and palette navigation; Ctrl+Tab remains
+  global tab cycling.
 
 `App` executes the returned target. Thus palette activation and keyboard
 dispatch share the same typed actions without making the palette depend on
@@ -177,7 +185,8 @@ to the GDK clipboard. Untitled buffers have no path and are no-ops; no
 filesystem walk or worker job is involved.
 
 Find/replace callbacks use `FindCallbacks` and carry their originating
-`LeafId`; preview/autofill controllers expose narrow operations to the host.
+`LeafId`; preview/autofill/spellcheck controllers expose narrow operations
+to the host.
 When a callback cannot borrow `App` because a GTK signal is already
 re-entering, `defer_if_borrowed` retries delivery on the next GLib
 idle turn instead of dropping the work.
@@ -220,22 +229,24 @@ the worker.
 | `ReplaceAll` | `Arc<str>`, `Search`, template, `LeafId`, `TabId`, replacement generation, and document revision | `compute_replace_all` returns the complete replacement document or an error; per line for non-multiline searches, whole-document otherwise, with regex-only template expansion | Discrete job; apply only if both the replacement generation and editor revision are still current. |
 | `Autofill` | `Arc<str>`, cursor character offset, minimum prefix length, `TabId`, generation | `text::suggest_suffix` returns an optional suffix | Latest-wins Autofill; result requires the same current generation, focused tab, and cursor. |
 | `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview for the same source; result is applied only to matching source previews with the current generation. |
+| `Spellcheck` | `Arc<str>`, `TabId`, worker generation, and document revision | `spellcheck::find_misspellings` over Markdown prose with a worker-local Enchant session | Latest-wins Spellcheck per tab; both generations must remain current before underline ranges are applied. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error, falling back to lossy decoding for non-UTF-8 files | Discrete job with no generation; result is routed to the requested tab. |
 | `ExternalCheck` | Snapshot of `(path, last mtime)` pairs, generation | Stats each path; returns only paths whose mtime changed | Latest-wins by kind; result prompts Reload/Keep Editing for changed paths. |
 
 `WorkerTarget` makes the destination explicit for every result: leaf and tab
-IDs for Find and ReplaceAll, tab ID for Autofill and Load, and source path for
-Preview. Delivery does not depend on controller registration order or a
-first-claim callback.
+IDs for Find and ReplaceAll, tab ID for Autofill, Spellcheck, and Load, and
+source path for Preview. Delivery does not depend on controller registration
+order or a first-claim callback.
 
 Coalescing is intentionally **by job kind and destination**. A newly submitted
 Find replaces only a pending Find for the same leaf; Finds in adjacent panes
 survive together. Autofill is scoped by tab, while Preview coalesces only
 with another Preview for the same source path; previews for different
-sources survive together. A running job cannot be cancelled. ReplaceAll and
-Load are never coalesced; ExternalCheck coalesces only with another
-ExternalCheck (the latest snapshot wins). Staleness is therefore enforced with generations and
-revisions in addition to queue bookkeeping.
+sources survive together. Spellcheck coalesces only with another Spellcheck for
+the same tab; running jobs cannot be cancelled. ReplaceAll and Load are
+never coalesced; ExternalCheck coalesces only with another ExternalCheck
+(the latest snapshot wins). Staleness is therefore enforced with generations
+and revisions in addition to queue bookkeeping.
 
 ### Generations and revisions
 
@@ -256,6 +267,12 @@ This prevents a pending ReplaceAll from overwriting newer typing or applying
 an obsolete replacement option set. Repeated ReplaceAll invocations use the
 same generation invalidation rather than being silently coalesced.
 
+Spellcheck has its own per-tab worker generation and also carries the editor
+document revision. A newer request or any buffer revision change invalidates
+the old job; the controller checks both values again before applying ranges.
+This keeps underline tags tied to the exact immutable snapshot that produced
+them, including edits, ghost acceptance, language changes, and tab closure.
+
 ### Result delivery
 
 The worker sends `WorkerResult` values through the application-owned channel.
@@ -263,7 +280,9 @@ The main-context receiver calls `deliver_worker_result`, which routes by
 `WorkerTarget` and applies the result through the relevant controller. The
 host uses `Weak<RefCell<App>>` and `try_borrow_mut` where re-entry is
 possible; a busy borrow is retried via `defer_if_borrowed` on the next
-GLib idle turn instead of panicking or dropping the result silently.
+GLib idle turn instead of panicking or dropping the result silently. Spellcheck
+results are plain character ranges and are applied only to the matching open
+editor tab; dictionary failures clear markers without opening a dialog.
 
 ## Feature lifecycles
 
@@ -304,7 +323,7 @@ calls keep trigger sites grep-able and preserve the capture-then-borrow
 and generation-timer invariants, while a pub/sub bus would hide them
 and need subscription cleanup on leaf/tab close. The debounce timer
 itself is the shared `features::Debouncer`, whose counter doubles as
-the job generation for Preview and Autofill.
+the job generation for Preview, Autofill, and Spellcheck.
 
 ### Markdown preview
 
@@ -334,12 +353,18 @@ bare paths are `Internal` (resolved against the source directory, with
 bare `#fragment`/`?query` destinations are `Anchor`. The app's
 `wire_preview_link` handler opens `External` destinations asynchronously
 with `gtk::UriLauncher` (the default browser for web URLs), opens
-`Internal` paths as editor tabs via `App::open_path`, and ignores
-`Anchor`s. An `EventControllerMotion` on the same container shows the
+`Internal` paths as editor tabs via `App::open_path`, and navigates `Anchor`
+destinations locally through `PreviewTab::navigate_anchor`. Link ranges from
+ordinary prose and typed table-cell inline metadata use this same dispatch;
+heading slugs preserve duplicate-heading anchors. An `EventControllerMotion` on the same container shows the
 hand ("pointer") cursor while hovering a link range, restoring the
 default cursor elsewhere. Visible preview find jobs are resubmitted
 after a render replaces the buffer. While a new parse is pending, an
 existing rendered preview remains visible.
+
+Recursive blockquote containers and their stable IDs survive parsing and
+rendering; `QuoteStart`/`QuoteEnd` operations let the main-thread decoration
+layer paint depth-aware vertical bars using preview scheme and font metrics.
 
 Live edits schedule a 300 ms debounced parse. Tab activation, focus, and
 structural moves call `refresh_loading_preview`; if another Preview job
@@ -358,6 +383,28 @@ the next `RenderOp` does not already start with one, keeping standalone parsed
 image paragraph spacing symmetric while retaining line separation for
 hand-built batches. Remote, missing, or undecodable images use placeholders; no
 image fetch or GTK texture operation is moved to the worker.
+
+### Markdown spell checking
+
+`SpellcheckController` owns per-tab debounce timers, submitted revisions,
+and worker generations. Loads, Save As language changes, explicit set-language
+changes, and configuration reloads request an immediate check; buffer edits
+use a 300 ms debounce. Requests carry an immutable `Arc<str>` snapshot and a
+character-range result, never GTK objects. The worker lazily creates and
+reuses one Enchant broker/dictionary session on its existing thread; pure
+`src/spellcheck.rs` code extracts Markdown prose and excludes code, HTML,
+image metadata, URLs/emails/autolinks, and link destinations while retaining
+ordinary link labels.
+
+The controller clears old markers when a new snapshot is pending, rejects
+stale results by tab ID plus worker/document generations, and applies native
+underline tags only on the main thread. `use_spell_check = false` or a
+non-Markdown effective language invalidates work and clears markers; closing
+a tab forgets its state. Dictionary initialization failures are retried on a
+later request and do not produce modal errors. AppImage packaging relocates
+Enchant with `INITXY_ENCHANT_PREFIX`/`enchant_set_prefix_dir` and bundles the
+Hunspell provider plus en_US data; no second asynchronous checking engine is
+introduced.
 
 ### Autofill
 
@@ -413,13 +460,14 @@ The following rules are architectural constraints, not optional cleanup:
   generation and bail when stale. Removing an already-fired `SourceId` can
   unwrap-fail.
 - **Character offsets for GTK buffer operations.** `iter_at_offset`,
-  `place_cursor`, match ranges, and cursor positions use character offsets;
-  convert to byte offsets only at string slicing boundaries.
+  `place_cursor`, match ranges, spellcheck ranges, and cursor positions use
+  character offsets; convert to byte offsets only at string slicing boundaries.
 - **Preserve GTK reparenting/focus safeguards.** Detach old parents before
   adding moved tabs, retain valid leaves during rebuilds, and avoid stale
   visible flags.
 - **Keep worker payloads owned and `Send`.** Never capture GTK objects or
-  mutable `App` state in a job.
+  mutable `App` state in a job. Enchant sessions remain worker-local and are
+  created lazily; spellcheck jobs carry immutable text snapshots and IDs.
 - **Keep jobs short and bounded.** If a proposed operation needs a recursive
   walk or persistent index, redesign the feature rather than chunking it.
 - **Keep rendering and dialogs native/main-thread.** Image texture creation,
@@ -442,8 +490,10 @@ uses `#[gtk::test]` and runs on the GTK main thread. The
 current suite covers command metadata, workspace/view behavior, text and
 offset helpers, regex/replacement, Markdown rendering, file helpers,
 worker coalescing/targeting/staleness, ReplaceAll revisions, preview
-loading/retry behavior, language-spec loading, and editor/Markdown language
-coverage. The current release suite has **128 tests**, including narrow/wide
+loading/retry behavior, language-spec loading, editor/Markdown language
+coverage, indentation policy/detection, Markdown prose exclusions, real
+Enchant dictionary checks, and spellcheck debounce/staleness/tag application.
+The suite includes narrow/wide
 preview allocation, reparented link/table/selection integration, font
 provider/model and multi-tab table zoom coverage, ruler geometry and font/zoom
 tracking, strict JSON, case-sensitive Ruby,

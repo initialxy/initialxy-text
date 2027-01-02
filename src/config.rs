@@ -9,6 +9,8 @@ pub struct EditorSettings {
     pub ruler: u32,
     pub completion_min_length: usize,
     pub wrap: bool,
+    /// Enable en_US spell checking for Markdown source editors.
+    pub use_spell_check: bool,
     /// Default indentation unit: `false` means tabs, `true` means spaces.
     pub default_indent_with_space: bool,
     /// Default rendered tab width / Spaces-mode indentation width.
@@ -34,6 +36,7 @@ impl Default for EditorSettings {
             ruler: 120,
             completion_min_length: 3,
             wrap: true,
+            use_spell_check: true,
             default_indent_with_space: false,
             default_tab_size: 2,
             font: None,
@@ -95,6 +98,9 @@ pub fn parse_config(text: &str) -> Result<Config, toml::de::Error> {
         }
         if let Some(w) = ed.get("wrap").and_then(|x| x.as_bool()) {
             cfg.editor.wrap = w;
+        }
+        if let Some(enabled) = ed.get("use_spell_check").and_then(|x| x.as_bool()) {
+            cfg.editor.use_spell_check = enabled;
         }
         if let Some(spaces) = ed
             .get("default_indent_with_space")
@@ -170,10 +176,13 @@ pub fn default_config_text() -> String {
          # parent-scheme=\"Adwaita\" / \"Adwaita-dark\" for partial overrides;\n\
          # a missing file falls back to the built-in scheme.\n\
          # theme = \"my_theme\"\n\
+         # Enable en_US spell checking in Markdown source editors.\n\
+         use_spell_check = {}\n\
          # Default indentation: tabs, with a rendered width of two columns.\n\
          default_indent_with_space = {}\n\
          default_tab_size = {}\n\
          ruler = {}\ncompletion_min_length = {}\nwrap = {}\n",
+        cfg.editor.use_spell_check,
         cfg.editor.default_indent_with_space,
         cfg.editor.default_tab_size,
         cfg.editor.ruler,

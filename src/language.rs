@@ -659,3 +659,13 @@ pub fn lexical_for_markdown(language: &str) -> &'static LexicalSpec {
 pub fn is_markdown(path: Option<&Path>) -> bool {
     matches!(path.and_then(language_for_path), Some("markdown"))
 }
+
+/// Effective source-language check for features such as spell checking.
+/// An explicit set-language choice (including Plain Text) wins over the
+/// filename, just as it does for syntax highlighting.
+pub fn is_markdown_source(path: Option<&Path>, language_override: Option<&str>) -> bool {
+    match language_override {
+        Some(id) => markdown_language_id(id) == Some("markdown"),
+        None => is_markdown(path),
+    }
+}

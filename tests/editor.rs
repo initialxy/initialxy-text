@@ -591,3 +591,38 @@ fn native_auto_indent_is_preserved() {
     assert!(tab.view.is_auto_indent());
     assert!(tab.view.is_indent_on_tab());
 }
+
+#[gtk::test]
+fn spellcheck_ranges_apply_and_clear_on_the_main_thread() {
+    let tab = tab_with("good mispeling");
+    tab.set_spellcheck_ranges(&[
+        initialxy_text::spellcheck::SpellRange { start: 5, end: 14 },
+        initialxy_text::spellcheck::SpellRange {
+            start: 999,
+            end: 1000,
+        },
+    ]);
+    let has_tag = |offset| {
+        tab.buffer
+            .iter_at_offset(offset)
+            .tags()
+            .iter()
+            .any(|tag| tag.name().as_deref() == Some("spellcheck"))
+    };
+    assert!(!has_tag(0));
+    assert!(has_tag(5));
+    assert!(has_tag(13));
+    tab.clear_spellcheck();
+    assert!(!has_tag(5));
+}
+
+#[gtk::test]
+fn accepting_ghost_advances_the_document_revision() {
+    let mut tab = tab_with("one");
+    tab.place_cursor(3);
+    assert!(tab.insert_ghost(3, " two"));
+    let before = tab.document_revision();
+    tab.accept_ghost();
+    assert_eq!(tab.text(), "one two");
+    assert!(tab.document_revision() > before);
+}

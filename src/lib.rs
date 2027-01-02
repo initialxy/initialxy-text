@@ -28,6 +28,8 @@ pub mod preview;
 pub mod preview_style;
 pub mod preview_view;
 pub mod quick_start;
+pub mod spellcheck;
+mod spellcheck_native;
 pub mod tab;
 pub mod text;
 pub mod worker;

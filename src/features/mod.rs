@@ -64,3 +64,4 @@ impl Debouncer {
 
 pub mod find;
 pub mod preview;
+pub mod spellcheck;

@@ -4,6 +4,9 @@
 HERE="$(dirname "$(readlink -f "$0")")"
 
 export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Enchant's public relocation API locates bundled providers and ordering
+# data relative to this prefix; Hunspell also uses XDG_DATA_DIRS below.
+export INITXY_ENCHANT_PREFIX="$HERE/usr"
 export XDG_DATA_DIRS="$HERE/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
 export GIO_MODULE_DIR="$HERE/usr/lib/gio/modules"
 export GDK_PIXBUF_MODULEDIR="$HERE/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders"

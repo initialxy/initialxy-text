@@ -740,6 +740,52 @@ fn open_path() {
 }
 
 #[gtk::test]
+fn markdown_spellcheck_loads_and_config_disable_clears_markers() {
+    let path = tmp_file("spellcheck.md", "good mispeling\n");
+    let app = test_app();
+    app.borrow().window.present();
+    app.borrow_mut().wire_ui();
+    app.borrow_mut().open_path(path.clone());
+    let editor = app.borrow().focused_editor().unwrap();
+    assert!(
+        pump_until(|| {
+            let editor = editor.borrow();
+            editor.text() == "good mispeling\n"
+                && tag_names_at(&editor, 5).contains(&"spellcheck".to_string())
+        }),
+        "en_US spellcheck did not mark the loaded Markdown prose"
+    );
+
+    app.borrow_mut().config.editor.use_spell_check = false;
+    app.borrow_mut().apply_editor_settings();
+    assert!(!tag_names_at(&editor.borrow(), 5).contains(&"spellcheck".to_string()));
+
+    app.borrow_mut().config.editor.use_spell_check = true;
+    app.borrow_mut().apply_editor_settings();
+    assert!(pump_until(|| {
+        tag_names_at(&editor.borrow(), 5).contains(&"spellcheck".to_string())
+    }));
+    app.borrow_mut().open_palette(PaletteMode::SetLanguage);
+    app.borrow().palette.entry.set_text("Plain Text");
+    app.borrow_mut().refresh_palette();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+    assert!(!tag_names_at(&editor.borrow(), 5).contains(&"spellcheck".to_string()));
+
+    app.borrow_mut().open_palette(PaletteMode::SetLanguage);
+    app.borrow().palette.entry.set_text("Markdown");
+    app.borrow_mut().refresh_palette();
+    assert!(app
+        .borrow_mut()
+        .handle_key(gtk::gdk::Key::Return, gtk::gdk::ModifierType::empty()));
+    assert!(pump_until(|| {
+        tag_names_at(&editor.borrow(), 5).contains(&"spellcheck".to_string())
+    }));
+    let _ = std::fs::remove_file(path);
+}
+
+#[gtk::test]
 fn file_drop_opens_local_files() {
     let app = test_app();
     app.borrow_mut().new_tab();

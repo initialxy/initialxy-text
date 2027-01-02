@@ -8,6 +8,7 @@ fn defaults_from_all_sources() {
     assert_eq!(cfg.editor.ruler, 120);
     assert_eq!(cfg.editor.completion_min_length, 3);
     assert!(cfg.editor.wrap, "line wrap defaults on");
+    assert!(cfg.editor.use_spell_check);
     assert!(!cfg.editor.default_indent_with_space);
     assert_eq!(cfg.editor.default_tab_size, 2);
     assert_eq!(
@@ -111,6 +112,8 @@ fn config_parsing() {
     );
     assert!(!cfg.editor.wrap);
     assert_eq!(cfg.editor.completion_min_length, 3, "missing key defaults");
+    let spellcheck = parse_config("[editor]\nuse_spell_check = false\n").unwrap();
+    assert!(!spellcheck.editor.use_spell_check);
     let indentation =
         parse_config("[editor]\ndefault_indent_with_space = true\ndefault_tab_size = 4\n").unwrap();
     assert!(indentation.editor.default_indent_with_space);
@@ -118,6 +121,7 @@ fn config_parsing() {
     for text in [
         "[editor]\ndefault_tab_size = \"4\"\n",
         "[editor]\ndefault_indent_with_space = 1\n",
+        "[editor]\nuse_spell_check = 1\n",
     ] {
         assert_eq!(
             parse_config(text).unwrap(),

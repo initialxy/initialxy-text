@@ -244,4 +244,11 @@ fn detect_priority_and_markdown() {
     assert!(is_markdown(Some(Path::new("x.markdown"))));
     assert!(!is_markdown(Some(Path::new("x.txt"))));
     assert!(!is_markdown(None));
+    assert!(is_markdown_source(Some(Path::new("x.md")), None));
+    assert!(is_markdown_source(
+        Some(Path::new("x.txt")),
+        Some("Markdown")
+    ));
+    assert!(!is_markdown_source(Some(Path::new("x.md")), Some("")));
+    assert!(!is_markdown_source(Some(Path::new("x.md")), Some("rust")));
 }

@@ -16,6 +16,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 dirs = "6"
 futures-channel = "0.3"
 futures-util = "0.3"
+enchant = "0.3"
 
 [profile.release]
 opt-level = 3

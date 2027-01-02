@@ -32,7 +32,7 @@ cargo run --release
 cargo run --release -- file.md file.rs
 ```
 
-Tests (headless, 183):
+Tests (headless):
 
 ```sh
 xvfb-run -a cargo test --release
@@ -51,7 +51,7 @@ make appimage
 
 Output: `dist/initialxy-text-<version>-<arch>.AppImage`. The script
 builds the release binary, assembles an AppDir with the `ldd`
-dependency closure plus GTK/GLib runtime data, and packs it with
+dependency closure plus GTK/GLib and Enchant/Hunspell en_US runtime data, and packs it with
 `appimagetool` (downloaded and cached under `dist/.tools/` on first
 use; `APPIMAGETOOL`/`PATCHELF` env vars override). It finishes with a
 headless smoke test that the AppImage launches under Xvfb. Run the
@@ -59,8 +59,8 @@ result with `./dist/initialxy-text-*.AppImage`.
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
 settings — optional `font` and `monospace_font` descriptions with family
-and optional size in points (pt), ruler, auto-fill threshold, line wrap, and an
-optional `theme` name selecting drop-in editor style schemes from
+and optional size in points (pt), ruler, auto-fill threshold, line wrap,
+`use_spell_check`, per-file indentation defaults, and an optional `theme` name selecting drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). For example, `font = "Noto Sans 10"` and
 `monospace_font = "JetBrains Mono 10"` override GNOME's `font-name` and
@@ -85,11 +85,15 @@ Saving the config file applies it immediately.
 - `Ctrl+Tab` / `Ctrl+1`–`9` switch tabs · `Ctrl+K Ctrl+←/→/↑/↓` focus panes
 - `F11` fullscreen · `Ctrl+=`/`Ctrl++`/`Ctrl+-`/`Ctrl+0` (also `Ctrl+Num0`) zoom (editor and preview)
 - `Ctrl+/` toggle comment · `Ctrl+D` select next occurrence · `Ctrl+Shift+K` delete line
+- In an editor, `Tab` / `Shift+Tab` indent or outdent; the palette offers
+  Indent with Tabs/Spaces and tab sizes 2/4. `Ctrl+Tab` still switches tabs
 
 Markdown preview parsing, including the initial render, runs on the worker.
 The native preview uses typed document rendering, continuous code panels
 and rules, native tables/images, source-scoped refreshes, and stable scroll
-anchors. A newly opened preview has a loading state and refreshes if
+anchors. Blockquotes have native container spacing and vertical bars;
+prose and table-cell fragment links share the same same-document anchor
+navigation. A newly opened preview has a loading state and refreshes if
 activation finds it still pending. Preview surface and syntax colors are
 resolved by `preview_style.rs` from the same editor scheme; this is not an
 additional application theme.
@@ -111,6 +115,13 @@ Auto-fill shows a ghost suggestion after 300 ms of typing — `Tab`
 accepts, `Esc` dismisses. Long lines wrap by default (configurable,
 `Alt+Z` toggle); the command palette also offers set-language,
 JSON formatting, join lines, and sort lines.
+
+Markdown source editors use en_US spell checking by default. Checks run
+on the existing worker after loads and debounced edits, excluding code,
+URLs, and link destinations. Set `[editor] use_spell_check = false` to
+disable checking and clear markers. Indentation defaults are
+`default_indent_with_space = false` (tabs) and `default_tab_size = 2`;
+detection and palette overrides live only for the open tab.
 
 ## License
 
