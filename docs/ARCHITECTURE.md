@@ -113,7 +113,7 @@ testable without making `App` the owner of every widget operation.
 | `src/spellcheck.rs` | Pure Markdown prose extraction, exclusions, character ranges, and dictionary-independent misspelling checks. |
 | `src/spellcheck_native.rs` | Worker-local lazy Enchant broker/dictionary adapter; no GTK or main-thread dictionary initialization. |
 | `src/features/mod.rs` | Concrete feature module exports and the shared `Debouncer` (generation-checked `DEBOUNCE` timer used by Find, Preview, Autofill, and Spellcheck); no plug-in abstraction or registry. |
-| `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, spellcheck underline tags, indentation application, character/byte conversion, and document revisions. |
+| `src/editor.rs` | Editor buffer/view, full-height ruler overlay, dirty/path state, ghost insertion, scheme-colored spellcheck underline tags, indentation application, character/byte conversion, and document revisions. |
 | `src/text.rs` | Pure offset conversion, word suggestions, line edits, sorting, and JSON/JSONL formatting. |
 | `src/find.rs` | Search options (`Search::compile`), VS Code-style multiline detection, regex construction with line anchors, and regex-only replacement expansion (`$n`, escapes, case ops). |
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
@@ -398,7 +398,10 @@ ordinary link labels.
 
 The controller clears old markers when a new snapshot is pending, rejects
 stale results by tab ID plus worker/document generations, and applies native
-underline tags only on the main thread. `use_spell_check = false` or a
+underline tags only on the main thread. The tag's independent `underline-rgba`
+color is resolved from the active scheme (`def:error` first, with warning,
+statement, and text fallbacks), never from a new app palette, and is refreshed
+by `EditorTab::set_style_scheme`. `use_spell_check = false` or a
 non-Markdown effective language invalidates work and clears markers; closing
 a tab forgets its state. Dictionary initialization failures are retried on a
 later request and do not produce modal errors. AppImage packaging relocates

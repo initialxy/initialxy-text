@@ -328,7 +328,7 @@ paned:hover { background: @accent_color; }
         self.each_editor(|e| {
             let mut e = e.borrow_mut();
             if let Some(s) = system_scheme() {
-                e.buffer.set_style_scheme(Some(&s));
+                e.set_style_scheme(Some(&s));
             }
             e.apply_settings(&cfg);
         });

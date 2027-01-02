@@ -52,6 +52,22 @@ fn ruler_color(view: &sourceview5::View) -> gtk::gdk::RGBA {
     gtk::gdk::RGBA::new(color.red(), color.green(), color.blue(), RULER_ALPHA)
 }
 
+/// Resolve the spellcheck underline from the active syntax scheme. The
+/// dedicated error style is preferred; the other styles keep drop-in
+/// schemes without one usable while retaining a scheme-derived fallback.
+fn spellcheck_scheme_color(scheme: &sourceview5::StyleScheme) -> Option<gtk::gdk::RGBA> {
+    ["def:error", "def:warning", "def:statement", "text"]
+        .into_iter()
+        .find_map(|id| {
+            let style = scheme.style(id)?;
+            let value = match id {
+                "def:error" | "def:warning" => style.foreground().or_else(|| style.background()),
+                _ => style.foreground(),
+            };
+            value.and_then(|value| gtk::gdk::RGBA::parse(&value).ok())
+        })
+}
+
 /// Move the cursor by one word while extending the selection.
 ///
 /// This operates on GTK handles so callers can release an editor
@@ -84,6 +100,8 @@ pub struct EditorTab {
     pub find_tag: gtk::TextTag,
     pub current_tag: gtk::TextTag,
     /// Native underline used only for current en_US misspelling ranges.
+    /// Its independent RGBA color comes from the active syntax scheme;
+    /// the tag does not override the text foreground.
     pub spellcheck_tag: gtk::TextTag,
     pub suppress_dirty: bool,
     /// Set when the app is about to move the cursor programmatically (ghost insert).
@@ -280,6 +298,24 @@ impl EditorTab {
         self.revision.clone()
     }
 
+    fn apply_spellcheck_color(&self) {
+        let color = self
+            .buffer
+            .style_scheme()
+            .and_then(|scheme| spellcheck_scheme_color(&scheme));
+        self.spellcheck_tag
+            .set_property("underline-rgba", color.as_ref());
+        self.spellcheck_tag
+            .set_property("underline-rgba-set", color.is_some());
+    }
+
+    /// Change the syntax scheme and keep scheme-derived editor decorations
+    /// synchronized with it.
+    pub fn set_style_scheme(&self, scheme: Option<&sourceview5::StyleScheme>) {
+        self.buffer.set_style_scheme(scheme);
+        self.apply_spellcheck_color();
+    }
+
     pub fn clear_spellcheck(&self) {
         self.buffer.remove_tag(
             &self.spellcheck_tag,
@@ -382,6 +418,7 @@ impl EditorTab {
         if !cfg.editor.use_spell_check {
             self.clear_spellcheck();
         }
+        self.apply_spellcheck_color();
         self.indentation
             .set_defaults(crate::indent::IndentPolicy::new(
                 if cfg.editor.default_indent_with_space {

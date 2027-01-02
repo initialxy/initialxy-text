@@ -270,7 +270,11 @@ on open/load and after a 300 ms edit debounce on the existing worker. Fenced
 and inline code, HTML, image alt metadata, URLs/email addresses, autolinks,
 and link destinations are excluded; ordinary link labels remain prose.
 Results are character ranges applied as native underline tags on the main
-thread. A missing dictionary clears markers without a modal error. Setting
+thread. GtkTextTag's independent `underline-rgba` color comes from the active
+syntax scheme: `def:error`, then `def:warning`, `def:statement`, and `text`
+foregrounds (error/warning may also use their background). The text foreground
+is not overridden, and a scheme/config reload updates the underline color. A
+missing dictionary clears markers without a modal error. Setting
 `use_spell_check = false`, changing to a non-Markdown language, or closing the
 tab invalidates pending work and clears old markers. Suggestions/hover
 popups are not part of this phase.

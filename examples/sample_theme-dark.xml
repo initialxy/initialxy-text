@@ -42,6 +42,7 @@
   <style name="def:function" foreground="#d2a8ff"/>
   <style name="def:operator" foreground="#79c0ff"/>
   <style name="def:preprocessor" foreground="#ff7b72"/>
+  <!-- Also supplies the independent spellcheck underline color. -->
   <style name="def:error" foreground="#ff7b72" underline="error"/>
   <style name="def:identifier" foreground="#e6edf3"/>
 

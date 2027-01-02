@@ -626,3 +626,42 @@ fn accepting_ghost_advances_the_document_revision() {
     assert_eq!(tab.text(), "one two");
     assert!(tab.document_revision() > before);
 }
+
+#[gtk::test]
+fn spellcheck_underline_uses_an_independent_scheme_color() {
+    let dir = std::env::temp_dir().join(format!("editor-spellcheck-scheme-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let id = format!("editor-spellcheck-probe-{}", std::process::id());
+    std::fs::write(
+        dir.join(format!("{id}.xml")),
+        format!(
+            r##"<?xml version="1.0" encoding="UTF-8"?>
+<style-scheme id="{id}" _name="{id}" parent-scheme="Adwaita-dark" version="1.0">
+  <style name="def:error" foreground="#ff00ff"/>
+</style-scheme>
+"##
+        ),
+    )
+    .unwrap();
+    initialxy_text::appearance::install_theme_search_path(&dir);
+    let scheme = sourceview5::StyleSchemeManager::default()
+        .scheme(&id)
+        .expect("spellcheck probe scheme");
+    let tab = EditorTab::new(&Config::default(), Some(&scheme));
+    let color = tab
+        .spellcheck_tag
+        .property::<Option<gtk::gdk::RGBA>>("underline-rgba")
+        .expect("scheme underline color");
+    assert!((color.red() - 1.0).abs() < 0.001);
+    assert!(color.green().abs() < 0.001);
+    assert!((color.blue() - 1.0).abs() < 0.001);
+    assert!(tab.spellcheck_tag.property::<bool>("underline-rgba-set"));
+    assert!(
+        !tab.spellcheck_tag.property::<bool>("foreground-set"),
+        "the text foreground must remain untouched"
+    );
+
+    tab.set_style_scheme(None);
+    assert!(!tab.spellcheck_tag.property::<bool>("underline-rgba-set"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

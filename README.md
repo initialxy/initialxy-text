@@ -118,8 +118,10 @@ JSON formatting, join lines, and sort lines.
 
 Markdown source editors use en_US spell checking by default. Checks run
 on the existing worker after loads and debounced edits, excluding code,
-URLs, and link destinations. Set `[editor] use_spell_check = false` to
-disable checking and clear markers. Indentation defaults are
+URLs, and link destinations. The dotted underline uses the active syntax
+scheme's error color without changing the text foreground. Set
+`[editor] use_spell_check = false` to disable checking and clear markers.
+Indentation defaults are
 `default_indent_with_space = false` (tabs) and `default_tab_size = 2`;
 detection and palette overrides live only for the open tab.
 
