@@ -51,16 +51,17 @@ make appimage
 
 Output: `dist/initialxy-text-<version>-<arch>.AppImage`. The script
 builds the release binary, assembles an AppDir with the `ldd`
-dependency closure plus GTK/GLib and Enchant/Hunspell en_US runtime data, and packs it with
-`appimagetool` (downloaded and cached under `dist/.tools/` on first
-use; `APPIMAGETOOL`/`PATCHELF` env vars override). It finishes with a
+dependency closure plus GTK/GLib and Enchant/Hunspell en_US runtime data,
+and packs it with `appimagetool` (downloaded and cached under `dist/.tools/`
+on first use; `APPIMAGETOOL`/`PATCHELF` env vars override). It finishes with a
 headless smoke test that the AppImage launches under Xvfb. Run the
 result with `./dist/initialxy-text-*.AppImage`.
 
 Config: `~/.config/initialxy-text/initialxy-text.toml` (editor
 settings — optional `font` and `monospace_font` descriptions with family
 and optional size in points (pt), ruler, auto-fill threshold, line wrap,
-`use_spell_check`, per-file indentation defaults, and an optional `theme` name selecting drop-in editor style schemes from
+`use_spell_check`, indentation defaults, per-tab detection/overrides, and
+an optional `theme` name selecting drop-in editor style schemes from
 `~/.config/initialxy-text/themes/`; copyable templates are in
 `examples/`). For example, `font = "Noto Sans 10"` and
 `monospace_font = "JetBrains Mono 10"` override GNOME's `font-name` and
@@ -92,9 +93,9 @@ Markdown preview parsing, including the initial render, runs on the worker.
 The native preview uses typed document rendering, continuous code panels
 and rules, native tables/images, source-scoped refreshes, and stable scroll
 anchors. Blockquotes have native container spacing and vertical bars;
-prose and table-cell fragment links share the same same-document anchor
-navigation. A newly opened preview has a loading state and refreshes if
-activation finds it still pending. Preview surface and syntax colors are
+prose and table-cell fragment links share one same-document anchor
+navigation path, handled locally by the preview. A newly opened preview has a
+loading state and refreshes if activation finds it still pending. Preview surface and syntax colors are
 resolved by `preview_style.rs` from the same editor scheme; this is not an
 additional application theme.
 

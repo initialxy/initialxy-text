@@ -674,7 +674,8 @@ pub enum PreviewLinkTarget {
     Anchor(String),
 }
 
-/// Handler invoked with a classified link destination.
+/// Handler invoked for external/internal destinations. Same-document
+/// anchors are consumed locally before this handler is called.
 pub type PreviewLinkHandler = Rc<dyn Fn(PreviewLinkTarget)>;
 
 /// Classify a Markdown link destination against the preview's source
@@ -802,9 +803,9 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Classify `dest` and hand it to the installed handler. With no
-/// handler installed, external links still go to the system launcher,
-/// internal links are ignored, and same-document anchors navigate locally.
+/// Classify `dest` and dispatch it. Same-document fragments belong to
+/// this view and are handled locally before the host handler; external
+/// and internal paths use the installed handler (or the default fallback).
 fn dispatch_preview_link(
     handler: &RefCell<Option<PreviewLinkHandler>>,
     source_path: &Path,
@@ -812,12 +813,9 @@ fn dispatch_preview_link(
     anchor_handler: &Rc<dyn Fn(&str)>,
 ) {
     let target = classify_preview_link(dest, source_path);
-    let has_handler = handler.borrow().is_some();
-    if !has_handler {
-        if let PreviewLinkTarget::Anchor(fragment) = &target {
-            anchor_handler(fragment);
-            return;
-        }
+    if let PreviewLinkTarget::Anchor(fragment) = &target {
+        anchor_handler(fragment);
+        return;
     }
     dispatch_preview_target(handler, target);
 }
@@ -1504,6 +1502,8 @@ fn capture_scroll(tab: &PreviewTab) -> ScrollSnapshot {
             let offset = iter.offset();
             let block_anchor = {
                 let offsets = tab.rendered_block_offsets.borrow();
+                // Source-ordered blocks put nested children after their
+                // containers, so reverse lookup selects the innermost one.
                 offsets
                     .iter()
                     .rev()

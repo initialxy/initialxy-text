@@ -85,7 +85,7 @@ editors, previews, and tables without performing typography calculations.
 | `tab::TabEntry` / `TabKind` | Stable `TabId` plus the GTK-backed payload: `Editor(Rc<RefCell<EditorTab>>)` or `Preview(Rc<RefCell<PreviewTab>>)`. |
 | `pane_view::PaneView` / `LeafView` | `GtkPaned`, `GtkStack`, tab bars, per-leaf find-bar overlays over the stack only (below the tab bar, so the bar needs no tab-bar-height offset), leaf widget retention, and safe tab reparenting. |
 | `editor::EditorTab` | One `GtkSourceView` buffer/view, path and dirty state, syntax/find/ghost/spellcheck tags, language override, per-tab indentation state, and document revision. |
-| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges and a host-installed classified-link handler, native table grids, local-image cache, decoration ranges, layout-spaced rule tags, and derived block-offset scroll anchors. |
+| `preview_view::PreviewTab` | One read-only `GtkTextView`/`GtkTextBuffer`, source path, `loading: Cell<bool>`, find tags, link ranges and a host-installed classified-link handler, native table grids, local-image cache, quote/code/rule decoration ranges, layout-spaced rule tags, and source-ordered block-offset scroll anchors. |
 | `app::App` | Coordinates all of the above; it is not a second model of tab or pane state. |
 
 The workspace stores IDs and indices, while GTK payloads live in `tab.rs` and
@@ -118,7 +118,7 @@ testable without making `App` the owner of every widget operation.
 | `src/find.rs` | Search options (`Search::compile`), VS Code-style multiline detection, regex construction with line anchors, and regex-only replacement expansion (`$n`, escapes, case ops). |
 | `src/find_tags.rs` | Shared editor/preview `find-match` and `find-current` tag construction, preserving their existing functional colors. |
 | `src/document.rs` | Pure typed `Document`/`Block`/`Inline` values, deterministic content-derived block IDs, character source ranges, and source-map conversion. |
-| `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values, and lightweight fenced-code highlighting; no GTK types. |
+| `src/preview.rs` | Pure `pulldown-cmark` parsing into `Document`, `RenderBatch`/`RenderOp` values (including source-ordered nested anchor blocks), and lightweight fenced-code highlighting; no GTK types. |
 | `src/preview_view.rs` | Main-thread Markdown rendering, semantic tag construction, native decorations, links, table grids, image caching, and generation-safe scroll restoration. It consumes `FontModel` for family/size typography and font-derived line/table metrics. |
 | `src/preview_style.rs` | Shared preview surface/syntax color and semantic-style resolver for CSS, text tags, and the backing painter; derives from the active editor scheme without defining an app theme. Horizontal-rule color prefers `def:thematic-break`, falling back to `def:comment`, then translucent `text`. |
 | `src/files.rs` | Text loading (with a 32 MiB guard and a lossy UTF-8 fallback), lexical absolute/relative path helpers for Copy Path and Copy Relative Path, modification-time checks, one-level directory listing, and atomic saves with unique temp names and mode preservation. |
@@ -350,14 +350,16 @@ then classifies the destination against the source path: scheme-bearing
 URLs (and `file:` URLs, which resolve to local paths) are `External`,
 bare paths are `Internal` (resolved against the source directory, with
 `#fragment`/`?query` stripped and `.`/`..` normalized lexically), and
-bare `#fragment`/`?query` destinations are `Anchor`. The app's
-`wire_preview_link` handler opens `External` destinations asynchronously
-with `gtk::UriLauncher` (the default browser for web URLs), opens
-`Internal` paths as editor tabs via `App::open_path`, and navigates `Anchor`
-destinations locally through `PreviewTab::navigate_anchor`. Link ranges from
+bare `#fragment`/`?query` destinations are `Anchor`. `dispatch_preview_link`
+handles `Anchor` targets locally through `PreviewTab::navigate_anchor` before
+invoking the host handler. The app's `wire_preview_link` handler opens
+`External` destinations asynchronously with `gtk::UriLauncher` (the default
+browser for web URLs) and `Internal` paths as editor tabs via `App::open_path`;
+it does not need a strong preview reference in its callback. Link ranges from
 ordinary prose and typed table-cell inline metadata use this same dispatch;
-heading slugs preserve duplicate-heading anchors. An `EventControllerMotion` on the same container shows the
-hand ("pointer") cursor while hovering a link range, restoring the
+heading slugs preserve duplicate-heading anchors. An `EventControllerMotion`
+on the same container shows the hand ("pointer") cursor while hovering a link
+range, restoring the
 default cursor elsewhere. Visible preview find jobs are resubmitted
 after a render replaces the buffer. While a new parse is pending, an
 existing rendered preview remains visible.
@@ -365,6 +367,9 @@ existing rendered preview remains visible.
 Recursive blockquote containers and their stable IDs survive parsing and
 rendering; `QuoteStart`/`QuoteEnd` operations let the main-thread decoration
 layer paint depth-aware vertical bars using preview scheme and font metrics.
+`anchor_blocks` is kept in source order (including nested children) so the
+view's reverse containing-block search selects the innermost quote for scroll
+restoration.
 
 Live edits schedule a 300 ms debounced parse. Tab activation, focus, and
 structural moves call `refresh_loading_preview`; if another Preview job
@@ -456,6 +461,8 @@ The following rules are architectural constraints, not optional cleanup:
 - **Capture, then borrow.** Never hold a `RefCell` borrow across a call that
   can re-borrow it (signals, `set_text`, timers, or dialogs). Capture IDs and
   values first; use `try_borrow`/`try_borrow_mut` in re-entrant handlers.
+  Preview-local anchor dispatch must not capture a `PreviewTab` strongly from
+  its own link handler.
 - **Weak self before UI wiring.** `App::new` installs its weak self before
   `wire_ui` installs closures that capture it. Do not introduce a
   thread-local global application pointer.

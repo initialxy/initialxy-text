@@ -18,9 +18,9 @@ The editor and internal modularization are implemented: tabs/splits,
 external file drag-and-drop, find & replace, auto-fill, Markdown preview,
 palette, JSON formatting, join/sort lines, set-language, line wrap, system
 GTK theme, pre-commit hook, GitHub Actions CI, and worker-thread offloading.
-Find, replace-all, auto-fill, initial/live preview parsing, file open, and
-external-change stats use the single worker thread; saves remain atomic temp-file +
-rename and synchronous.
+Find, replace-all, auto-fill, spell checking, initial/live preview parsing,
+file open, and external-change stats use the single worker thread; saves remain
+atomic temp-file + rename and synchronous.
 The refactor includes typed commands, workspace/view separation,
 concrete feature controllers, pure text/parser boundaries, explicit
 composition/worker routing, ReplaceAll snapshot validation, and
@@ -29,24 +29,26 @@ stable scroll anchors, layout-spaced rules, shared find-tag construction,
 FontModel-driven font family/size and metrics, shared table styling,
 reparent-integration coverage,
 JSON/Ruby/C# lexical coverage, source-scoped preview scheduling, shared
-preview color resolution, language-registry metadata, and VS Code-aligned
+preview color resolution, language-registry metadata, typed table links and
+heading anchors, recursive quote containers, per-tab indentation detection,
+and worker-backed en_US Markdown spell checking, plus VS Code-aligned
 regex find/replace semantics (line anchors, multiline `\n` matching,
 regex-only replacement escapes). Tests live in
 `tests/` as integration tests against the library's public API (no
-`#[cfg(test)]` code in `src/`). 128 tests passing, zero compiler
-warnings. Fix history is in `git log`.
+`#[cfg(test)]` code in `src/`). Tests pass with zero compiler warnings.
+Fix history is in `git log`.
 
 ## Build / test
 
 ```sh
 cargo build --release
-xvfb-run -a cargo test --release   # 128 tests; GTK tests use #[gtk::test]
+xvfb-run -a cargo test --release   # GTK tests use #[gtk::test]
 make appimage                      # dist/initialxy-text-<version>-<arch>.AppImage
 ```
 
 `packaging/build-appimage.sh` bundles the release binary plus its
-`ldd` closure, GTK/GLib runtime data, desktop file and icon into an
-AppDir and packs it with `appimagetool` (self-bootstrapped into
+`ldd` closure, GTK/GLib and Enchant/Hunspell en_US runtime data, desktop file
+and icon into an AppDir and packs it with `appimagetool` (self-bootstrapped into
 `dist/.tools/`; `APPIMAGETOOL`/`PATCHELF` override). It ends with a
 headless Xvfb smoke test. `dist/` is gitignored.
 
@@ -95,11 +97,17 @@ files, quit, and high-level actions through `App` behind
 - `workspace.rs`: pure pane/tree/tab identity; `tab.rs`: GTK-backed entries.
 - `pane_view.rs`: panes, stacks, tab bars, and safe reparenting.
 - `palette.rs`: reusable list-palette component and item providers.
-- `features/`: concrete Find, Preview, and Autofill controllers; no plugin
-  trait or feature registry. Preview owns source-scoped request state and
-  lazily shared preview/table CSS providers; the app coordinates tab loading/retry state.
+- `features/`: concrete Find, Preview, Autofill, and Spellcheck controllers;
+  no plugin trait or feature registry. Preview owns source-scoped request state and
+  lazily shared preview/table CSS providers; Spellcheck owns per-tab debounce
+  and generation state; the app coordinates tab loading/retry state.
 - `editor.rs`: one `GtkSourceView` buffer/view, full-height ruler overlay,
-  ghost integration, and document revisions for stale ReplaceAll rejection.
+  ghost/spellcheck integration, per-tab indentation, and document revisions
+  for stale ReplaceAll and spellcheck rejection.
+- `indent.rs`: pure bounded indentation detection and tabs/spaces editing
+  policy.
+- `spellcheck.rs`: pure Markdown prose extraction and misspelling ranges;
+  `spellcheck_native.rs`: lazy worker-local Enchant adapter.
 - `text.rs`: pure offsets, suggestions, line edits, and JSON formatting.
 - `files.rs`: bounded directory listing and atomic file I/O boundary.
 - `find.rs`: pure regex/search options, VS Code-style multiline
@@ -115,7 +123,8 @@ files, quit, and high-level actions through `App` behind
   family/size and metrics, layout-spaced rules,
   loading state, scroll anchors, and classified link clicks (internal
   paths open in-app via a host-installed handler, web URLs via the system
-  launcher) with hand-cursor hover.
+  launcher, and same-document anchors navigate locally) with hand-cursor
+  hover.
 - `language.rs`: the shared language registry for display names, IDs,
   extensions, special filenames, shebangs, Markdown aliases, keyword lookup,
   and curated lexical rules; `lang_specs.rs` and `lang_keywords.rs` are
@@ -129,14 +138,14 @@ files, quit, and high-level actions through `App` behind
 ### Worker design
 
 One worker thread fed by a `Mutex<VecDeque<Job>>` + `Condvar`
-queue (not `mpsc`): Find and Autofill are latest-wins within their
-destination; Preview jobs coalesce only for the same source path, so
+queue (not `mpsc`): Find, Autofill, and Spellcheck are latest-wins within
+their destination; Preview jobs coalesce only for the same source path, so
 independent Markdown sources retain pending work; ExternalCheck is
 latest-wins by kind (one global poll snapshot). Discrete actions
-(ReplaceAll, Load) are never coalesced. ReplaceAll jobs also carry a
-document-revision generation: buffer edits invalidate pending work, and stale
-results are rejected on apply. Jobs take immutable `Arc<str>` snapshots plus
-owned `Send` data (pattern, path); GTK objects are never touched
+(ReplaceAll, Load) are never coalesced. ReplaceAll and Spellcheck jobs also
+carry a document-revision generation: buffer edits invalidate pending work,
+and stale results are rejected on apply. Enchant sessions are lazy and
+worker-local. Jobs take immutable `Arc<str>` snapshots plus owned `Send` data (pattern, path); GTK objects are never touched
 off-thread. Results are plain `Send` values sent through a futures channel
 to an application-owned `MainContext::spawn_local` receiver; `WorkerTarget`
 routes by tab/source identity before controller application.

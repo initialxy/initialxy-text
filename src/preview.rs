@@ -63,7 +63,8 @@ pub struct RenderBatch {
     pub ops: Vec<RenderOp>,
     /// Top-level blocks whose ops are applied by the view.
     pub blocks: Vec<RenderedBlock>,
-    /// Every block, including nested quote children, for anchor/range lookup.
+    /// Every block, including nested quote children, in source order for
+    /// anchor/range lookup and innermost-first scroll restoration.
     pub anchor_blocks: Vec<RenderedBlock>,
 }
 
@@ -293,6 +294,10 @@ pub fn render_batch(document: &Document) -> RenderBatch {
     for block in &document.blocks {
         blocks.push(render_block(block, &mut ops, &mut anchor_blocks, 0));
     }
+    // render_block visits children before their parent. Restore source
+    // order so the view's reverse containing-block search selects the
+    // innermost nested quote rather than its outer container.
+    anchor_blocks.sort_by_key(|block| (block.op_start, std::cmp::Reverse(block.op_end)));
     RenderBatch {
         ops,
         blocks,

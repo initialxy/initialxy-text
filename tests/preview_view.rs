@@ -1566,8 +1566,8 @@ fn link_interactions() {
         vec![
             PreviewLinkTarget::Internal(PathBuf::from("/repo/AGENTS.md")),
             PreviewLinkTarget::External("https://google.com".to_string()),
-            PreviewLinkTarget::Anchor("heading".into()),
-        ]
+        ],
+        "same-document anchors must stay local instead of reaching the host handler"
     );
 
     use initialxy_text::preview_view::update_link_hover_cursor;
@@ -1651,6 +1651,11 @@ fn table_links_have_pango_spans_and_hit_testing() {
 #[gtk::test]
 fn same_document_anchor_scrolls_to_heading() {
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
+    tab.set_link_handler(std::rc::Rc::new(
+        |_: initialxy_text::preview_view::PreviewLinkTarget| {
+            panic!("same-document anchors must not be routed through the host handler")
+        },
+    ));
     let markdown = format!(
         "# First\n\n{}\n# Target Heading\n\nTail\n",
         "paragraph\n\n".repeat(40)

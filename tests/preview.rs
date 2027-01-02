@@ -101,15 +101,16 @@ fn heading_slugs_are_stable_and_deduplicated() {
 #[test]
 fn quotes_are_typed_nested_containers() {
     let document = parse_document("> outer\n>\n> > inner\n>\n> outer again\n\nafter\n");
-    let outer = document
+    let (outer_id, outer) = document
         .blocks
         .iter()
         .find_map(|block| match &block.kind {
-            BlockKind::Quote(quote) => Some(quote),
+            BlockKind::Quote(quote) => Some((block.id, quote)),
             _ => None,
         })
         .expect("outer quote");
     assert_eq!(outer.children.len(), 3);
+    let nested_id = outer.children[1].id;
     let nested = match &outer.children[1].kind {
         BlockKind::Quote(quote) => quote,
         other => panic!("nested quote missing: {other:?}"),
@@ -130,6 +131,21 @@ fn quotes_are_typed_nested_containers() {
         .iter()
         .any(|op| matches!(op, RenderOp::QuoteStart { depth: 2, .. })));
     assert!(batch.anchor_blocks.len() > batch.blocks.len());
+    let outer_anchor = batch
+        .anchor_blocks
+        .iter()
+        .position(|block| block.id == outer_id)
+        .expect("outer anchor");
+    let nested_anchor = batch
+        .anchor_blocks
+        .iter()
+        .position(|block| block.id == nested_id)
+        .expect("nested anchor");
+    assert!(
+        outer_anchor < nested_anchor,
+        "anchor blocks must be in source order: {:?}",
+        batch.anchor_blocks
+    );
 }
 
 #[test]

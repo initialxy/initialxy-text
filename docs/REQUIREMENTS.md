@@ -143,8 +143,8 @@ layout and typography; there is no app-level theme or light/dark toggle.
 - **Default widgets, default styling.** Stock `gtk::Entry`,
   `gtk::Button`, `gtk::ToggleButton`, `gtk::AlertDialog`, etc.,
   with their system appearance. Application CSS sets layout, spacing, and
-  colors; `FontModel` supplies font families and sizes. Preview CSS applies
-  scheme-derived colors and semantic table-header weight, while font families,
+  scheme-derived preview styling; `FontModel` supplies font families and
+  sizes. Preview CSS applies scheme-derived colors and semantic table-header weight, while font families,
   sizes, and font-derived metrics remain provider-owned.
 - **Editor chrome is GtkSourceView's.** Default style scheme and
   buffer/view styling (line numbers, current line, bracket
@@ -258,9 +258,11 @@ its global tab-cycling meaning. Native GtkSourceView Enter auto-indent is
 preserved.
 
 Each open tab detects at most five useful samples from a bounded prefix
-(16 KiB/200 lines), never rescanning the file per keystroke. Resolution is
-manual palette override > detected policy > config default. The four palette
-commands are Indent with Tabs, Indent with Spaces, Set Tab Size to 2, and Set
+(16 KiB/200 lines), never rescanning the file per keystroke. For space-indented
+samples, the inferred width is the GCD of their leading-space counts; mixed
+tabs/spaces and ambiguous counts disable detection. Tabs do not reveal a
+rendered width. Resolution is manual palette override > detected policy >
+config default. The four palette commands are Indent with Tabs, Indent with Spaces, Set Tab Size to 2, and Set
 Tab Size to 4. Detected/manual state is per open tab, survives config reloads,
 and is released on close; nothing is persisted to disk or cached by path.
 
@@ -414,7 +416,8 @@ on the main thread.
   in the default browser, while internal file paths (e.g. `../AGENTS.md`)
   open as editor tabs in the app. Prose and table-cell links share the same
   dispatch, and same-document `#heading` anchors use GitHub/VS Code-style
-  slugs (including duplicates); hovering a link shows the hand cursor.
+  slugs (including duplicates). Anchor targets are handled locally by the
+  preview before the host link handler; hovering a link shows the hand cursor.
   `Ctrl+F` searches the rendered preview text read-only; the
   replacement controls are hidden for preview tabs. Only code
   spans/blocks and tables use monospace (tables as aligned columns).
