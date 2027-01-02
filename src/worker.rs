@@ -211,6 +211,9 @@ pub enum WorkerResult {
         outcome: Result<LoadOutcome, String>,
     },
     ExternalCheck {
+        /// Poll generation, so a result from an older snapshot cannot
+        /// prompt for a change after a newer poll has been submitted.
+        generation: u64,
         /// Paths whose mtime differs from the submitted snapshot,
         /// paired with the newly observed mtime.
         entries: Vec<(std::path::PathBuf, std::time::SystemTime)>,
@@ -425,7 +428,7 @@ fn run_job_with_spellcheck(
                 outcome,
             }
         }
-        Job::ExternalCheck { entries, .. } => {
+        Job::ExternalCheck { gen, entries } => {
             let changed = entries
                 .into_iter()
                 .filter_map(|(path, last)| {
@@ -433,7 +436,10 @@ fn run_job_with_spellcheck(
                     (current != last).then_some((path, current))
                 })
                 .collect();
-            WorkerResult::ExternalCheck { entries: changed }
+            WorkerResult::ExternalCheck {
+                generation: gen.value,
+                entries: changed,
+            }
         }
         Job::Load { uid, path } => WorkerResult::Load {
             uid,

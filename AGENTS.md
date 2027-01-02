@@ -125,10 +125,10 @@ files, quit, and high-level actions through `App` behind
   language-aware tokenization; `preview_view.rs`: GTK rendering, native
   decorations/tables/images, semantic tags with `FontModel`-driven font
   family/size and metrics, layout-spaced rules,
-  loading state, scroll anchors, and classified link clicks (internal
-  paths open in-app via a host-installed handler, web URLs via the system
-  launcher, and same-document anchors navigate locally) with hand-cursor
-  hover.
+  loading state, scroll anchors, and classified link interactions shared
+  by prose and tables (internal paths open in-app via a host-installed
+  handler, web URLs via the system launcher, same-document anchors navigate
+  locally, and both link kinds use the same hand-cursor hover path).
 - `language.rs`: the shared language registry for display names, IDs,
   extensions, special filenames, shebangs, Markdown aliases, keyword lookup,
   and curated lexical rules; `lang_specs.rs` and `lang_keywords.rs` are

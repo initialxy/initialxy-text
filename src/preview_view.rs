@@ -45,6 +45,40 @@ pub fn insert_image_cache(
 }
 pub type LinkRange = (i32, i32, String);
 
+type PreviewLinkHitTest = Rc<dyn Fn(f64, f64) -> Option<String>>;
+
+/// One destination dispatcher for prose and native table links. Keeping
+/// the source path, host handler, and local anchor handler together prevents
+/// either rendering path from acquiring a divergent routing policy.
+struct PreviewLinkDispatcher {
+    source_path: PathBuf,
+    handler: RefCell<Option<PreviewLinkHandler>>,
+    anchor_handler: Rc<dyn Fn(&str)>,
+}
+
+impl PreviewLinkDispatcher {
+    fn activate(&self, dest: &str) {
+        let target = classify_preview_link(dest, &self.source_path);
+        if let PreviewLinkTarget::Anchor(fragment) = &target {
+            (self.anchor_handler)(fragment);
+            return;
+        }
+
+        // Clone the handler before calling it: the handler may re-enter the
+        // preview (for example, by opening a tab) while dispatch is underway.
+        let installed = self.handler.borrow().clone();
+        if let Some(handler) = installed {
+            handler(target);
+        } else if let PreviewLinkTarget::External(url) = target {
+            open_preview_link(&url);
+        }
+    }
+
+    fn navigate_anchor(&self, fragment: &str) {
+        (self.anchor_handler)(fragment);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RenderedBlockOffset {
     id: BlockId,
@@ -152,14 +186,13 @@ pub struct PreviewTab {
     /// Shared table-padding provider; controller-created tabs use one
     /// provider because editor zoom is global. Standalone test tabs own theirs.
     table_css_provider: gtk::CssProvider,
-    /// Rendered link text ranges and destinations, used for click
-    /// hit-testing without changing the read-only text buffer.
+    /// Rendered link text ranges and destinations, used for click and
+    /// hover hit-testing without changing the read-only text buffer.
     pub link_ranges: Rc<RefCell<Vec<LinkRange>>>,
-    /// Host-supplied handler for classified link clicks. When unset
-    /// (standalone tabs), external links still open via the system
-    /// launcher and internal links are ignored.
-    link_handler: Rc<RefCell<Option<PreviewLinkHandler>>>,
-    anchor_handler: Rc<dyn Fn(&str)>,
+    /// Shared destination classification and dispatch for prose and table
+    /// links. When no host handler is installed, external links still open
+    /// via the system launcher and internal links are ignored.
+    link_dispatcher: Rc<PreviewLinkDispatcher>,
     /// Buffer ranges for the most recently applied typed blocks. These
     /// are derived render state, replaced together on every refresh.
     rendered_block_offsets: Rc<RefCell<Vec<RenderedBlockOffset>>>,
@@ -372,6 +405,11 @@ impl PreviewTab {
             let state = anchor_state.clone();
             Rc::new(move |fragment| state.navigate(fragment))
         };
+        let link_dispatcher = Rc::new(PreviewLinkDispatcher {
+            source_path: source_path.clone(),
+            handler: RefCell::new(None),
+            anchor_handler,
+        });
         let tab = Self {
             view,
             scrolled,
@@ -392,8 +430,7 @@ impl PreviewTab {
             table_grids: Rc::new(RefCell::new(Vec::new())),
             table_cell_labels: Rc::new(RefCell::new(Vec::new())),
             table_css_provider,
-            link_handler: Rc::new(RefCell::new(None)),
-            anchor_handler,
+            link_dispatcher,
             link_ranges: Rc::new(RefCell::new(Vec::new())),
             rendered_block_offsets,
             table_sync_generation: Rc::new(Cell::new(0)),
@@ -402,7 +439,7 @@ impl PreviewTab {
             scroll_guard,
         };
         tab.install_table_resize_handler();
-        tab.install_link_handler();
+        tab.install_prose_link_interaction();
         tab
     }
 
@@ -463,84 +500,40 @@ impl PreviewTab {
     /// uses this to open internal file links as editor tabs; external
     /// links keep going to the default browser.
     pub fn set_link_handler(&self, handler: PreviewLinkHandler) {
-        *self.link_handler.borrow_mut() = Some(handler);
+        *self.link_dispatcher.handler.borrow_mut() = Some(handler);
     }
 
     /// Classify `dest` against this preview's source and dispatch it
     /// through the installed link handler (or the default external-only
-    /// fallback). This is the entry point the click gesture uses.
+    /// fallback). Programmatic callers and both event adapters use this
+    /// same dispatcher.
     pub fn activate_link(&self, dest: &str) {
-        dispatch_preview_link(
-            &self.link_handler,
-            &self.source_path,
-            dest,
-            &self.anchor_handler,
-        );
+        self.link_dispatcher.activate(dest);
     }
 
     /// Scroll to a same-document heading fragment. The rendered block
     /// offsets are view state, so anchor navigation stays out of `App`.
     pub fn navigate_anchor(&self, fragment: &str) {
-        (self.anchor_handler)(fragment);
+        self.link_dispatcher.navigate_anchor(fragment);
     }
 
-    fn install_link_handler(&self) {
-        let gesture = gtk::GestureClick::new();
-        gesture.set_button(1);
-        // GtkTextView has its own click gesture for selection. Claim the
-        // press during capture so that gesture cannot hide link activation
-        // from this handler; propagation still continues for normal selection.
-        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    /// Install the prose adapter for the shared link interaction. The
+    /// outer container is the event surface so it captures clicks before
+    /// GtkTextView's selection gesture; the text view receives the cursor.
+    fn install_prose_link_interaction(&self) {
+        let ranges = self.link_ranges.clone();
         let view = self.view.downgrade();
         let container = self.container.downgrade();
-        let ranges = self.link_ranges.clone();
-        let handler = self.link_handler.clone();
-        let anchor_handler = self.anchor_handler.clone();
-        let source_path = self.source_path.clone();
-        gesture.connect_pressed(move |_, n_press, x, y| {
-            if n_press != 1 {
-                return;
-            }
-            let Some(offset) = offset_at(&view, &container, x, y) else {
-                return;
-            };
-            if let Some(url) = link_at_offset(&ranges.borrow(), offset) {
-                dispatch_preview_link(&handler, &source_path, &url, &anchor_handler);
-            }
-        });
-        // Capture at the outer container: GtkTextView installs its own
-        // selection gesture, which can otherwise claim a press before a
-        // bubble-phase handler on the view itself.
-        self.container.add_controller(gesture);
-        self.install_link_hover_handler();
-    }
-
-    /// Show the hand ("pointer") cursor while the pointer is over a
-    /// link, like a web browser; restore the default cursor elsewhere.
-    /// Uses the same hit-testing as link clicks.
-    fn install_link_hover_handler(&self) {
-        let motion = gtk::EventControllerMotion::new();
-        let view = self.view.downgrade();
-        let container = self.container.downgrade();
-        let ranges = self.link_ranges.clone();
-        let hovering = Rc::new(Cell::new(false));
-        let hovering_motion = hovering.clone();
-        motion.connect_motion(move |_, x, y| {
-            let Some(offset) = offset_at(&view, &container, x, y) else {
-                return;
-            };
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            update_link_hover_cursor(&view, &ranges.borrow(), &hovering_motion, Some(offset));
-        });
-        let view = self.view.downgrade();
-        motion.connect_leave(move |_| {
-            if let Some(view) = view.upgrade() {
-                update_link_hover_cursor(&view, &[], &hovering, None);
-            }
-        });
-        self.container.add_controller(motion);
+        let hit_test = move |x: f64, y: f64| {
+            let offset = offset_at(&view, &container, x, y)?;
+            link_at_offset(&ranges.borrow(), offset)
+        };
+        install_link_interaction(
+            self.container.upcast_ref(),
+            self.view.upcast_ref(),
+            &self.link_dispatcher,
+            hit_test,
+        );
     }
 
     /// Apply one resolved typography snapshot to tags, metrics, and tables.
@@ -632,28 +625,100 @@ fn hand_cursor() -> Option<gtk::gdk::Cursor> {
         .or_else(|| gtk::gdk::Cursor::from_name("hand2", None))
 }
 
-/// Switch the view's cursor to the hand while `offset` is over a link
-/// and back to the default cursor otherwise. `hovering` tracks the
-/// last applied state so repeated motion events over the same state
-/// do not re-set the cursor.
+/// Compatibility adapter for callers that already have buffer offsets.
+/// It delegates to the same cursor-state function used by the shared
+/// prose/table interaction installer; `hovering` suppresses repeated updates.
 pub fn update_link_hover_cursor(
     view: &gtk::TextView,
     ranges: &[LinkRange],
     hovering: &Cell<bool>,
     offset: Option<i32>,
 ) {
-    let over_link = offset.is_some_and(|offset| link_at_offset(ranges, offset).is_some());
+    let link = offset.and_then(|offset| link_at_offset(ranges, offset));
+    apply_link_hover_cursor(view.upcast_ref(), link, hovering);
+}
+
+/// Apply the shared cursor state machine to either a text view or a native
+/// table label. Hit-testing stays in the rendering adapter, but cursor
+/// selection and leave/reset behavior have one implementation.
+fn apply_link_hover_cursor(widget: &gtk::Widget, link: Option<String>, hovering: &Cell<bool>) {
+    let over_link = link.is_some();
     if over_link == hovering.get() {
         return;
     }
     hovering.set(over_link);
     if over_link {
         if let Some(cursor) = hand_cursor() {
-            view.set_cursor(Some(&cursor));
+            widget.set_cursor(Some(&cursor));
         }
     } else {
-        view.set_cursor(None);
+        widget.set_cursor(None);
     }
+}
+
+fn update_link_hover_from_hit_test(
+    cursor_widget: &glib::WeakRef<gtk::Widget>,
+    hovering: &Cell<bool>,
+    hit_test: &PreviewLinkHitTest,
+    x: f64,
+    y: f64,
+) {
+    let Some(cursor_widget) = cursor_widget.upgrade() else {
+        return;
+    };
+    let link = hit_test(x, y);
+    apply_link_hover_cursor(&cursor_widget, link, hovering);
+}
+
+/// Install the same click and hover interaction for prose and table links.
+/// `controller_widget` receives events in its own coordinates; `cursor_widget`
+/// is the widget whose cursor should change. The hit-test adapter is the only
+/// rendering-specific part: buffer offsets for prose, Pango indices for tables.
+fn install_link_interaction<F>(
+    controller_widget: &gtk::Widget,
+    cursor_widget: &gtk::Widget,
+    dispatcher: &Rc<PreviewLinkDispatcher>,
+    hit_test: F,
+) where
+    F: Fn(f64, f64) -> Option<String> + 'static,
+{
+    let hit_test: PreviewLinkHitTest = Rc::new(hit_test);
+    let gesture = gtk::GestureClick::new();
+    gesture.set_button(1);
+    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let click_hit_test = hit_test.clone();
+    let click_dispatcher = dispatcher.clone();
+    gesture.connect_pressed(move |_, n_press, x, y| {
+        if n_press != 1 {
+            return;
+        }
+        if let Some(url) = click_hit_test(x, y) {
+            click_dispatcher.activate(&url);
+        }
+    });
+    controller_widget.add_controller(gesture);
+
+    let motion = gtk::EventControllerMotion::new();
+    motion.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let hovering = Rc::new(Cell::new(false));
+    let cursor_widget_ref = cursor_widget.downgrade();
+    let enter_cursor = cursor_widget_ref.clone();
+    let enter_hovering = hovering.clone();
+    let enter_hit_test = hit_test.clone();
+    motion.connect_enter(move |_, x, y| {
+        update_link_hover_from_hit_test(&enter_cursor, &enter_hovering, &enter_hit_test, x, y);
+    });
+    let motion_cursor = cursor_widget_ref.clone();
+    let motion_hovering = hovering.clone();
+    motion.connect_motion(move |_, x, y| {
+        update_link_hover_from_hit_test(&motion_cursor, &motion_hovering, &hit_test, x, y);
+    });
+    motion.connect_leave(move |_| {
+        if let Some(cursor_widget) = cursor_widget_ref.upgrade() {
+            apply_link_hover_cursor(&cursor_widget, None, &hovering);
+        }
+    });
+    controller_widget.add_controller(motion);
 }
 
 /// Where a Markdown link destination leads, relative to the preview's
@@ -803,23 +868,6 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Classify `dest` and dispatch it. Same-document fragments belong to
-/// this view and are handled locally before the host handler; external
-/// and internal paths use the installed handler (or the default fallback).
-fn dispatch_preview_link(
-    handler: &RefCell<Option<PreviewLinkHandler>>,
-    source_path: &Path,
-    dest: &str,
-    anchor_handler: &Rc<dyn Fn(&str)>,
-) {
-    let target = classify_preview_link(dest, source_path);
-    if let PreviewLinkTarget::Anchor(fragment) = &target {
-        anchor_handler(fragment);
-        return;
-    }
-    dispatch_preview_target(handler, target);
-}
-
 fn schedule_anchor_scroll_retry(
     state: Rc<PreviewAnchorState>,
     generation: u64,
@@ -857,20 +905,6 @@ fn scroll_preview_to_offset(
     let adjustment = scrolled.vadjustment();
     let upper = (adjustment.upper() - adjustment.page_size()).max(adjustment.lower());
     adjustment.set_value((target_y as f64).clamp(adjustment.lower(), upper));
-}
-
-fn dispatch_preview_target(
-    handler: &RefCell<Option<PreviewLinkHandler>>,
-    target: PreviewLinkTarget,
-) {
-    // Clone the handler out before calling it: the handler may
-    // re-enter the preview (e.g. opening a tab) while we dispatch.
-    let installed = handler.borrow().clone();
-    if let Some(handler) = installed {
-        handler(target);
-    } else if let PreviewLinkTarget::External(url) = target {
-        open_preview_link(&url);
-    }
 }
 
 /// Open an external link with the system launcher (the default
@@ -1948,7 +1982,7 @@ fn insert_table(buf: &gtk::TextBuffer, tab: &PreviewTab, rows: &[Vec<TableCell>]
                 label: label.clone(),
                 cell,
             });
-            install_table_link_handler(&label, links, tab);
+            install_table_link_interaction(&label, links, tab);
         }
     }
     let mut iter = buf.end_iter();
@@ -2104,7 +2138,7 @@ fn add_table_color(
     attributes.insert(attr);
 }
 
-/// Resolve a click in a table label to its link destination. Pango uses
+/// Resolve a pointer position in a table label to its link destination. Pango uses
 /// UTF-8 byte indices, so the ranges produced by `table_cell_attributes`
 /// can be used directly without character/byte conversions.
 pub fn table_link_at(
@@ -2124,30 +2158,25 @@ pub fn table_link_at(
         .map(|range| range.url.clone())
 }
 
-fn install_table_link_handler(label: &gtk::Label, ranges: Vec<TableLinkRange>, tab: &PreviewTab) {
+fn install_table_link_interaction(
+    label: &gtk::Label,
+    ranges: Vec<TableLinkRange>,
+    tab: &PreviewTab,
+) {
     if ranges.is_empty() {
         return;
     }
-    let gesture = gtk::GestureClick::new();
-    gesture.set_button(1);
-    gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
     let label_ref = label.downgrade();
-    let handler = tab.link_handler.clone();
-    let anchor_handler = tab.anchor_handler.clone();
-    let source_path = tab.source_path.clone();
-    gesture.connect_pressed(move |_, n_press, x, y| {
-        if n_press != 1 {
-            return;
-        }
-        let Some(label) = label_ref.upgrade() else {
-            return;
-        };
-        let Some(url) = table_link_at(&label, &ranges, x as i32, y as i32) else {
-            return;
-        };
-        dispatch_preview_link(&handler, &source_path, &url, &anchor_handler);
-    });
-    label.add_controller(gesture);
+    let hit_test = move |x: f64, y: f64| {
+        let label = label_ref.upgrade()?;
+        table_link_at(&label, &ranges, x as i32, y as i32)
+    };
+    install_link_interaction(
+        label.upcast_ref(),
+        label.upcast_ref(),
+        &tab.link_dispatcher,
+        hit_test,
+    );
 }
 
 /// Record a horizontal rule's own newline and give that newline the

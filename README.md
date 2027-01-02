@@ -93,9 +93,10 @@ Markdown preview parsing, including the initial render, runs on the worker.
 The native preview uses typed document rendering, continuous code panels
 and rules, native tables/images, source-scoped refreshes, and stable scroll
 anchors. Blockquotes have native container spacing and vertical bars;
-prose and table-cell fragment links share one same-document anchor
-navigation path, handled locally by the preview. A newly opened preview has a
-loading state and refreshes if activation finds it still pending. Preview surface and syntax colors are
+prose and table-cell links share one dispatcher and hover/cursor path;
+same-document fragment links are handled locally by the preview. A newly
+opened preview has a loading state and refreshes if activation finds it
+still pending. Preview surface and syntax colors are
 resolved by `preview_style.rs` from the same editor scheme; this is not an
 additional application theme.
 

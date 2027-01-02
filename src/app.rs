@@ -1511,13 +1511,15 @@ paned:hover { background: @accent_color; }
                 }
             }
         });
-        if entries.is_empty() {
-            return;
-        }
+        // Invalidate an older in-flight poll even when this snapshot has
+        // no candidates; an empty poll still supersedes the previous one.
         let generation = self
             .external_gen
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
+        if entries.is_empty() {
+            return;
+        }
         self.worker.submit(crate::worker::Job::ExternalCheck {
             gen: crate::worker::Generation::new(self.external_gen.clone(), generation),
             entries,
@@ -1795,8 +1797,14 @@ paned:hover { background: @accent_color; }
             }
             (
                 WorkerTarget::ExternalCheck,
-                crate::worker::WorkerResult::ExternalCheck { entries },
+                crate::worker::WorkerResult::ExternalCheck {
+                    generation,
+                    entries,
+                },
             ) => {
+                if generation != self.external_gen.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 for (path, mtime) in entries {
                     if self.external_prompted.contains(&path) {
                         continue;

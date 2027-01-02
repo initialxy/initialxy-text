@@ -231,7 +231,7 @@ the worker.
 | `Preview` | `Arc<str>`, source path, generation | `preview::parse_document` plus `preview::render_batch` returns a `RenderBatch` | Latest-wins Preview for the same source; result is applied only to matching source previews with the current generation. |
 | `Spellcheck` | `Arc<str>`, `TabId`, worker generation, and document revision | `spellcheck::find_misspellings` over Markdown prose with a worker-local Enchant session | Latest-wins Spellcheck per tab; both generations must remain current before underline ranges are applied. |
 | `Load` | Path and `TabId` | `files::load` returns text or an I/O error, falling back to lossy decoding for non-UTF-8 files | Discrete job with no generation; result is routed to the requested tab. |
-| `ExternalCheck` | Snapshot of `(path, last mtime)` pairs, generation | Stats each path; returns only paths whose mtime changed | Latest-wins by kind; result prompts Reload/Keep Editing for changed paths. |
+| `ExternalCheck` | Snapshot of `(path, last mtime)` pairs, generation | Stats each path; returns its generation and only paths whose mtime changed | Latest-wins by kind; stale results are rejected before Reload/Keep Editing prompts. |
 
 `WorkerTarget` makes the destination explicit for every result: leaf and tab
 IDs for Find and ReplaceAll, tab ID for Autofill, Spellcheck, and Load, and
@@ -342,27 +342,27 @@ uses the visible block ID and intra-block character offset, with the old
 offset fallback when no anchor survives; deferred restoration is invalidated
 by newer renders or native user scrolling.
 
-`RenderOp::Link` retains each destination and rendered character range;
-an outer-container, capture-phase `GtkGestureClick` translates widget
-coordinates (including the text view's top margin and scroll offset)
-and hit-tests those ranges. `preview_view::classify_preview_link`
-then classifies the destination against the source path: scheme-bearing
-URLs (and `file:` URLs, which resolve to local paths) are `External`,
-bare paths are `Internal` (resolved against the source directory, with
-`#fragment`/`?query` stripped and `.`/`..` normalized lexically), and
-bare `#fragment`/`?query` destinations are `Anchor`. `dispatch_preview_link`
-handles `Anchor` targets locally through `PreviewTab::navigate_anchor` before
-invoking the host handler. The app's `wire_preview_link` handler opens
-`External` destinations asynchronously with `gtk::UriLauncher` (the default
-browser for web URLs) and `Internal` paths as editor tabs via `App::open_path`;
-it does not need a strong preview reference in its callback. Link ranges from
-ordinary prose and typed table-cell inline metadata use this same dispatch;
-heading slugs preserve duplicate-heading anchors. An `EventControllerMotion`
-on the same container shows the hand ("pointer") cursor while hovering a link
-range, restoring the
-default cursor elsewhere. Visible preview find jobs are resubmitted
-after a render replaces the buffer. While a new parse is pending, an
-existing rendered preview remains visible.
+`RenderOp::Link` retains each destination and rendered character range.
+A shared `PreviewLinkDispatcher` classifies destinations against the source
+path: scheme-bearing URLs (and `file:` URLs, which resolve to local paths)
+are `External`, bare paths are `Internal` (resolved against the source
+directory, with `#fragment`/`?query` stripped and `.`/`..` normalized
+lexically), and bare `#fragment`/`?query` destinations are `Anchor`.
+It handles anchors locally before invoking the host handler. The app's
+`wire_preview_link` handler opens `External` destinations asynchronously
+with `gtk::UriLauncher` (the default browser for web URLs) and `Internal`
+paths as editor tabs via `App::open_path`; it does not need a strong preview
+reference in its callback.
+
+`install_link_interaction` installs the same capture-phase click and
+motion/leave controllers for prose and native table links. The prose adapter
+translates outer-container coordinates to text-buffer ranges; the table
+adapter uses Pango byte ranges in each cell label. Both adapters call the
+same dispatcher and cursor-state function, so prose and table links have
+identical hand-cursor and reset behavior. Heading slugs preserve
+duplicate-heading anchors. Visible preview find jobs are resubmitted after
+a render replaces the buffer. While a new parse is pending, an existing
+rendered preview remains visible.
 
 Recursive blockquote containers and their stable IDs survive parsing and
 rendering; `QuoteStart`/`QuoteEnd` operations let the main-thread decoration

@@ -362,6 +362,26 @@ fn rendered_text(tab: &PreviewTab) -> String {
     let e = tab.buffer.end_iter();
     tab.buffer.text(&s, &e, false).to_string()
 }
+fn emit_pointer(widget: &gtk::Widget, signal: &str, x: f64, y: f64) {
+    let controllers = widget.observe_controllers();
+    for index in 0..controllers.n_items() {
+        if let Some(motion) = controllers
+            .item(index)
+            .and_then(|object| object.downcast::<gtk::EventControllerMotion>().ok())
+        {
+            motion.emit_by_name::<()>(signal, &[&x, &y]);
+        }
+    }
+}
+
+fn emit_motion(widget: &gtk::Widget, x: f64, y: f64) {
+    emit_pointer(widget, "motion", x, y);
+}
+
+fn emit_enter(widget: &gtk::Widget, x: f64, y: f64) {
+    emit_pointer(widget, "enter", x, y);
+}
+
 fn preview_point_for_offset(tab: &PreviewTab, offset: i32) -> gtk::graphene::Point {
     let iter = tab.buffer.iter_at_offset(offset);
     let location = tab.view.iter_location(&iter);
@@ -1570,8 +1590,6 @@ fn link_interactions() {
         "same-document anchors must stay local instead of reaching the host handler"
     );
 
-    use initialxy_text::preview_view::update_link_hover_cursor;
-    use std::cell::Cell;
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
     render(&tab, "[Example](https://example.com) plain text\n");
     let window = gtk::Window::new();
@@ -1581,29 +1599,41 @@ fn link_interactions() {
     for _ in 0..20 {
         context.iteration(false);
     }
-    let hovering = Cell::new(false);
+    let controllers = tab.container.observe_controllers();
+    let motion = (0..controllers.n_items())
+        .filter_map(|index| controllers.item(index))
+        .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+        .expect("prose links must install the shared hover controller");
     let ranges = tab.link_ranges.borrow().clone();
     assert!(!ranges.is_empty(), "link ranges missing");
-    // Hovering the link text shows the hand cursor.
-    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(ranges[0].0 + 1));
-    assert!(hovering.get());
+
+    let point = preview_point_for_offset(&tab, ranges[0].0 + 1);
+    let x = point.x() as f64;
+    let y = point.y() as f64;
+    emit_enter(tab.container.upcast_ref(), x, y);
+    let cursor_name = tab.view.cursor().and_then(|cursor| cursor.name());
     assert!(
-        tab.view.cursor().is_some(),
-        "hand cursor expected over a link"
+        cursor_name
+            .as_deref()
+            .is_some_and(|name| name == "pointer" || name == "hand2"),
+        "hand cursor expected over a prose link, got {cursor_name:?}"
     );
-    // Moving off the link restores the default cursor.
-    let plain_offset = ranges[0].1 + 2;
-    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(plain_offset));
-    assert!(!hovering.get());
+
+    let plain_point = preview_point_for_offset(&tab, ranges[0].1 + 2);
+    let plain_x = plain_point.x() as f64;
+    let plain_y = plain_point.y() as f64;
+    emit_motion(tab.container.upcast_ref(), plain_x, plain_y);
     assert!(
         tab.view.cursor().is_none(),
-        "default cursor expected off a link"
+        "default cursor expected off a prose link"
     );
-    // Leaving the preview entirely also restores the default cursor.
-    update_link_hover_cursor(&tab.view, &ranges, &hovering, Some(ranges[0].0 + 1));
-    update_link_hover_cursor(&tab.view, &[], &hovering, None);
-    assert!(!hovering.get());
-    assert!(tab.view.cursor().is_none());
+
+    emit_motion(tab.container.upcast_ref(), x, y);
+    motion.emit_by_name::<()>("leave", &[]);
+    assert!(
+        tab.view.cursor().is_none(),
+        "default cursor expected after leaving the preview"
+    );
 }
 
 #[gtk::test]
@@ -1612,7 +1642,7 @@ fn table_links_have_pango_spans_and_hit_testing() {
     use initialxy_text::preview_view::{table_link_at, TableLinkRange};
 
     let tab = PreviewTab::new(PathBuf::from("/tmp/test.md"), &test_model(13.0));
-    render(&tab, "| H |\n|---|\n| [target](#target-heading) |\n");
+    render(&tab, "| H |\n|---|\n| [target](#target-heading) tail |\n");
     let grids = tab.table_grids.borrow().clone();
     let labels = grid_labels(&grids[0]);
     let label = labels
@@ -1638,13 +1668,44 @@ fn table_links_have_pango_spans_and_hit_testing() {
     }
     let ranges = vec![TableLinkRange {
         start: 0,
-        end: label.text().len(),
+        end: "target".len(),
         url: "#target-heading".into(),
     }];
     let position = label.layout().index_to_pos(2);
     assert_eq!(
         table_link_at(label, &ranges, position.x(), position.y()),
         Some("#target-heading".into())
+    );
+
+    let controllers = label.observe_controllers();
+    let motion = (0..controllers.n_items())
+        .filter_map(|index| controllers.item(index))
+        .find_map(|controller| controller.downcast::<gtk::EventControllerMotion>().ok())
+        .expect("table links must install the shared hover controller");
+    let x = position.x() as f64;
+    let y = position.y() as f64;
+    emit_enter(label.upcast_ref(), x, y);
+    let cursor_name = label.cursor().and_then(|cursor| cursor.name());
+    assert!(
+        cursor_name
+            .as_deref()
+            .is_some_and(|name| name == "pointer" || name == "hand2"),
+        "hand cursor expected over a table link, got {cursor_name:?}"
+    );
+    let plain_position = label.layout().index_to_pos((label.text().len() - 1) as i32);
+    let plain_x = plain_position.x() as f64;
+    let plain_y = plain_position.y() as f64;
+    emit_motion(label.upcast_ref(), plain_x, plain_y);
+    assert!(
+        label.cursor().is_none(),
+        "default cursor expected over plain table text"
+    );
+
+    emit_motion(label.upcast_ref(), x, y);
+    motion.emit_by_name::<()>("leave", &[]);
+    assert!(
+        label.cursor().is_none(),
+        "default cursor expected after leaving a table link"
     );
 }
 

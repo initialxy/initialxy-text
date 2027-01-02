@@ -364,17 +364,27 @@ fn external_check_reports_only_changed_mtimes() {
         gen: Generation::new(counter.clone(), 1),
         entries: vec![(path.clone(), stale)], // path reused below
     });
-    let WorkerResult::ExternalCheck { entries } = result else {
+    let WorkerResult::ExternalCheck {
+        generation,
+        entries,
+    } = result
+    else {
         panic!("expected ExternalCheck result");
     };
+    assert_eq!(generation, 1);
     assert_eq!(entries, vec![(path.clone(), current)]);
     let result = run_job(Job::ExternalCheck {
         gen: Generation::new(counter, 1),
         entries: vec![(path.clone(), current)],
     });
-    let WorkerResult::ExternalCheck { entries } = result else {
+    let WorkerResult::ExternalCheck {
+        generation,
+        entries,
+    } = result
+    else {
         panic!("expected ExternalCheck result");
     };
+    assert_eq!(generation, 1);
     assert!(entries.is_empty());
     let _ = std::fs::remove_dir_all(&root);
 }

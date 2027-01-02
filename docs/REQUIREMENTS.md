@@ -416,9 +416,10 @@ on the main thread.
   with vertical bars, horizontal rules, and clickable links: web URLs open
   in the default browser, while internal file paths (e.g. `../AGENTS.md`)
   open as editor tabs in the app. Prose and table-cell links share the same
-  dispatch, and same-document `#heading` anchors use GitHub/VS Code-style
-  slugs (including duplicates). Anchor targets are handled locally by the
-  preview before the host link handler; hovering a link shows the hand cursor.
+  dispatch and hover/cursor state machine, and same-document `#heading`
+  anchors use GitHub/VS Code-style slugs (including duplicates). Anchor
+  targets are handled locally by the preview before the host link handler;
+  hovering either kind of link shows the hand cursor.
   `Ctrl+F` searches the rendered preview text read-only; the
   replacement controls are hidden for preview tabs. Only code
   spans/blocks and tables use monospace (tables as aligned columns).
