@@ -103,7 +103,11 @@ pub struct EditorTab {
     /// Its independent RGBA color comes from the active syntax scheme;
     /// the tag does not override the text foreground.
     pub spellcheck_tag: gtk::TextTag,
-    pub suppress_dirty: bool,
+    /// Set while programmatic edits (`set_text`, ghost insert/dismiss,
+    /// line edits) run, so the buffer `changed` handler does not mark
+    /// the tab dirty for edits the app itself made. Private: only
+    /// `EditorTab` methods may open/close the suppression window.
+    suppress_dirty: bool,
     /// Set when the app is about to move the cursor programmatically (ghost insert).
     pub internal_cursor_move: bool,
     /// Explicit language override from the set-language picker; when
@@ -284,6 +288,10 @@ impl EditorTab {
         }
     }
 
+    /// Raw buffer text, *including* any unaccepted ghost suffix. Use
+    /// this only for cursor-level work (autofill, formatting, saving)
+    /// where the ghost is part of the visible buffer. For worker
+    /// snapshots use `feature_snapshot`.
     pub fn text(&self) -> String {
         let start = self.buffer.start_iter();
         let end = self.buffer.end_iter();
@@ -343,9 +351,9 @@ impl EditorTab {
         }
     }
 
-    /// The real document text, excluding an unaccepted ghost suffix.
-    /// Preview snapshots must not render text that only exists as a
-    /// suggestion in the buffer.
+    /// The real document text, excluding an unaccepted ghost suffix:
+    /// a ghost is a suggestion, not document text. Worker snapshots
+    /// must not see text that only exists as a suggestion.
     pub fn document_text(&self) -> String {
         let text = self.text();
         let Some(ghost) = self.ghost.as_ref() else {
@@ -358,12 +366,21 @@ impl EditorTab {
         document
     }
 
+    /// The snapshot handed to the worker for find / replace-all /
+    /// preview / spellcheck: the real document, ghost excluded.
+    /// Named for its intent so callers do not have to remember that
+    /// `text()` would wrongly include a suggestion.
+    pub fn feature_snapshot(&self) -> String {
+        self.document_text()
+    }
+
     pub fn set_text(&mut self, text: &str) {
         self.suppress_dirty = true;
         self.buffer.set_text(text);
         self.clear_spellcheck();
         self.suppress_dirty = false;
-        self.buffer.set_modified(false);
+        // `dirty` is the only dirty representation; the buffer's
+        // `modified` flag is never read, so it is not mirrored.
         self.dirty = false;
         self.detect_language();
         // `set_text` is a document replacement boundary (load/reload or a
@@ -393,9 +410,15 @@ impl EditorTab {
         self.detect_language();
     }
 
+    /// Single mutator for dirty state. The buffer's `modified` flag
+    /// is never read by any code, so only `dirty` is kept.
+    /// Whether a programmatic edit is in progress (see the field).
+    pub fn suppressing_dirty(&self) -> bool {
+        self.suppress_dirty
+    }
+
     pub fn mark_dirty(&mut self, dirty: bool) {
         self.dirty = dirty;
-        self.buffer.set_modified(dirty);
     }
 
     /// Apply editor settings (ruler, wrap, indentation) from config.
@@ -834,21 +857,10 @@ impl EditorTab {
         }
     }
 
-    /// Compute + show a suggestion from the current buffer text.
-    /// The app path uses `suggest_suffix` + `insert_ghost` via the worker.
-    pub fn maybe_suggest(&mut self, min_length: usize) -> bool {
-        if self.ghost.is_some() {
-            return false;
-        }
-        let text = self.text();
-        let cursor = self.cursor_offset();
-        let Some(suffix) = text::suggest_suffix(&text, cursor, min_length) else {
-            return false;
-        };
-        self.insert_ghost(cursor, &suffix)
-    }
-
     /// Insert a computed ghost suggestion at `cursor` (char offset).
+    /// Callers compute the suffix with `text::suggest_suffix` (the
+    /// worker path does this off-thread; tests compose the same two
+    /// steps directly).
     pub fn insert_ghost(&mut self, cursor: usize, suffix: &str) -> bool {
         if self.ghost.is_some() || suffix.is_empty() {
             return false;

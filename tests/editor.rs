@@ -150,18 +150,31 @@ fn select_word_extends_selection_in_both_directions() {
     assert_eq!(tab.buffer.text(&start, &end, false), "café");
 }
 
+/// The production suggestion composition: compute with the pure
+/// `suggest_suffix` (the worker path) and insert via `insert_ghost`.
+fn suggest(tab: &mut EditorTab, min_length: usize) -> bool {
+    if tab.ghost.is_some() {
+        return false;
+    }
+    let cursor = tab.cursor_offset();
+    match text::suggest_suffix(&tab.text(), cursor, min_length) {
+        Some(suffix) => tab.insert_ghost(cursor, &suffix),
+        None => false,
+    }
+}
+
 #[gtk::test]
 fn suggestions_and_ghost_lifecycle() {
     // Most frequent candidate wins.
     let mut tab = tab_with("function function format fun");
     tab.place_cursor(tab.text().len());
-    assert!(tab.maybe_suggest(3), "expected a suggestion");
+    assert!(suggest(&mut tab, 3), "expected a suggestion");
     assert!(tab.text().ends_with("function"), "ghost: {}", tab.text());
     assert!(tab.ghost.is_some());
     // Equal-frequency candidates: earliest occurrence wins.
     let mut tab = tab_with("apple apply ap");
     tab.place_cursor(tab.text().len());
-    assert!(tab.maybe_suggest(2));
+    assert!(suggest(&mut tab, 2));
     assert!(
         tab.text().ends_with("apple"),
         "earliest wins: {}",
@@ -171,30 +184,32 @@ fn suggestions_and_ghost_lifecycle() {
     // candidate all refuse.
     let mut tab = tab_with("hello he");
     tab.place_cursor(tab.text().len());
-    assert!(!tab.maybe_suggest(3), "prefix 'he' shorter than min_length");
+    assert!(!suggest(&mut tab, 3), "prefix 'he' shorter than min_length");
     assert!(tab.ghost.is_none());
     let mut tab = tab_with("function funx");
     tab.place_cursor(8); // inside "function"
-    assert!(!tab.maybe_suggest(3));
+    assert!(!suggest(&mut tab, 3));
     let mut tab = tab_with("unique xyz");
     tab.place_cursor(tab.text().len());
-    assert!(!tab.maybe_suggest(3), "no longer word with prefix 'xyz'");
+    assert!(!suggest(&mut tab, 3), "no longer word with prefix 'xyz'");
     let mut tab = tab_with("word word");
     tab.place_cursor(tab.text().len());
-    assert!(!tab.maybe_suggest(3), "prefix equal to a full word");
+    assert!(!suggest(&mut tab, 3), "prefix equal to a full word");
     // The document text omits an unaccepted ghost, accepts keep it.
+    // `feature_snapshot` (the worker-bound form) omits it too.
     let mut tab = tab_with("variable variable var");
     tab.place_cursor(tab.text().len());
-    assert!(tab.maybe_suggest(3));
+    assert!(suggest(&mut tab, 3));
     assert_eq!(tab.text(), "variable variable variable");
     assert_eq!(tab.document_text(), "variable variable var");
+    assert_eq!(tab.feature_snapshot(), "variable variable var");
     tab.accept_ghost();
     assert_eq!(tab.document_text(), "variable variable variable");
     // Dismiss restores the text; re-suggesting then accepting keeps
     // the completion and marks the tab dirty.
     let mut tab = tab_with("variable variable var");
     tab.place_cursor(tab.text().len());
-    assert!(tab.maybe_suggest(3));
+    assert!(suggest(&mut tab, 3));
     tab.dismiss_ghost();
     assert_eq!(
         tab.text(),
@@ -202,7 +217,7 @@ fn suggestions_and_ghost_lifecycle() {
         "dismiss removes the ghost"
     );
     assert!(tab.ghost.is_none());
-    assert!(tab.maybe_suggest(3));
+    assert!(suggest(&mut tab, 3));
     tab.accept_ghost();
     assert_eq!(tab.text(), "variable variable variable");
     assert!(tab.ghost.is_none());

@@ -76,7 +76,7 @@ impl SpellcheckController {
             gen: Generation::new(counter, generation),
             document_generation: Generation::new(document_counter, document_revision),
             tab_uid: tab_id,
-            text: Arc::from(editor.document_text()),
+            text: Arc::from(editor.feature_snapshot()),
         });
     }
 

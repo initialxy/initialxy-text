@@ -646,7 +646,7 @@ paned:hover { background: @accent_color; }
             let Ok(mut ed) = ed.try_borrow_mut() else {
                 return;
             };
-            if !ed.suppress_dirty && !ed.dirty {
+            if !ed.suppressing_dirty() && !ed.dirty {
                 ed.mark_dirty(true);
             }
             drop(ed);
@@ -850,6 +850,21 @@ paned:hover { background: @accent_color; }
         opened
     }
 
+    /// Clean Untitled tabs are placeholders: opening a real file
+    /// replaces them. Dirty Untitled tabs are kept (they have work).
+    /// Named so the side effect of `open_path` is discoverable rather
+    /// than buried in its dedup logic.
+    fn stale_untitled(&self) -> Vec<TabEntry> {
+        self.tabs
+            .values()
+            .filter(|tab| {
+                matches!(&tab.kind, TabKind::Editor(e)
+                    if e.borrow().path.is_none() && !e.borrow().dirty)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn open_path(&mut self, path: PathBuf) {
         let existing = self.all_leaves().into_iter().find_map(|leaf_id| {
             let leaf = self.workspace.leaf(leaf_id)?;
@@ -867,17 +882,7 @@ paned:hover { background: @accent_color; }
             return;
         }
 
-        // A clean Untitled is just a placeholder: opening a real file
-        // replaces it. Dirty Untitled tabs are kept (they have work).
-        let stale_untitled: Vec<TabEntry> = self
-            .tabs
-            .values()
-            .filter(|tab| {
-                matches!(&tab.kind, TabKind::Editor(e)
-                    if e.borrow().path.is_none() && !e.borrow().dirty)
-            })
-            .cloned()
-            .collect();
+        let stale_untitled = self.stale_untitled();
         // The tab appears immediately; its contents arrive via Load.
         let entry = self.new_editor_entry(Some(path.clone()));
         let (leaf_id, created) = self.root_or_focused_leaf();
@@ -1889,7 +1894,9 @@ paned:hover { background: @accent_color; }
     }
 
     pub fn apply_find_highlights(&self, ed: &Rc<RefCell<EditorTab>>) {
-        let Some(leaf_id) = self.workspace.focused_leaf else {
+        // Resolve via the editor's actual leaf, not the focused leaf:
+        // the signature takes an editor, so its leaf owns the matches.
+        let Some((leaf_id, _)) = self.locate_editor(ed) else {
             return;
         };
         if let Some(controller) = self.find.get(&leaf_id) {

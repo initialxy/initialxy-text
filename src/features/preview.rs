@@ -153,7 +153,7 @@ impl PreviewController {
         worker.submit(Job::Preview {
             gen: Generation::new(counter, generation),
             source_path,
-            text: Arc::from(editor.document_text()),
+            text: Arc::from(editor.feature_snapshot()),
         });
     }
 

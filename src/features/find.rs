@@ -9,6 +9,7 @@ use crate::worker::{Generation, Job, Worker, WorkerResult};
 use crate::workspace::LeafId;
 use gtk::prelude::*;
 use gtk4 as gtk;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -143,6 +144,11 @@ pub struct FindController {
     replace_all_btn: gtk::Button,
     replace_row: gtk::Box,
     wired: bool,
+    /// Logical open state, owned here rather than derived from widget
+    /// visibility: ancestor reparenting can temporarily hide the
+    /// container without the bar being closed. `open`/`close` set it;
+    /// visibility is an output of the state.
+    is_open: Cell<bool>,
     pub use_regex: bool,
     pub case: bool,
     pub word: bool,
@@ -247,6 +253,7 @@ impl FindController {
             replace_all_btn,
             replace_row: row2,
             wired: false,
+            is_open: Cell::new(false),
             use_regex: true,
             case: false,
             word: false,
@@ -270,7 +277,7 @@ impl FindController {
     /// Logical open state, independent of temporary ancestor visibility
     /// during GTK reparenting.
     pub fn is_open(&self) -> bool {
-        self.container.property::<bool>("visible")
+        self.is_open.get()
     }
 
     pub fn wire(&mut self, callbacks: FindCallbacks) {
@@ -385,6 +392,7 @@ impl FindController {
     }
 
     pub fn open(&self, replace: bool) {
+        self.is_open.set(true);
         self.container.set_visible(true);
         if replace && self.replace_row.property::<bool>("visible") {
             self.replace_entry.grab_focus();
@@ -400,14 +408,24 @@ impl FindController {
     }
 
     pub fn close(&mut self) {
+        self.is_open.set(false);
         self.container.set_visible(false);
-        self.generation.fetch_add(1, Ordering::SeqCst);
         self.replace_generation.fetch_add(1, Ordering::SeqCst);
         // Cancel a pending debounced re-search from a document edit.
         self.debounce.invalidate();
+        self.pending_advance = false;
+        self.reset_match_state();
+    }
+
+    /// Shared reset for the match list and its status UI: bump the
+    /// generation so in-flight results are stale, drop the matches,
+    /// and restore the idle count/error display. Callers add their
+    /// own extras (`close`: debounce + `pending_advance`; the
+    /// invalidate/empty-pattern paths: `clear_highlights`).
+    fn reset_match_state(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
         self.matches.clear();
         self.current = 0;
-        self.pending_advance = false;
         self.count_label.set_text("No results");
         self.error_label.set_visible(false);
     }
@@ -459,11 +477,7 @@ impl FindController {
     /// `replace_one` refresh invalidated this way still wants the next
     /// applied result to advance within its new match list.
     pub fn invalidate_matches<D: FindDocument>(&mut self, document: &D) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.matches.clear();
-        self.current = 0;
-        self.count_label.set_text("No results");
-        self.error_label.set_visible(false);
+        self.reset_match_state();
         self.clear_highlights(document);
     }
 
@@ -471,11 +485,7 @@ impl FindController {
         self.sync_options();
         let pattern = self.entry.text().to_string();
         if pattern.is_empty() {
-            self.generation.fetch_add(1, Ordering::SeqCst);
-            self.matches.clear();
-            self.current = 0;
-            self.count_label.set_text("No results");
-            self.error_label.set_visible(false);
+            self.reset_match_state();
             self.clear_highlights(document);
             return;
         }
@@ -639,32 +649,28 @@ impl FindController {
         let template = self.replace_entry.text().to_string();
         let text = editor.document_text();
         let (start_byte, end_byte) = editor::byte_range_from_chars(&text, start_char, end_char);
-        let replacement = if self.use_regex {
-            // Re-capture in the whole document, not the isolated match
-            // slice: `^`/`$`/`\b` and multiline matches then see the
-            // same context they were found with. Pick the capture whose
-            // whole match is exactly the stored range.
-            match find::build_regex(
-                self.entry.text().as_ref(),
-                self.use_regex,
-                self.case,
-                self.word,
-            ) {
-                Ok(regex) => regex
-                    .captures_iter(&text)
-                    .find(|captures| {
-                        captures
-                            .get(0)
-                            .is_some_and(|m| m.start() == start_byte && m.end() == end_byte)
-                    })
-                    .map(|captures| find::expand_replacement(&template, &captures))
-                    .unwrap_or_else(|| template.clone()),
-                Err(_) => template.clone(),
-            }
-        } else {
-            // Plain mode: the replacement is literal (no `$n`, `\n`
-            // or `\t` expansion), matching VS Code.
-            template.clone()
+        // Re-capture in the whole document, not the isolated match
+        // slice: `^`/`$`/`\b` and multiline matches then see the same
+        // context they were found with. Pick the capture whose whole
+        // match is exactly the stored range. `expand_template` is the
+        // single place that decides the mode: regex expands escapes
+        // and `$` references, plain inserts the template literally.
+        let replacement = match find::build_regex(
+            self.entry.text().as_ref(),
+            self.use_regex,
+            self.case,
+            self.word,
+        ) {
+            Ok(regex) => regex
+                .captures_iter(&text)
+                .find(|captures| {
+                    captures
+                        .get(0)
+                        .is_some_and(|m| m.start() == start_byte && m.end() == end_byte)
+                })
+                .map(|captures| find::expand_template(&template, &captures, self.use_regex))
+                .unwrap_or_else(|| template.clone()),
+            Err(_) => template.clone(),
         };
         {
             let mut start = editor.buffer.iter_at_offset(start_char as i32);
@@ -699,7 +705,7 @@ impl FindController {
             document_generation,
             leaf_id: self.leaf_id,
             tab_uid: tab_id,
-            text: Arc::from(editor.document_text()),
+            text: Arc::from(editor.feature_snapshot()),
             search: Search {
                 pattern,
                 use_regex: self.use_regex,
